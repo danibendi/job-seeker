@@ -437,7 +437,7 @@ export type SearchHistoryRow = {
  * searches with their LinkedIn evaluations folded in.
  */
 export async function getActivityData(searchLimit: number) {
-  if (!hasDatabase()) return { events: [], requests: [], hasRunningTask: false, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { events: [], requests: [], workMoving: false, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -471,6 +471,7 @@ export async function getActivityData(searchLimit: number) {
       }).from(agentTasks).where(eq(agentTasks.status, "running")).orderBy(asc(agentTasks.startedAt));
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(asc(agentWorkerPauses.pausedAt));
       const workerContacts = await tx.select().from(agentWorkerContacts);
+      const queuedExecutors = await tx.selectDistinct({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.status, "queued"));
       const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
         timeZone,
@@ -481,7 +482,7 @@ export async function getActivityData(searchLimit: number) {
         workerPauses,
         workerContacts,
       });
-      return { searchRows, shown, evaluationRows, requestRows, runningTasks, workerPauses, workerContacts, assistantStatus };
+      return { searchRows, shown, evaluationRows, requestRows, runningTasks, workerPauses, workerContacts, queuedExecutors, assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
   const evaluations = new Map<string, SearchHistoryRow["evaluations"]>();
@@ -509,7 +510,9 @@ export async function getActivityData(searchLimit: number) {
   return {
     events,
     requests: snapshot.requestRows,
-    hasRunningTask: snapshot.runningTasks.some((task) => !isInterruptedTask(task, now)),
+    // Work is moving while a task runs or queued work has an online, unpaused worker to take it.
+    workMoving: snapshot.runningTasks.some((task) => !isInterruptedTask(task, now))
+      || snapshot.queuedExecutors.some(({ executor }) => registry.some((worker) => worker.executor === executor) && !held.has(executor) && waitReason(executor) === null),
     interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
     searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? waitReason(row.executor) : null })),
     hasMoreSearches: snapshot.searchRows.length > searchLimit,
