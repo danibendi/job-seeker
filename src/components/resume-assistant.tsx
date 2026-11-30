@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { resumeAssistant } from "@/lib/actions";
 import { Button } from "@/components/ui/button";
 
@@ -9,18 +8,17 @@ import { Button } from "@/components/ui/button";
 export function ResumeAssistant({ assistantLabel }: { assistantLabel: string }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const router = useRouter();
   return <span className="resume-action">
     <Button className="btn-secondary btn-sm" type="button" disabled={pending} aria-label={`Resume ${assistantLabel}`} onClick={async () => {
       setError("");
       setPending(true);
       try {
         await resumeAssistant();
-        router.refresh();
+        // A full reload shows the new status and requeued search even when a
+        // client refresh would be cancelled by a concurrent one (DEV-140).
+        window.location.reload();
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not resume");
-        router.refresh();
-      } finally {
         setPending(false);
       }
     }}>{pending ? "Resuming…" : "Resume"}</Button>

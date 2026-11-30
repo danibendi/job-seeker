@@ -59,7 +59,9 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   // a queued search; a missing worker for another kind of work would not.
   const searchWaitReason = assistantStatus.state === "paused" || assistantStatus.state === "offline" ? assistantStatus.waitReason : null;
   const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, searchWaitReason, now) }));
-  const moving = assistantStatus.state === "working" || searches.some(({ outcome }) => outcome.kind === "running" || outcome.kind === "checking");
+  // Refresh quickly only while a task actually runs. Pending role checks with no
+  // running worker do not move, and frequent refreshes can cancel clicks.
+  const moving = assistantStatus.state === "working" || searches.some(({ outcome }) => outcome.kind === "running");
   // A pause or offline flip changes only when someone acts, so it refreshes
   // slowly: frequent refreshes can cancel clicks.
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
@@ -85,15 +87,16 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
     </div>)}</div> : <EmptyState title="Nothing logged yet" />)}
 
     {tab === "searches" && (searches.length ? <>
-      <div className="card"><div className="list search-list">{searches.map((search) => {
+      <div className="card"><div className="list search-list">{searches.map((search, index) => {
         const Icon = OUTCOME_ICONS[search.outcome.kind];
         const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
-        return <div className="run-row srow" key={search.id}>
+        return <div className="run-row srow" key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
           <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span></span>
         </div>;
       })}</div></div>
-      {data.hasMoreSearches && searchLimit < SEARCH_LIST_MAX && <Link className="btn btn-secondary btn-block show-more" href={`/activity?tab=searches&show=${searchLimit + SEARCH_PAGE_SIZE}`} scroll={false}>Show more</Link>}
+      {/* A plain link: a full page load, unaffected by client navigation that a refresh can cancel (DEV-140). It lands on the first new row. */}
+      {data.hasMoreSearches && searchLimit < SEARCH_LIST_MAX && <a className="btn btn-secondary btn-block show-more" href={`/activity?tab=searches&show=${searchLimit + SEARCH_PAGE_SIZE}#more-searches`}>Show more</a>}
     </> : <EmptyState title="No searches yet" />)}
 
     {tab === "requests" && <>
