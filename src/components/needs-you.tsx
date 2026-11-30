@@ -5,11 +5,12 @@ import Link from "next/link";
 import { Check, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { answerApplyPrompt, undoDecision } from "@/lib/actions";
-import type { DecisionReceipt } from "@/lib/review";
+import type { DecisionResult } from "@/lib/review";
 
-export type ApplyPrompt = { jobId: string; title: string; company: string };
+/** `openedAt` identifies the opening the question is about: Not yet hides only that one. */
+export type ApplyPrompt = { jobId: string; title: string; company: string; openedAt: string };
 
-type Applied = { prompt: ApplyPrompt; receipt: DecisionReceipt };
+type Applied = { prompt: ApplyPrompt; receipt: DecisionResult };
 
 const FAILED = "That did not save. Try again.";
 
@@ -27,7 +28,7 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
 
   const byId = new Map(prompts.map((prompt) => [prompt.jobId, prompt]));
   const list = [...order.filter((id) => applied[id] || byId.has(id)), ...prompts.map((prompt) => prompt.jobId).filter((id) => !order.includes(id))]
-    .filter((id) => applied[id] || !answered.has(id));
+    .filter((id) => applied[id] || !answered.has(`${id}@${byId.get(id)?.openedAt}`));
 
   useEffect(() => {
     if (!focusUndo) return;
@@ -60,7 +61,7 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
         setFlag<Applied>(setApplied, id, { prompt, receipt });
         setFocusUndo(id);
       } else {
-        setAnswered((current) => new Set(current).add(id));
+        setAnswered((current) => new Set(current).add(`${id}@${prompt.openedAt}`));
       }
     } catch {
       setFlag<string>(setErrors, id, FAILED);
@@ -76,7 +77,7 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
     setFlag<string>(setErrors, id, undefined);
     try {
       const form = new FormData();
-      form.set("receipt", JSON.stringify(entry.receipt));
+      form.set("receipt", entry.receipt.token);
       await undoDecision(form);
       setFlag<Applied>(setApplied, id, undefined);
     } catch {

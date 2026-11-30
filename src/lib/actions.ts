@@ -54,7 +54,8 @@ import { lockSearchSettings } from "@/lib/search-settings-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
-import { asksDidYouApply, parseDecisionReceipt, type DecisionReceipt } from "@/lib/review";
+import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
+import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -131,8 +132,28 @@ function revalidateJob(jobId: string) {
   revalidatePath(`/jobs/${jobId}`);
 }
 
-/** Shortlist, save for later or pass on a role still to review. Returns what changed so Home can undo it, or null when it was already reviewed. */
-export async function addFeedback(form: FormData): Promise<DecisionReceipt | null> {
+type JobState = { status: JobStatus; triagedAt: Date | null; statusChangedAt: Date };
+
+function stateOf(job: JobState) {
+  return { status: job.status, triagedAt: job.triagedAt?.toISOString() ?? null, statusChangedAt: job.statusChangedAt.toISOString() };
+}
+
+function sameState(job: JobState, expected: ReturnType<typeof stateOf>) {
+  const actual = stateOf(job);
+  return actual.status === expected.status && actual.triagedAt === expected.triagedAt && actual.statusChangedAt === expected.statusChangedAt;
+}
+
+async function lockJob(tx: Tx, jobId: string) {
+  const [job] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt, statusChangedAt: jobs.statusChangedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
+  if (!job) throw new Error("Job not found");
+  return job;
+}
+
+/**
+ * Shortlist, save for later or pass on a role still to review. Returns a signed receipt so Home
+ * can undo it, or null when the role is no longer to review.
+ */
+export async function addFeedback(form: FormData): Promise<DecisionResult | null> {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
   const verdict = required(form, "verdict") as Verdict;
@@ -141,22 +162,23 @@ export async function addFeedback(form: FormData): Promise<DecisionReceipt | nul
   const note = form.get("note")?.toString().trim() || null;
   const now = new Date();
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt, statusChangedAt: jobs.statusChangedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
-    if (!current) throw new Error("Job not found");
-    if (current.triagedAt) return null;
+    const current = await lockJob(tx, jobId);
+    // Only roles still to review: a stale view must not overwrite a move made elsewhere.
+    if (current.triagedAt || current.status !== "sourced") return null;
     const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
+    const result: JobState = { status: nextStatus, triagedAt: now, statusChangedAt: nextStatus !== current.status ? now : current.statusChangedAt };
     const [row] = await tx.insert(feedback).values({ jobId, verdict, reasons, note, createdAt: now }).returning({ id: feedback.id });
-    await tx.update(jobs).set({ triagedAt: now, status: nextStatus, ...(nextStatus !== current.status ? { statusChangedAt: now } : {}) }).where(eq(jobs.id, jobId));
+    await tx.update(jobs).set(result).where(eq(jobs.id, jobId));
     const historyIds: string[] = [];
     if (nextStatus !== current.status) {
       const [history] = await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: nextStatus, note: `Triage decision: ${verdict}`, fromTriaged: false, actor: "owner", createdAt: now }).returning({ id: jobStatusHistory.id });
       historyIds.push(history.id);
     }
     await emitOwnerEvent(tx, "feedback_added", { job_id: jobId, verdict, reasons, note, resulting_status: nextStatus }, VERDICT_MESSAGES[verdict], jobId);
-    return { jobId, feedbackId: row.id, historyIds, prior: { status: current.status, triagedAt: null, statusChangedAt: current.statusChangedAt.toISOString() } };
+    return { jobId, feedbackId: row.id, historyIds, prior: stateOf(current), result: stateOf(result) };
   });
   revalidateJob(jobId);
-  return receipt;
+  return receipt ? { token: await signDecisionReceipt(receipt), feedbackId: receipt.feedbackId } : null;
 }
 
 /** Adds reasons and a note to a pass made with one tap on Home. */
@@ -167,6 +189,8 @@ export async function addPassReasons(form: FormData) {
   const reasons = feedbackReasons(form);
   const note = form.get("note")?.toString().trim() || null;
   await getDb().transaction(async (tx) => {
+    // Lock the role first, in the same order as Undo, so the two cannot deadlock.
+    await lockJob(tx, jobId);
     const [row] = await tx.update(feedback).set({ reasons, note }).where(and(eq(feedback.id, feedbackId), eq(feedback.jobId, jobId), eq(feedback.verdict, "irrelevant"))).returning({ id: feedback.id });
     if (!row) throw new Error("That pass was not found");
     await emitOwnerEvent(tx, "feedback_updated", { job_id: jobId, verdict: "irrelevant", reasons, note }, "Added reasons for passing on this role.", jobId);
@@ -177,28 +201,31 @@ export async function addPassReasons(form: FormData) {
 }
 
 /** Answers "Did you apply?" on Home. Applied moves the role to Applied (through Shortlisted when it was still to review). */
-export async function answerApplyPrompt(form: FormData): Promise<DecisionReceipt | null> {
+export async function answerApplyPrompt(form: FormData): Promise<DecisionResult | null> {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
   const answer = required(form, "answer");
   if (answer !== "applied" && answer !== "not_yet") throw new Error("Invalid answer");
   const now = new Date();
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt, statusChangedAt: jobs.statusChangedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
-    if (!current) throw new Error("Job not found");
-    const [prompt] = await tx.select({ answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
+    const current = await lockJob(tx, jobId);
+    const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
     if (!prompt) throw new Error("There is no question to answer for this role");
+    if (answer === "not_yet") {
+      await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
+      return null;
+    }
+    // A question answered, or a role moved or reviewed, in another tab no longer applies.
+    if (!applyPromptOpen(current, prompt)) throw new Error("This question no longer applies");
     await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
-    if (answer === "not_yet") return null;
-    if (!asksDidYouApply(current.status)) throw new Error("This role has moved since you opened its posting");
     const settings = await currentSettings(tx);
     const followUpOn = new Date(now.getTime() + settings.followUpDays * 86_400_000).toISOString().slice(0, 10);
     const steps: Array<{ from: JobStatus; to: JobStatus; fromTriaged: boolean; at: Date }> = [];
     if (current.status === "sourced") steps.push({ from: "sourced", to: "to_apply", fromTriaged: Boolean(current.triagedAt), at: now });
     // A millisecond apart, so the move to Applied is always the latest entry.
     steps.push({ from: "to_apply", to: "applied", fromTriaged: current.status === "sourced" ? true : Boolean(current.triagedAt), at: new Date(now.getTime() + 1) });
-    const appliedAt = steps[steps.length - 1].at;
-    await tx.update(jobs).set({ status: "applied", statusChangedAt: appliedAt, triagedAt: current.triagedAt ?? now }).where(eq(jobs.id, jobId));
+    const result: JobState = { status: "applied", statusChangedAt: steps[steps.length - 1].at, triagedAt: current.triagedAt ?? now };
+    await tx.update(jobs).set(result).where(eq(jobs.id, jobId));
     const historyIds: string[] = [];
     for (const step of steps) {
       const [history] = await tx.insert(jobStatusHistory).values({ jobId, fromStatus: step.from, toStatus: step.to, note: "Answered “Did you apply?”", fromTriaged: step.fromTriaged, actor: "owner", createdAt: step.at }).returning({ id: jobStatusHistory.id });
@@ -207,50 +234,37 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionReceipt
       if (step.to === "applied") payload.suggested_follow_up_on = followUpOn;
       await emitOwnerEvent(tx, "status_changed", payload, `Moved role from ${step.from} to ${step.to}.`, jobId);
     }
-    return {
-      jobId,
-      feedbackId: null,
-      historyIds,
-      prior: { status: current.status, triagedAt: current.triagedAt?.toISOString() ?? null, statusChangedAt: current.statusChangedAt.toISOString() },
-      promptAnsweredAt: prompt.answeredAt?.toISOString() ?? null,
-    };
+    return { jobId, feedbackId: null, historyIds, prior: stateOf(current), result: stateOf(result), promptAnsweredAt: prompt.answeredAt?.toISOString() ?? null };
   });
   revalidateJob(jobId);
-  return receipt;
+  return receipt ? { token: await signDecisionReceipt(receipt), feedbackId: null } : null;
 }
 
 /** Undoes a one-tap decision from Home, provided nothing has changed the role since. */
 export async function undoDecision(form: FormData) {
   await requireAgentControlSession();
-  const receipt = parseDecisionReceipt(form.get("receipt"));
+  const receipt = await readDecisionReceipt(form.get("receipt"));
   const { jobId, prior } = receipt;
   const moved = new Error("This role has changed since. Change it from its page.");
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
-    if (!current) throw new Error("Job not found");
+    const current = await lockJob(tx, jobId);
+    // The role must still be exactly as the decision left it.
+    if (!sameState(current, receipt.result)) throw moved;
     const count = receipt.historyIds.length;
-    const latest = await tx.select({ id: jobStatusHistory.id, fromStatus: jobStatusHistory.fromStatus, toStatus: jobStatusHistory.toStatus, createdAt: jobStatusHistory.createdAt })
+    const latest = await tx.select({ id: jobStatusHistory.id, createdAt: jobStatusHistory.createdAt })
       .from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(Math.max(count, 1));
     let decision: typeof feedback.$inferSelect | undefined;
     if (receipt.feedbackId) {
-      // One tap decides only roles still to review, so the role was untriaged before it.
-      if (prior.triagedAt !== null) throw moved;
       [decision] = await tx.select().from(feedback).where(eq(feedback.jobId, jobId)).orderBy(desc(feedback.createdAt)).limit(1);
       if (decision?.id !== receipt.feedbackId) throw moved;
     }
     if (count > 0) {
-      const ours = latest.slice(0, count);
       const expected = [...receipt.historyIds].reverse();
-      if (ours.length !== count || ours.some((row, index) => row.id !== expected[index])) throw moved;
-      if (ours[0].toStatus !== current.status || ours[count - 1].fromStatus !== prior.status) throw moved;
-    } else {
-      // Saved for later leaves no status history: nothing may have moved the role since.
-      if (!decision || current.status !== prior.status || !current.triagedAt) throw moved;
-      if (latest[0] && latest[0].createdAt > decision.createdAt) throw moved;
+      if (latest.length < count || latest.slice(0, count).some((row, index) => row.id !== expected[index])) throw moved;
+    } else if (!decision || (latest[0] && latest[0].createdAt > decision.createdAt)) {
+      throw moved;
     }
-    const statusChangedAt = new Date(prior.statusChangedAt);
-    if (statusChangedAt.getTime() > Date.now()) throw moved;
-    await tx.update(jobs).set({ status: prior.status, statusChangedAt, triagedAt: prior.triagedAt ? new Date(prior.triagedAt) : null }).where(eq(jobs.id, jobId));
+    await tx.update(jobs).set({ status: prior.status, statusChangedAt: new Date(prior.statusChangedAt), triagedAt: prior.triagedAt ? new Date(prior.triagedAt) : null }).where(eq(jobs.id, jobId));
     if (count > 0) await tx.delete(jobStatusHistory).where(and(eq(jobStatusHistory.jobId, jobId), inArray(jobStatusHistory.id, receipt.historyIds)));
     if (receipt.promptAnsweredAt !== undefined) {
       await tx.update(jobPostingOpens).set({ answeredAt: receipt.promptAnsweredAt ? new Date(receipt.promptAnsweredAt) : null }).where(eq(jobPostingOpens.jobId, jobId));
@@ -274,7 +288,7 @@ export async function moveJob(form: FormData) {
   if (!isJobDestination(destination)) throw new Error("Invalid status");
   const { status: toStatus, triaged } = resolveJobDestination(destination);
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
     const now = new Date();
     if (current.status === toStatus) {
@@ -303,7 +317,7 @@ export async function undoLastJobMove(form: FormData) {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     const [latest] = await tx.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
     const now = new Date();
@@ -641,7 +655,7 @@ export async function recordRejection(form: FormData) {
   const learningMd = form.get("learningMd")?.toString().trim() || null;
   const responseNeeded = form.get("responseNeeded") === "on";
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
     await tx.insert(rejections).values({ jobId, occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded }).onConflictDoUpdate({
       target: rejections.jobId,

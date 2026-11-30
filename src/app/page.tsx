@@ -58,7 +58,7 @@ export default async function HomePage() {
 
     <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
 
-    <NeedsYou prompts={data.applyPrompts.map(({ job, company }) => ({ jobId: job.id, title: job.title, company: company.name }))} otherCount={otherNeeds}>
+    <NeedsYou prompts={data.applyPrompts.map(({ job, company, openedAt }) => ({ jobId: job.id, title: job.title, company: company.name, openedAt: openedAt.toISOString() }))} otherCount={otherNeeds}>
       {data.tailorings.map(({ tailoring, job, company }) => <div className="row" key={tailoring.id}>
         <span className="menu-icon"><FileText aria-hidden /></span>
         <Link href={`/cv?tailoring=${tailoring.id}`} style={{ minWidth: 0 }}><span className="title truncate">CV changes for {company.name}</span><span className="meta truncate">{tailoring.changes.filter((change) => change.decision === "pending").length} to decide · {job.title}</span></Link>

@@ -255,12 +255,13 @@ export async function getTodayData() {
     db.select().from(weeklyTargets).where(sql`${weeklyTargets.weekStart} <= ${weekStart}::date`).orderBy(desc(weeklyTargets.weekStart)).limit(1),
     db.select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(and(eq(jobs.status, "applied"), lte(jobs.statusChangedAt, followUpCutoff), sql`not exists (select 1 from activity_log followup where followup.job_id = ${jobs.id} and followup.type = 'followup_completed' and followup.created_at > ${jobs.statusChangedAt})`)).orderBy(asc(jobs.statusChangedAt)).limit(10),
     db.select().from(automationRuns).where(and(eq(automationRuns.status, "failed"), gte(automationRuns.startedAt, new Date(now.getTime() - 48 * 3_600_000)))).orderBy(desc(automationRuns.startedAt)).limit(1),
-    // "Did you apply?": the posting was opened since the last answer, and the role has not moved since.
-    db.select({ job: { id: jobs.id, title: jobs.title }, company: { name: companies.name } }).from(jobPostingOpens)
+    // "Did you apply?": the same rule as applyPromptOpen in review.ts.
+    db.select({ job: { id: jobs.id, title: jobs.title }, company: { name: companies.name }, openedAt: jobPostingOpens.openedAt }).from(jobPostingOpens)
       .innerJoin(jobs, eq(jobPostingOpens.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id))
       .where(and(
         inArray(jobs.status, [...APPLY_PROMPT_STATUSES]),
         lte(jobs.statusChangedAt, jobPostingOpens.openedAt),
+        or(isNull(jobs.triagedAt), lte(jobs.triagedAt, jobPostingOpens.openedAt)),
         or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt)),
       ))
       .orderBy(desc(jobPostingOpens.openedAt)).limit(5),

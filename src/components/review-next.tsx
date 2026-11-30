@@ -7,7 +7,7 @@ import { PassReasonSheet, REASON_LABELS, type FeedbackReason, type Verdict } fro
 import { Score } from "@/components/score";
 import { Button } from "@/components/ui/button";
 import { addFeedback, undoDecision } from "@/lib/actions";
-import type { DecisionReceipt, ReviewReason } from "@/lib/review";
+import type { DecisionResult, ReviewReason } from "@/lib/review";
 
 export type ReviewRow = {
   id: string;
@@ -19,7 +19,7 @@ export type ReviewRow = {
   reasons: ReviewReason[];
 };
 
-type Decision = { row: ReviewRow; verdict: Verdict; receipt: DecisionReceipt; reasons: FeedbackReason[] };
+type Decision = { row: ReviewRow; verdict: Verdict; receipt: DecisionResult; reasons: FeedbackReason[] };
 
 const OUTCOME: Record<Verdict, string> = { relevant: "Shortlisted", maybe: "Saved for later", irrelevant: "Passed" };
 const FAILED = "That did not save. Try again.";
@@ -100,7 +100,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
     setFlag<string>(setErrors, id, undefined);
     try {
       const form = new FormData();
-      form.set("receipt", JSON.stringify(decision.receipt));
+      form.set("receipt", decision.receipt.token);
       await undoDecision(form);
       snapshots.current.set(id, decision.row);
       setRestored((current) => new Set(current).add(id));

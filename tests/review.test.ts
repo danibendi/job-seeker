@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseDecisionReceipt, reviewReasons } from "../src/lib/review";
+import { readDecisionReceipt, signDecisionReceipt } from "../src/lib/decision-receipt";
+import { applyPromptOpen, reviewReasons } from "../src/lib/review";
 
 const factor = (factor: string, weight: number, direction: "+" | "-") => ({ factor, weight, direction, note: "" });
 
@@ -24,20 +25,46 @@ describe("reviewReasons", () => {
   });
 });
 
-describe("parseDecisionReceipt", () => {
+describe("applyPromptOpen", () => {
+  const opened = new Date("2026-11-29T10:00:00Z");
+  const before = new Date("2026-11-29T09:00:00Z");
+  const after = new Date("2026-11-29T11:00:00Z");
+  const role = { status: "to_apply" as const, statusChangedAt: before, triagedAt: before };
+
+  it("asks after an opening the owner has not answered", () => {
+    expect(applyPromptOpen(role, { openedAt: opened, answeredAt: null })).toBe(true);
+    expect(applyPromptOpen(role, { openedAt: opened, answeredAt: before })).toBe(true);
+  });
+
+  it("stops asking once answered, or once the role moved or was reviewed", () => {
+    expect(applyPromptOpen(role, { openedAt: opened, answeredAt: after })).toBe(false);
+    expect(applyPromptOpen({ ...role, statusChangedAt: after }, { openedAt: opened, answeredAt: null })).toBe(false);
+    expect(applyPromptOpen({ status: "sourced", statusChangedAt: before, triagedAt: after }, { openedAt: opened, answeredAt: null })).toBe(false);
+    expect(applyPromptOpen({ ...role, status: "irrelevant" }, { openedAt: opened, answeredAt: null })).toBe(false);
+  });
+});
+
+describe("decision receipts", () => {
+  const state = { status: "to_apply" as const, triagedAt: "2026-11-29T09:00:00.000Z", statusChangedAt: "2026-11-29T09:00:00.000Z" };
   const receipt = {
     jobId: "00000003-0000-4000-8000-000000000001",
     feedbackId: null,
     historyIds: ["9f0c1a52-6a43-4d3e-9a51-1f1c3b5d6e7a"],
-    prior: { status: "to_apply", triagedAt: "2026-11-29T09:00:00.000Z", statusChangedAt: "2026-11-29T09:00:00.000Z" },
+    prior: state,
+    result: { ...state, status: "applied" as const },
     promptAnsweredAt: null,
   };
 
-  it("accepts what a decision returned", () => expect(parseDecisionReceipt(JSON.stringify(receipt))).toEqual(receipt));
+  it("round-trips a signed receipt", async () => {
+    expect(await readDecisionReceipt(await signDecisionReceipt(receipt))).toEqual(receipt);
+  });
 
-  it("rejects altered or malformed receipts", () => {
-    for (const bad of ["not json", JSON.stringify({ ...receipt, prior: { ...receipt.prior, status: "hired" } }), JSON.stringify({ ...receipt, historyIds: ["x"] })]) {
-      expect(() => parseDecisionReceipt(bad)).toThrow("can no longer be undone");
+  it("rejects altered or malformed receipts", async () => {
+    const token = await signDecisionReceipt(receipt);
+    const [header, , signature] = token.split(".");
+    const forged = `${header}.${Buffer.from(JSON.stringify({ receipt: { ...receipt, prior: { ...state, status: "offer" } } })).toString("base64url")}.${signature}`;
+    for (const bad of ["not a token", forged, JSON.stringify(receipt)]) {
+      await expect(readDecisionReceipt(bad)).rejects.toThrow("can no longer be undone");
     }
   });
 });

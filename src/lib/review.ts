@@ -28,29 +28,40 @@ export function asksDidYouApply(status: JobStatus) {
 }
 
 /**
- * What a one-tap decision changed, so Undo can put the role back exactly.
- * The server re-checks every field against the database before restoring it.
+ * Whether Home still asks "Did you apply?": the posting was opened since the last answer, and
+ * nothing has moved or reviewed the role since (data.ts applies the same rule in SQL).
+ */
+export function applyPromptOpen(
+  job: { status: JobStatus; statusChangedAt: Date; triagedAt: Date | null },
+  prompt: { openedAt: Date; answeredAt: Date | null },
+) {
+  return asksDidYouApply(job.status)
+    && job.statusChangedAt <= prompt.openedAt
+    && (!job.triagedAt || job.triagedAt <= prompt.openedAt)
+    && (!prompt.answeredAt || prompt.answeredAt < prompt.openedAt);
+}
+
+const jobState = z.object({
+  status: z.enum(JOB_STATUSES),
+  triagedAt: z.iso.datetime().nullable(),
+  statusChangedAt: z.iso.datetime(),
+});
+
+/**
+ * What a one-tap decision changed, so Undo can put the role back exactly. The server signs it
+ * (decision-receipt.ts) and Undo applies only while the role is still in the `result` state.
  */
 export const decisionReceiptSchema = z.object({
   jobId: z.guid(),
   feedbackId: z.guid().nullable(),
   historyIds: z.array(z.guid()).max(2),
-  prior: z.object({
-    status: z.enum(JOB_STATUSES),
-    triagedAt: z.iso.datetime().nullable(),
-    statusChangedAt: z.iso.datetime(),
-  }),
+  prior: jobState,
+  result: jobState,
   /** Present when the decision answered "Did you apply?". */
   promptAnsweredAt: z.iso.datetime().nullable().optional(),
 });
 
 export type DecisionReceipt = z.infer<typeof decisionReceiptSchema>;
 
-export function parseDecisionReceipt(value: unknown): DecisionReceipt {
-  const text = typeof value === "string" ? value : "";
-  let raw: unknown;
-  try { raw = JSON.parse(text); } catch { throw new Error("That decision can no longer be undone"); }
-  const parsed = decisionReceiptSchema.safeParse(raw);
-  if (!parsed.success) throw new Error("That decision can no longer be undone");
-  return parsed.data;
-}
+/** What a decision returns to the browser: an opaque Undo token, and the pass to attach reasons to. */
+export type DecisionResult = { token: string; feedbackId: string | null };

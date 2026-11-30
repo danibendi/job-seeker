@@ -272,7 +272,7 @@ const handler = createMcpHandler((server) => {
   }, async (input) => {
     const db = getDb();
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       if (!canTransitionJob(current.status, input.status)) {
         if (current.status === input.status) return;
@@ -434,7 +434,7 @@ const handler = createMcpHandler((server) => {
     inputSchema: z.object({ limit: z.number().int().min(1).max(100).default(20) }),
   }, async ({ limit }) => {
     const db = getDb();
-    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt)).limit(limit);
+    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt), asc(eventsOutbox.id)).limit(limit);
     if (!rows.length) return result({ events: [] });
     const claimedAt = new Date();
     await db.update(eventsOutbox).set({ claimedAt }).where(and(inArray(eventsOutbox.id, rows.map((row) => row.id)), isNull(eventsOutbox.ackedAt)));
@@ -559,7 +559,7 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_feedback_summary", {
     title: "Get feedback summary",
-    description: "Aggregate the owner's verdicts and reason taxonomy; repeated reasons are the search learning signal.",
+    description: "Aggregate the owner's verdicts and pass reasons, as shown in Insights. Managed searches do not read these reasons.",
     inputSchema: z.object({ since: z.string().optional() }),
   }, async (input) => {
     const since = optionalDate(input.since) ?? new Date(0);
@@ -614,7 +614,7 @@ const handler = createMcpHandler((server) => {
     const db = getDb();
     const occurredAt = new Date(input.occurred_at);
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       await tx.insert(rejections).values({ jobId: input.job_id, occurredAt, stage: input.stage, reasonCategory: input.reason_category, reasonDetail: input.reason_detail, learningMd: input.learning_md, responseNeeded: input.response_needed }).onConflictDoUpdate({
         target: rejections.jobId,

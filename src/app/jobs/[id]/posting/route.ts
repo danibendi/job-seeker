@@ -33,3 +33,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   response.headers.set("Referrer-Policy", "no-referrer");
   return response;
 }
+
+/** Link checkers send HEAD: answer without recording an opening (Next would otherwise run GET). */
+export async function HEAD(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  return NextResponse.redirect(new URL(GUID.test(id) ? `/jobs/${id}` : "/pipeline", request.url), 303);
+}
