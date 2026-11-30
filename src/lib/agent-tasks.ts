@@ -878,18 +878,22 @@ export async function resumeAgentWorker(workerId: string, tx?: AgentTaskTransact
  * transaction, lift every usage-limit pause and requeue the task each pause
  * held, so the held work runs without a separate retry. A missing sign-in is
  * not lifted here; only the operator can fix it. A held task that can no
- * longer be retried (already requeued, cancelled, superseded, or its request
- * dismissed) is left as it is.
+ * longer be retried (already requeued, cancelled, superseded, its request
+ * dismissed, or refused by retry checks such as LinkedIn browser accounting)
+ * stays held for the operator; the other pauses are still lifted.
  */
 export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
-    const pauses = await store.select().from(agentWorkerPauses).where(eq(agentWorkerPauses.reason, "usage_limit")).orderBy(asc(agentWorkerPauses.pausedAt));
+    const pauses = await store.select({ workerId: agentWorkerPauses.workerId }).from(agentWorkerPauses).where(eq(agentWorkerPauses.reason, "usage_limit"));
+    // Take every worker lock first, in one stable order, so two Resume
+    // requests cannot each hold one worker and wait for the other.
+    const workerIds = [...new Set(pauses.map((pause) => pause.workerId))].sort();
+    for (const workerId of workerIds) await lockWorkerPauseState(store, workerId);
     const resumed: Array<{ workerId: string; retriedTaskId: string | null }> = [];
-    for (const pause of pauses) {
-      await lockWorkerPauseState(store, pause.workerId);
+    for (const workerId of workerIds) {
       // Recheck under the lock: the pause may have been lifted or changed reason meanwhile.
       const [removed] = await store.delete(agentWorkerPauses)
-        .where(and(eq(agentWorkerPauses.workerId, pause.workerId), eq(agentWorkerPauses.reason, "usage_limit")))
+        .where(and(eq(agentWorkerPauses.workerId, workerId), eq(agentWorkerPauses.reason, "usage_limit")))
         .returning();
       if (!removed) continue;
       let retriedTaskId: string | null = null;
@@ -899,7 +903,12 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
           ? await store.select({ status: requests.status }).from(requests).where(eq(requests.id, held.requestId)).limit(1)
           : [];
         if (held && held.status === "waiting_for_user" && !isSupersededAgentTaskCheckpoint(held.checkpoint, held.id) && request?.status !== "dismissed") {
-          retriedTaskId = (await retryAgentTask(held.id, now, store)).id;
+          try {
+            // A savepoint: a refused retry leaves this task held without undoing the other resumes.
+            retriedTaskId = (await store.transaction((savepoint) => retryAgentTask(held.id, now, savepoint))).id;
+          } catch {
+            retriedTaskId = null;
+          }
         }
       }
       await emitTaskEvent(store, "owner", "agent_worker_resumed", { worker_id: removed.workerId, executor: removed.executor, reason: removed.reason, retried_task_id: retriedTaskId },

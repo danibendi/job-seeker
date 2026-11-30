@@ -11,6 +11,8 @@ describe("Activity search rows", () => {
     expect(searchOutcome(task(), { total: 5, active: 0, succeeded: 5 }, null, now)).toMatchObject({ kind: "done", label: "Done · 5 roles checked" });
     expect(searchOutcome(task(), { total: 1, active: 0, succeeded: 1 }, null, now).label).toBe("Done · 1 role checked");
     expect(searchOutcome(task(), NO_EVALUATIONS, null, now).label).toBe("Done");
+    expect(searchOutcome(task(), { total: 14, active: 0, succeeded: 12 }, null, now).label).toBe("Done · 12 of 14 roles checked");
+    expect(searchOutcome(task(), { total: 3, active: 0, succeeded: 0 }, null, now).label).toBe("Done · 0 of 3 roles checked");
     expect(searchOutcome(task(), { total: 14, active: 8, succeeded: 6 }, null, now)).toMatchObject({ kind: "checking", label: "Checking roles · 6 of 14" });
     expect(searchOutcome(task({ result: { status: "partial", linkedin_continuation: { resume: true } } }), NO_EVALUATIONS, null, now).label).toBe("Partly done · continues next search");
     expect(searchOutcome(task({ status: "failed" }), NO_EVALUATIONS, null, now)).toMatchObject({ tone: "bad", label: "Didn’t finish" });

@@ -24,5 +24,6 @@ describe("middleware public paths", () => {
     expect(movedRoute(new URL("/activity?tab=runs", base))?.href).toBe(`${base}/operator?tab=log`);
     expect(movedRoute(new URL("/activity?tab=searches", base))).toBeNull();
     expect(movedRoute(new URL("/operator?tab=tasks", base))).toBeNull();
+    for (const tab of ["constructor", "toString", "__proto__"]) expect(movedRoute(new URL(`/activity?tab=${tab}`, base))).toBeNull();
   });
 });

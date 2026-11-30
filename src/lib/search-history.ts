@@ -41,8 +41,10 @@ function rolesChecked(count: number) {
 
 /**
  * One search in the job seeker's words: no worker names, attempts or log text.
- * `waitReason` comes from the assistant status (for example "Orbit is paused")
- * so a queued search says why it has not started.
+ * `waitReason` is the assistant-wide reason (for example "Orbit is paused"),
+ * given only when the whole assistant is paused or offline, so a queued search
+ * says why it has not started. "Checking roles · 6 of 14" counts finished
+ * checks, failed ones included, as progress.
  */
 export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date()): SearchOutcome {
   if (task.status === "succeeded") {
@@ -54,6 +56,8 @@ export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts
       const continues = Boolean(continuation && typeof continuation === "object" && (continuation as Record<string, unknown>).resume === true);
       return { kind: "partly", tone: "warn", label: continues ? "Partly done · continues next search" : "Partly done" };
     }
+    // Some checks failed or were cancelled: say how many of the roles were actually checked.
+    if (evaluations.succeeded < evaluations.total) return { kind: "done", tone: "good", label: `Done · ${evaluations.succeeded} of ${evaluations.total} roles checked` };
     return { kind: "done", tone: "good", label: evaluations.succeeded > 0 ? `Done · ${rolesChecked(evaluations.succeeded)}` : "Done" };
   }
   if (task.status === "failed") return { kind: "failed", tone: "bad", label: "Didn’t finish" };

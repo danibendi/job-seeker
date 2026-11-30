@@ -55,7 +55,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const { timeZone, assistantStatus } = data;
   const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, assistantStatus.waitReason, now) }));
+  // Only an assistant-wide reason ("Orbit is paused", "Orbit is offline") explains
+  // a queued search; a missing worker for another kind of work would not.
+  const searchWaitReason = assistantStatus.state === "paused" || assistantStatus.state === "offline" ? assistantStatus.waitReason : null;
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, searchWaitReason, now) }));
   const moving = assistantStatus.state === "working" || searches.some(({ outcome }) => outcome.kind === "running" || outcome.kind === "checking");
   // A pause or offline flip changes only when someone acts, so it refreshes
   // slowly: frequent refreshes can cancel clicks.

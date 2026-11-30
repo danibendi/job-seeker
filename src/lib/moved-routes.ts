@@ -10,8 +10,9 @@ const MOVED_ACTIVITY_TABS: Record<string, { pathname: string; tab?: string }> = 
 
 export function movedRoute(url: URL): URL | null {
   if (url.pathname !== "/activity") return null;
-  const moved = MOVED_ACTIVITY_TABS[url.searchParams.get("tab") ?? ""];
-  if (!moved) return null;
+  const tab = url.searchParams.get("tab") ?? "";
+  if (!Object.hasOwn(MOVED_ACTIVITY_TABS, tab)) return null;
+  const moved = MOVED_ACTIVITY_TABS[tab];
   const target = new URL(moved.pathname, url);
   if (moved.tab) target.searchParams.set("tab", moved.tab);
   return target;
