@@ -7,6 +7,7 @@ import { AppBar } from "@/components/app-bar";
 import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
+import { HashScroll } from "@/components/hash-scroll";
 import { Markdown } from "@/components/markdown";
 import { ResumeAssistant } from "@/components/resume-assistant";
 import { SearchNow } from "@/components/search-now";
@@ -69,6 +70,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
 
   return <>
+    <HashScroll />
     <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
     <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} />} />
     <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />

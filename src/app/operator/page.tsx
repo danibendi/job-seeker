@@ -5,6 +5,7 @@ import { AgentTaskList } from "@/components/agent-task-list";
 import { AppBar } from "@/components/app-bar";
 import { Markdown } from "@/components/markdown";
 import { ExecutionForm } from "@/components/settings/execution-form";
+import { HashScroll } from "@/components/hash-scroll";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { getOperatorData, getSettingsData } from "@/lib/data";
@@ -58,6 +59,7 @@ export default async function OperatorPage({ searchParams }: { searchParams: Pro
 
   return <>
     {tab === "tasks" && <TaskRefresh active={moving || heldWork || ownerAction || hasAssistant} intervalMs={moving ? 5_000 : (heldWork || ownerAction) ? 30_000 : 60_000} />}
+    <HashScroll />
     <AppBar title="Operator" back="/more" />
     <div className="scroller" role="tablist" aria-label="View" style={{ marginBottom: 10 }}>{tabs.map((option) => <Link key={option.id} role="tab" aria-selected={tab === option.id} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "tasks" ? "/operator" : `/operator?tab=${option.id}`}>{option.label}</Link>)}</div>
 
