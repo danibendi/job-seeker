@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { movedRoute } from "../src/lib/moved-routes";
 import { isPublicPath } from "../src/lib/public-paths";
 
 describe("middleware public paths", () => {
@@ -15,5 +16,13 @@ describe("middleware public paths", () => {
   it("continues to protect application and lookalike paths", () => {
     expect(isPublicPath("/jobs")).toBe(false);
     expect(isPublicPath("/api/authentic")).toBe(false);
+  });
+
+  it("sends the Activity tabs that moved to the Operator page", () => {
+    const base = "https://app.example";
+    expect(movedRoute(new URL("/activity?tab=tasks", base))?.href).toBe(`${base}/operator`);
+    expect(movedRoute(new URL("/activity?tab=runs", base))?.href).toBe(`${base}/operator?tab=log`);
+    expect(movedRoute(new URL("/activity?tab=searches", base))).toBeNull();
+    expect(movedRoute(new URL("/operator?tab=tasks", base))).toBeNull();
   });
 });

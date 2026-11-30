@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { AlertTriangle, ArrowRight, Ban, Bot, CircleCheck, Clock3, FileText, LoaderCircle, MessageCircle, Search, Settings2, ThumbsUp } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { TaskRefresh } from "@/components/task-refresh";
@@ -26,9 +25,6 @@ const TABS = [
   { id: "requests", label: "Requests" },
 ] as const;
 
-/** Tabs that moved to the operator's page, kept so old links still land. */
-const MOVED_TABS: Record<string, string> = { tasks: "/operator", runs: "/operator?tab=log" };
-
 function iconFor(type: string, actor: string) {
   if (/fail|error|warning|conflict|unavailable/.test(type)) return { Icon: AlertTriangle, tone: "warn" };
   if (/discovered|search/.test(type)) return { Icon: Search, tone: "brand" };
@@ -53,7 +49,6 @@ const OUTCOME_ICONS: Record<SearchOutcomeKind, typeof Clock3> = {
 
 export default async function ActivityPage({ searchParams }: { searchParams: Promise<{ tab?: string; show?: string }> }) {
   const params = await searchParams;
-  if (params.tab && MOVED_TABS[params.tab]) redirect(MOVED_TABS[params.tab]);
   const tab = TABS.some((option) => option.id === params.tab) ? params.tab! : "timeline";
   const searchLimit = searchListLength(params.show);
   const data = await getActivityData(searchLimit);
