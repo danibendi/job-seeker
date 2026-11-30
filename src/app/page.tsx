@@ -10,6 +10,8 @@ import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
 import { zonedDateParts } from "@/lib/time";
 import { redirect } from "next/navigation";
+import { ReviewLinkRow } from "@/components/search-review/review-rows";
+import { getActiveSearchReview, getSearchReviewView } from "@/lib/search-review-store";
 
 export const metadata: Metadata = { title: "Home" };
 export const dynamic = "force-dynamic";
@@ -19,14 +21,19 @@ const REVIEW_ROWS = 5;
 export default async function HomePage() {
   const data = await getTodayData();
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
+  const activeReview = await getActiveSearchReview();
+  const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
+  // Questions and a proposal wait here; while the assistant works, the status row names the review.
+  const reviewNeedsYou = searchReview && ["questions", "proposal", "failed"].includes(searchReview.display) ? searchReview : null;
+  const reviewWaiting = Boolean(searchReview && ["preparing_questions", "drafting"].includes(searchReview.display));
   const now = new Date();
   const { hour } = zonedDateParts(now, data.timeZone);
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: data.timeZone, weekday: "long", day: "numeric", month: "long" }).format(now);
-  const needsYou = data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
+  const needsYou = (reviewNeedsYou ? 1 : 0) + data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
   const review = data.jobs.slice(0, REVIEW_ROWS);
 
-  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
+  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0 || reviewWaiting;
 
   return <>
     <TaskRefresh active={busy || data.assistantStatus.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
@@ -49,6 +56,7 @@ export default async function HomePage() {
     {needsYou > 0 && <section className="section">
       <div className="section-head"><h2>Needs you</h2></div>
       <div className="card"><div className="list">
+        {reviewNeedsYou && <ReviewLinkRow view={reviewNeedsYou} assistantLabel={data.workspace.assistantLabel} timeZone={data.timeZone} context="home" />}
         {data.tailorings.map(({ tailoring, job, company }) => <div className="row" key={tailoring.id}>
           <span className="menu-icon"><FileText aria-hidden /></span>
           <Link href={`/cv?tailoring=${tailoring.id}`} style={{ minWidth: 0 }}><span className="title truncate">CV changes for {company.name}</span><span className="meta truncate">{tailoring.changes.filter((change) => change.decision === "pending").length} to decide · {job.title}</span></Link>

@@ -31,7 +31,7 @@ async function mcp(name,args,token=owner,path='/api/mcp') {
  if(response.status!==200 || response.data.error || response.data.result?.isError)return {error:true,status:response.status};
  return JSON.parse(response.data.result.content[0].text);
 }
-const claim=()=>http('/api/worker/tasks/claim',worker,{kinds:['question']});
+const claim=(kinds=['question'])=>http('/api/worker/tasks/claim',worker,{kinds});
 const operation=(id,name,grant,body={})=>http(`/api/worker/tasks/${id}/${name}`,worker,{claim_token:grant,...body});
 try {
  const [counts]=await db`select (select count(*) from jobs)::int jobs,(select count(*) from requests)::int requests,(select count(*) from agent_tasks)::int tasks`;
@@ -139,6 +139,32 @@ try {
  const [{status:racedStatus}]=await db`select status from agent_tasks where id=${raced.id}`;
  check(lateResult.status!==200&&pauses===0&&racedStatus==='running','lease that expires during the lock wait cannot hold the task or pause the worker');
  await db`update agent_tasks set status='cancelled',claimed_by=null,claim_token_hash=null,lease_expires_at=null,completed_at=now() where id=${raced.id}`;
+ // Search review (DEV-127): the task writes only questions and a proposal.
+ const reviewMcp=(name,args,grant)=>mcp(name,{task_id:grant.task.id,attempt:grant.task.attemptCount,...args},grant.claim_token,'/api/worker/mcp');
+ const [review]=await db`insert into search_reviews(status) values('questions_pending') returning id`;
+ const reviewTask=async(phase)=>(await db`insert into agent_tasks(kind,executor,dedupe_key,payload) values('search_review',${executor},${`search-review:${review.id}:${phase}`},${JSON.stringify({candidateId:workspace.candidate_id,reviewId:review.id,phase})}::jsonb) returning id`)[0];
+ const askTask=await reviewTask('questions');
+ const ask=(await claim(['search_review'])).data;
+ check(ask.task?.id===askTask.id,'search review task claimed by kind');
+ check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'No questions saved'}})).status===409,'search review cannot complete before its questions are saved');
+ const questions=[1,2,3].map(n=>({id:`q${n}`,text:`Synthetic review question ${n}?`,choice:n===1?'many':'one',options:['First option','Second option']}));
+ check((await reviewMcp('submit_search_review_questions',{questions:questions.slice(0,2)},ask)).error,'too few review questions rejected');
+ check((await reviewMcp('submit_search_review_proposal',{changes:[]},ask)).error,'questions phase cannot write a proposal');
+ check((await reviewMcp('submit_search_review_questions',{questions},ask)).question_count===3,'review questions saved through task capability');
+ check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'Saved 3 questions.'}})).status===200,'search review questions task completes');
+ await db`insert into search_settings(id) values('owner') on conflict do nothing`;
+ const [settingsBefore]=await db`select minimum_fit_score,updated_at from search_settings where id='owner'`;
+ await db`update search_reviews set status='proposal_pending',answers=${JSON.stringify({answers:[{questionId:'q1',selected:['First option'],note:''}],anythingElse:''})}::jsonb where id=${review.id}`;
+ const draftTask=await reviewTask('proposal');
+ const draft=(await claim(['search_review'])).data;
+ check(draft.task?.id===draftTask.id,'search review proposal task claimed');
+ check((await reviewMcp('submit_search_review_proposal',{changes:[{field:'remoteCountries',value:['Not a code'],reason:'Synthetic invalid change.'}]},draft)).error,'invalid proposed value rejected by the settings rules');
+ const saved=await reviewMcp('submit_search_review_proposal',{changes:[{field:'minimumFitScore',value:75,reason:'Synthetic reason.'}]},draft);
+ check(saved.change_count===1,'review proposal saved through task capability');
+ const [settingsAfter]=await db`select minimum_fit_score,updated_at from search_settings where id='owner'`;
+ const [stored]=await db`select status,based_on_hash,changes from search_reviews where id=${review.id}`;
+ check(stored.status==='proposal'&&/^[a-f0-9]{64}$/.test(stored.based_on_hash)&&stored.changes[0].proposed===75&&settingsAfter.minimum_fit_score===settingsBefore.minimum_fit_score&&String(settingsAfter.updated_at)===String(settingsBefore.updated_at),'proposal records its basis and leaves settings unchanged');
+ check((await operation(draftTask.id,'complete',draft.claim_token,{result:{summary:'Saved 1 change.'}})).status===200,'search review proposal task completes');
  const job=await mcp('upsert_job',{company:'Synthetic Example Studio',title:'Synthetic verification engineer',url:`https://example.com/jobs/${marker}`,location:'Example City',source:'manual',description_md:'Synthetic conformance fixture; not a real vacancy.'});
  check(Boolean(job.job_id),'owner MCP allowed write');
  const duplicate=await mcp('upsert_job',{company:'Synthetic Example Studio',title:'Synthetic verification engineer',url:`https://example.com/jobs/${marker}`,location:'Example City',source:'manual'});

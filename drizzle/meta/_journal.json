@@ -148,6 +148,13 @@
       "when": 1795734119330,
       "tag": "0020_worker_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796079691712,
+      "tag": "0021_search_reviews",
+      "breakpoints": true
     }
   ]
 }

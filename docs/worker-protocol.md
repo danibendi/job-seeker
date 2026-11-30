@@ -23,7 +23,7 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, and `linkedin_evaluate`. The app also filters by the executor bound to the worker credential.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `search_review`. The app also filters by the executor bound to the worker credential.
 
 Idle response:
 
@@ -126,11 +126,23 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 - `get_task_context` and `get_task_context_section` for versioned policy, request, CV, evidence, and checkpoint context;
 - `verify_public_source` then `save_job` for a direct public employer/ATS vacancy;
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
-- `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision.
+- `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;
+- `submit_search_review_questions` and `submit_search_review_proposal` for a `search_review` task (see below).
 
 Large contexts return a section manifest. A client must fetch every applicable JSON chunk with the same `context_version`; a version conflict requires reloading from the start.
 
 The backend checks live policy hash, source permission, minimum score, company/work-mode rules, current public-source receipts, and fuller LinkedIn source facts. Some semantic public gates still rely on the model's evidence attestation. A schema-valid response is not proof of correct eligibility.
+
+## Search review tasks
+
+A `search_review` task (DEV-127) runs a career-advisor review of the owner's search settings in two phases, each its own task on the executor for searches and questions. The payload names `reviewId` and `phase` (`questions` or `proposal`). The context's `request` section holds the review (the owner's optional note; in the proposal phase also the questions and answers, and the list of changeable settings), and `related_jobs` holds recent job decisions with feedback reasons. CVs, strategy, learning and settings arrive as for a question.
+
+- In the questions phase the task calls `submit_search_review_questions` once with 3 to 8 questions, each with 2 to 8 tap options.
+- In the proposal phase it calls `submit_search_review_proposal` with zero or more changes. Each names one Search or Where field, its complete new value and a one-line reason. The server validates values with the Settings normalisers, limits and Where rules, drops values equal to the current setting, and records a fingerprint of the settings it compared against.
+
+Neither tool changes settings. Completion is refused until the phase's output is stored. Applying, Undo, Retry and Dismiss are signed-in owner actions; Apply goes through the same settings writer as a hand edit and is refused when the Search or Where settings changed after the proposal was recorded. Roles already waiting keep their state; new settings apply from the next search.
+
+The Codex adapter runs this kind with the question model profile, no web search and no browser. The Hermes adapter does not claim it unless `search_review` is added to `COMPASS_HERMES_TASK_KINDS` (not yet proven end to end). The direct API adapter does not support it, and the app does not start a review while the API worker runs searches and questions.
 
 ## Worker contact and assistant status
 

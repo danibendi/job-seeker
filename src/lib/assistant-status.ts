@@ -91,7 +91,8 @@ const WEEKDAY_MAP: Record<string, Weekday> = {
 const WORKING_KIND_PRIORITY: Record<AgentTaskKind, number> = {
   search: 0,
   question: 1,
-  linkedin_evaluate: 2,
+  search_review: 2,
+  linkedin_evaluate: 3,
 };
 
 /** True when a running task's worker lease has already expired without renewal. */
@@ -322,6 +323,7 @@ function pauseShortReason(reason: string) {
 function workingHeadline(label: string, kind: AgentTaskKind) {
   if (kind === "search") return `${label} is searching for roles`;
   if (kind === "linkedin_evaluate") return `${label} is scoring a role`;
+  if (kind === "search_review") return `${label} is reviewing your search`;
   return `${label} is answering a question`;
 }
 

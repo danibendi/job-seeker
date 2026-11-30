@@ -108,7 +108,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const pillTone = task.status === "failed" ? "bad" : interrupted || partial ? "warn" : task.status === "succeeded" ? "good" : "outline";
     const pillLabel = interrupted ? "Interrupted" : partial ? "Partial" : humanize(task.status);
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
-      <div className="between"><strong>{task.kind === "search" ? "Job search" : task.kind === "linkedin_evaluate" ? "LinkedIn evaluation" : "Question"}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
+      <div className="between"><strong>{task.kind === "search" ? "Job search" : task.kind === "linkedin_evaluate" ? "LinkedIn evaluation" : task.kind === "search_review" ? "Search review" : "Question"}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
       {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : "LinkedIn daily search: past day."}{continuing && " Continuing from the saved position in the next task."}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${executorName(task.executor)} worker stopped during this task on its final attempt.` : `The ${executorName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}

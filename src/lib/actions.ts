@@ -25,6 +25,7 @@ import {
   notificationPreferences,
   rejections,
   requests,
+  searchReviews,
   searchSettings,
   watchlistItems,
   weeklyTargets,
@@ -47,6 +48,8 @@ import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, normalizeSchedule, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { lockSearchSettings } from "@/lib/search-settings-store";
+import { REVIEW_FIELD_LABELS, REVIEW_LIMITS, ReviewValidationError, applyReviewChanges, isActiveReviewStatus, parseReviewAnswers, reviewableSettings, reviewableToPatch, type ReviewableSettings } from "@/lib/search-review";
+import { getActiveSearchReview, reviewTaskDedupeKey, reviewableHash, storedChanges, storedQuestions } from "@/lib/search-review-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
@@ -791,4 +794,180 @@ export async function linkCvOriginal(form: FormData) {
     await emitOwnerEvent(tx, "cv_source_linked", { variant_id: variantId, variant_slug: variant.slug, drive_file_id: id }, id ? `Linked the ${variant.slug} source file.` : `Removed the ${variant.slug} source link.`);
   });
   revalidatePath("/cv");
+}
+
+// ---------------------------------------------------------------------------
+// Search review (DEV-127). The assistant asks and proposes; only these signed-in
+// actions change settings, through persistSettings like any hand edit.
+
+export type SearchReviewActionResult = { ok: true; href?: string; message?: string } | { ok: false; error: string };
+
+function reviewHref(id: string) {
+  return `/search-review/${id}`;
+}
+
+function revalidateReview(id?: string) {
+  revalidatePath("/"); revalidatePath("/settings"); revalidatePath("/activity");
+  if (id) revalidatePath(reviewHref(id));
+}
+
+async function reviewAction(work: () => Promise<SearchReviewActionResult>): Promise<SearchReviewActionResult> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof ReviewValidationError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+async function lockReview(tx: Tx, id: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ReviewValidationError("This review no longer exists");
+  const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, id)).for("update").limit(1);
+  if (!review) throw new ReviewValidationError("This review no longer exists");
+  return review;
+}
+
+export async function startSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const note = form.get("note")?.toString().trim().slice(0, REVIEW_LIMITS.note) || null;
+  return reviewAction(async () => {
+    const id = await getDb().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:search-review'))`);
+      const active = await getActiveSearchReview(tx);
+      if (active) return active.id;
+      const execution = await getAgentExecutionSettings(tx);
+      if (execution.searchExecutor === "unassigned") throw new ReviewValidationError("Choose who runs searches and questions in Settings → Schedule first");
+      if (execution.searchExecutor === "api") throw new ReviewValidationError("A search review needs the Codex or Hermes assistant for searches and questions; the direct API worker cannot run it");
+      const workspace = await getWorkspace(tx);
+      const [review] = await tx.insert(searchReviews).values({ noteMd: note }).returning({ id: searchReviews.id });
+      await enqueueAgentTask({
+        kind: "search_review", executor: execution.searchExecutor, dedupeKey: reviewTaskDedupeKey(review.id, "questions"),
+        payload: { candidateId: workspace.candidateId, reviewId: review.id, phase: "questions", budgets: { maxDurationSeconds: execution.maxDurationSeconds } },
+      }, tx);
+      // Notes and answers stay out of event payloads.
+      await emitOwnerEvent(tx, "search_review_started", { review_id: review.id, has_note: Boolean(note) }, "Started a search review.");
+      return review.id;
+    });
+    revalidateReview(id);
+    return { ok: true, href: reviewHref(id) };
+  });
+}
+
+export async function answerSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      const review = await lockReview(tx, id);
+      if (review.status !== "questions") throw new ReviewValidationError("These questions were already answered");
+      const questions = storedQuestions(review);
+      const selections: Record<string, string[]> = {};
+      const notes: Record<string, string> = {};
+      for (const question of questions) {
+        selections[question.id] = form.getAll(`q:${question.id}`).map(String);
+        notes[question.id] = form.get(`note:${question.id}`)?.toString() ?? "";
+      }
+      const answers = parseReviewAnswers(questions, { selections, notes, anythingElse: form.get("anythingElse")?.toString() ?? "" });
+      const execution = await getAgentExecutionSettings(tx);
+      const workspace = await getWorkspace(tx);
+      const [questionTask] = await tx.select({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.dedupeKey, reviewTaskDedupeKey(id, "questions"))).limit(1);
+      const executor = execution.searchExecutor === "unassigned" ? questionTask?.executor ?? "unassigned" : execution.searchExecutor;
+      await tx.update(searchReviews).set({ answers, status: "proposal_pending", updatedAt: new Date() }).where(eq(searchReviews.id, id));
+      await enqueueAgentTask({
+        kind: "search_review", executor, dedupeKey: reviewTaskDedupeKey(id, "proposal"),
+        payload: { candidateId: workspace.candidateId, reviewId: id, phase: "proposal", budgets: { maxDurationSeconds: execution.maxDurationSeconds } },
+      }, tx);
+      await emitOwnerEvent(tx, "search_review_answered", { review_id: id, answered: answers.answers.length, questions: questions.length }, "Answered the search review questions.");
+    });
+    revalidateReview(id);
+    return { ok: true };
+  });
+}
+
+export async function applySearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  const acceptedIds = form.getAll("accept").map(String);
+  return reviewAction(async () => {
+    const outcome = await getDb().transaction(async (tx) => {
+      const review = await lockReview(tx, id);
+      if (review.status !== "proposal") throw new ReviewValidationError("This proposal is no longer open");
+      const changes = storedChanges(review);
+      if (!changes.some((change) => acceptedIds.includes(change.id))) throw new ReviewValidationError("Accept at least one change to apply");
+      const current = await lockSearchSettings(tx);
+      const subset = reviewableSettings(current);
+      if (reviewableHash(subset) !== review.basedOnHash) {
+        await tx.update(searchReviews).set({ status: "stale", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
+        await emitOwnerEvent(tx, "search_review_stale", { review_id: id }, "A search review proposal was not applied because the settings changed after it was made.");
+        return "stale" as const;
+      }
+      const { settings, accepted, issue } = applyReviewChanges(subset, changes, acceptedIds);
+      if (issue) throw new ReviewValidationError(`Nothing was applied: ${issue}. Accept the related changes together.`);
+      const count = accepted.length;
+      await persistSettings(tx, reviewableToPatch(settings), undefined, `Applied ${count} ${count === 1 ? "change" : "changes"} from a search review: ${accepted.map((change) => REVIEW_FIELD_LABELS[change.field]).join(", ")}.`);
+      await tx.update(searchReviews).set({
+        status: "applied", previousSettings: subset, appliedHash: reviewableHash(settings), appliedChangeIds: accepted.map((change) => change.id),
+        appliedAt: new Date(), closedAt: new Date(), updatedAt: new Date(),
+      }).where(eq(searchReviews.id, id));
+      return "applied" as const;
+    });
+    revalidateSettings(); revalidateReview(id);
+    return { ok: true, message: outcome };
+  });
+}
+
+export async function undoSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      const review = await lockReview(tx, id);
+      if (review.status !== "applied" || !review.previousSettings) throw new ReviewValidationError("These changes can no longer be undone");
+      const current = await lockSearchSettings(tx);
+      if (reviewableHash(current) !== review.appliedHash) throw new ReviewValidationError("Your search settings changed since these changes were applied, so they can no longer be undone");
+      const previous = review.previousSettings as unknown as ReviewableSettings;
+      await persistSettings(tx, reviewableToPatch(previous), undefined, "Undid the changes from a search review.");
+      await tx.update(searchReviews).set({ status: "undone", updatedAt: new Date() }).where(eq(searchReviews.id, id));
+    });
+    revalidateSettings(); revalidateReview(id);
+    return { ok: true, href: "/settings?tab=search&review=undone" };
+  });
+}
+
+export async function retrySearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      const review = await lockReview(tx, id);
+      const phase = review.status === "questions_pending" ? "questions" : review.status === "proposal_pending" ? "proposal" : null;
+      if (!phase) throw new ReviewValidationError("This review is not waiting for the assistant");
+      const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.dedupeKey, reviewTaskDedupeKey(id, phase))).limit(1);
+      if (!task) throw new ReviewValidationError("This review has no assistant task to retry");
+      if (["queued", "running"].includes(task.status)) return;
+      await retryAgentTask(task.id, undefined, tx);
+    });
+    revalidateReview(id);
+    return { ok: true };
+  });
+}
+
+export async function dismissSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      const review = await lockReview(tx, id);
+      if (!isActiveReviewStatus(review.status)) throw new ReviewValidationError("This review is already closed");
+      const active = await tx.select({ id: agentTasks.id }).from(agentTasks).where(and(
+        eq(agentTasks.kind, "search_review"), inArray(agentTasks.status, ["queued", "running", "waiting_for_user"]),
+        inArray(agentTasks.dedupeKey, [reviewTaskDedupeKey(id, "questions"), reviewTaskDedupeKey(id, "proposal")]),
+      ));
+      for (const task of active) await cancelAgentTask(task.id, "Search review dismissed", undefined, tx);
+      await tx.update(searchReviews).set({ status: "dismissed", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
+      await emitOwnerEvent(tx, "search_review_dismissed", { review_id: id }, "Dismissed a search review.");
+    });
+    revalidateReview(id);
+    return { ok: true, href: "/settings?tab=search&review=dismissed" };
+  });
 }

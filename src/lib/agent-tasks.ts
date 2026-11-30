@@ -43,6 +43,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import { assertSearchReviewTaskDelivered } from "@/lib/search-review-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -565,6 +566,8 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
         throw new Error("LinkedIn snapshot needs a fresh terminal evaluation before task completion");
       }
     }
+
+    if (current.kind === "search_review") await assertSearchReviewTaskDelivered(current, store);
 
     let storedResult = result;
     if (current.kind === "search") {

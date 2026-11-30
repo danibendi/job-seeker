@@ -61,9 +61,9 @@ def _tool_allowlist(name: str) -> tuple[str, ...]:
 def _task_kinds(name: str, default: str) -> tuple[str, ...]:
     raw = os.environ.get(name, default)
     kinds = tuple(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
-    allowed = {"question", "search", "linkedin_evaluate"}
+    allowed = {"question", "search", "linkedin_evaluate", "search_review"}
     if not kinds or any(kind not in allowed for kind in kinds):
-        raise ValueError(f"{name} must contain question, search, and/or linkedin_evaluate")
+        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, and/or search_review")
     return kinds
 
 
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                 if executor == "hermes" and not adapter.evaluation_configured:
                     print("Hermes compact evaluation is disabled (explicit model, provider, and reasoning are not configured)")
                 if executor == "codex":
-                    for kind in ("search", "question", "linkedin_evaluate"):
+                    for kind in ("search", "question", "linkedin_evaluate", "search_review"):
                         profile = adapter.profile_for(kind)
                         print(f"Codex {kind}: model={profile.model or 'codex-default'} "
                               f"effort={profile.reasoning or 'codex-default'}")

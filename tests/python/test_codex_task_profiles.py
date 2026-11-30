@@ -137,6 +137,29 @@ class CodexTaskProfileTest(unittest.TestCase):
         self.assertIn('web_search="disabled"', self._config(argv))
         self.assertEqual(evaluation.result["worker_run"]["reasoning_effort"], "low")
 
+    def test_search_review_uses_the_question_profile_without_web_or_browser(self) -> None:
+        executable = self._executable(_RECORDING_CODEX.replace("RECORD_PATH", repr(str(self.record))))
+        adapter = self._adapter(
+            executable,
+            model="gpt-general",
+            reasoning_effort="medium",
+            kind_profiles={"question": ModelEffortProfile(model="gpt-question", reasoning="high")},
+            browser_mcp_url="http://127.0.0.1:9/mcp",
+            browser_mcp_token="browser-capability",
+            browser_mcp_enabled_tools=("navigate",),
+        )
+        result = adapter.run(_claim("search_review", {"reviewId": "r1", "phase": "questions", "sources": ["public", "linkedin"]}), _Control())
+        recorded = self._recorded()
+        argv = recorded["argv"]
+        assert isinstance(argv, list)
+        config = self._config(argv)
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(argv[argv.index("--model") + 1], "gpt-question")
+        self.assertIn('model_reasoning_effort="high"', config)
+        self.assertIn('web_search="disabled"', config)
+        self.assertFalse(any(item.startswith("mcp_servers.browser") for item in config))
+        self.assertIsNone(recorded["browser_token"])
+
     def test_dedicated_codex_home_replaces_the_inherited_one(self) -> None:
         executable = self._executable(_RECORDING_CODEX.replace("RECORD_PATH", repr(str(self.record))))
         home = self.root / "worker-codex-home"

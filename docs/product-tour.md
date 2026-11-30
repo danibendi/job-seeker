@@ -72,6 +72,8 @@ Watchlist keeps companies, job boards, and alerts together, including priority, 
 
 Settings separates factual CV content from search preferences. Set target roles, minimum fit, languages, exclusions, locations, work arrangements, and weekly targets. Workspace identity and timezone are configurable too.
 
+When what you are looking for changes, **Review my search** on the Search tab asks the assistant to act as a career advisor. It reads your CVs, settings and recent decisions, asks three to eight tap questions, then proposes changes to the Search and Where settings, each shown as the value now, the proposed value and a one-line reason. You accept or skip each change and apply them together; nothing changes until you do, a proposal is refused if you edited those settings in the meantime, and **Undo** restores the earlier values until the settings change again. Questions and proposals wait on Home under **Needs you**. Roles already waiting keep their state; the new settings apply from the next search.
+
 ![Search preferences: role targets, fit threshold, languages, and exclusions](screenshots/search-preferences.png)
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
