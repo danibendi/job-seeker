@@ -166,9 +166,10 @@ export async function addFeedback(form: FormData): Promise<DecisionResult | null
   if (!["relevant", "irrelevant", "maybe"].includes(verdict)) throw new Error("Invalid verdict");
   const reasons = feedbackReasons(form);
   const note = form.get("note")?.toString().trim() || null;
-  const now = new Date();
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
+    // Timed after the lock, so a posting opened while this waited is older than this decision.
+    const now = new Date();
     // Only roles still to review: a stale view must not overwrite a move made elsewhere.
     if (current.triagedAt || current.status !== "sourced") return null;
     const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
@@ -213,9 +214,10 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionResult 
   const answer = required(form, "answer");
   if (answer !== "applied" && answer !== "not_yet") throw new Error("Invalid answer");
   const openedAt = required(form, "openedAt");
-  const now = new Date();
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
+    // Timed after the lock, so a posting opened while this waited is older than this decision.
+    const now = new Date();
     const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
     // Each answer names the opening it answers, so an older tab cannot answer a newer opening.
     if (!prompt || prompt.openedAt.toISOString() !== openedAt) throw new Error("This question no longer applies");
@@ -640,7 +642,11 @@ export async function saveInterviewPrep(form: FormData) {
   const questionsMd = form.get("questionsMd")?.toString().trim() || null;
   const postInterviewNotesMd = form.get("postInterviewNotesMd")?.toString().trim() || null;
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ jobId: interviews.jobId, checklist: interviews.checklist }).from(interviews).where(eq(interviews.id, interviewId)).limit(1);
+    // Lock the role before the interview, in the same order as rescheduling, so the two cannot deadlock.
+    const [owner] = await tx.select({ jobId: interviews.jobId }).from(interviews).where(eq(interviews.id, interviewId)).limit(1);
+    if (!owner) throw new Error("Interview not found");
+    await lockJob(tx, owner.jobId);
+    const [current] = await tx.select({ jobId: interviews.jobId, checklist: interviews.checklist }).from(interviews).where(eq(interviews.id, interviewId)).limit(1).for("update");
     if (!current) throw new Error("Interview not found");
     const baseChecklist = current.checklist.length ? current.checklist : [
       { id: "research", label: "Review the company and interviewer brief", done: false },

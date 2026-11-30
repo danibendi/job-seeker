@@ -72,7 +72,7 @@ export function PassReasonSheet({ pass, assistantLabel, onClose, onSaved }: {
   pass: { jobId: string; feedbackId: string; title: string } | null;
   assistantLabel?: string;
   onClose: () => void;
-  onSaved: (reasons: FeedbackReason[]) => void;
+  onSaved: (reasons: FeedbackReason[], noted: boolean) => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -82,7 +82,7 @@ export function PassReasonSheet({ pass, assistantLabel, onClose, onSaved }: {
     setPending(true); setError("");
     try {
       const { reasons } = await addPassReasons(form);
-      onSaved(reasons);
+      onSaved(reasons, Boolean(form.get("note")?.toString().trim()));
       onClose();
     } catch {
       setError("That did not save. Try again.");

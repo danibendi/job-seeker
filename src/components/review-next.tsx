@@ -19,7 +19,8 @@ export type ReviewRow = {
   reasons: ReviewReason[];
 };
 
-type Decision = { row: ReviewRow; verdict: Verdict; receipt: DecisionResult; reasons: FeedbackReason[] };
+/** `explained`: reasons or a note were saved; Add a reason then goes, so a second save cannot wipe the note. */
+type Decision = { row: ReviewRow; verdict: Verdict; receipt: DecisionResult; reasons: FeedbackReason[]; explained?: boolean };
 
 const OUTCOME: Record<Verdict, string> = { relevant: "Shortlisted", maybe: "Saved for later", irrelevant: "Passed" };
 const FAILED = "That did not save. Try again.";
@@ -128,7 +129,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
               <span className="monogram sm" aria-hidden>{row.initials}</span>
               <span className="rv-status truncate" aria-live="polite">{status}</span>
               <span className="rv-dacts">
-                {verdict === "irrelevant" && reasons.length === 0 && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
+                {verdict === "irrelevant" && !decision.explained && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
                 <Button id={`undo-${id}`} className="btn-ghost btn-sm" type="button" disabled={busy[id]} aria-label={`Undo: ${row.title}`} onClick={() => undo(decision)}>Undo</Button>
               </span>
             </div>
@@ -165,10 +166,10 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
       pass={reasonFor ? { jobId: reasonFor.row.id, feedbackId: reasonFor.receipt.feedbackId ?? "", title: reasonFor.row.title } : null}
       assistantLabel={assistantLabel}
       onClose={() => setReasonFor(null)}
-      onSaved={(reasons) => {
+      onSaved={(reasons, noted) => {
         if (!reasonFor) return;
         const id = reasonFor.row.id;
-        setDecisions((current) => current[id] ? { ...current, [id]: { ...current[id], reasons } } : current);
+        setDecisions((current) => current[id] ? { ...current, [id]: { ...current[id], reasons, explained: reasons.length > 0 || noted } } : current);
       }}
     />
   </section>;
