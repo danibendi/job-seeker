@@ -37,7 +37,7 @@ import { MAX_OWNER_MCP_BODY_BYTES, toolInputLimit } from "@/lib/mcp-limits";
 import { makeDedupeKey } from "@/lib/format";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { aggregateFeedbackReasons } from "@/lib/feedback-summary";
-import { countApplicationsByWeek } from "@/lib/data-extra";
+import { countApplicationsByWeek, isoWeekStart } from "@/lib/data-extra";
 import { getAppTimeZone } from "@/lib/data";
 import { startOfWeek } from "@/lib/time";
 import { addDays, targetForWeek } from "@/lib/weekly-progress";
@@ -766,7 +766,7 @@ const handler = createMcpHandler((server) => {
   server.registerTool("get_metrics", {
     title: "Get metrics",
     description: "Return funnel, applications and the applications target in force for a week (yyyy-mm-dd Monday in the workspace time zone) or the current week, as Insights shows them.",
-    inputSchema: z.object({ week: z.iso.date().optional() }),
+    inputSchema: z.object({ week: z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2999-12-31", "Week must fall between 2000 and 2999.").optional() }),
   }, async (input) => {
     const timeZone = await getAppTimeZone();
     const week = input.week ? startOfWeek(new Date(`${input.week}T12:00:00Z`), "UTC") : startOfWeek(new Date(), timeZone);
@@ -774,7 +774,7 @@ const handler = createMcpHandler((server) => {
     const db = getDb();
     const [funnel, targets, applications, feedbackMix] = await Promise.all([
       db.select({ status: jobs.status, count: sql<number>`count(*)::int` }).from(jobs).groupBy(jobs.status),
-      db.select().from(weeklyTargets).where(lte(weeklyTargets.weekStart, week)).orderBy(desc(weeklyTargets.weekStart)).limit(1),
+      db.select({ id: weeklyTargets.id, weekStart: isoWeekStart, applicationsTarget: weeklyTargets.applicationsTarget, conversationsTarget: weeklyTargets.conversationsTarget }).from(weeklyTargets).where(lte(weeklyTargets.weekStart, week)).orderBy(desc(weeklyTargets.weekStart)).limit(1),
       countApplicationsByWeek(db, week, end, timeZone),
       db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(and(gte(feedback.createdAt, sql`(${week}::date::timestamp at time zone ${timeZone})`), lt(feedback.createdAt, sql`(${end}::date::timestamp at time zone ${timeZone})`))).groupBy(feedback.verdict),
     ]);
