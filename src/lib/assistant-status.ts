@@ -18,6 +18,11 @@ export type AssistantStatus = {
   assistantLabel: string;
   waitReason: string | null;
   tailoringWaitLabel: string;
+  /**
+   * True when the shown pause is a subscription usage limit, which the job
+   * seeker may lift from Activity. A missing sign-in needs the operator.
+   */
+  resumable: boolean;
 };
 
 export type ScheduledOccurrenceInfo = {
@@ -384,6 +389,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: "no assistant connected",
       tailoringWaitLabel: "CV tailoring waiting · no assistant",
+      resumable: false,
     };
   }
 
@@ -444,6 +450,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `${label} is offline`,
       tailoringWaitLabel: `CV tailoring waiting · ${label} is offline`,
+      resumable: false,
     };
   }
 
@@ -474,6 +481,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `no ${missingNames} worker connected`,
       tailoringWaitLabel: `CV tailoring waiting · no ${missingNames} worker`,
+      resumable: false,
     };
   }
 
@@ -492,6 +500,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `${label} is paused`,
       tailoringWaitLabel: `CV tailoring waiting · ${label} is paused`,
+      resumable: primaryPause.reason === "usage_limit",
     };
   }
 
@@ -522,6 +531,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
     };
   }
 
@@ -545,6 +555,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
     };
   }
 
@@ -561,5 +572,6 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     assistantLabel: label,
     waitReason: null,
     tailoringWaitLabel: "CV tailoring waiting",
+    resumable: false,
   };
 }

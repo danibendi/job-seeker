@@ -3,8 +3,6 @@ import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
 import { SaveForm } from "@/components/save-form";
 import { LocationsForm } from "@/components/settings/locations-form";
-import { ExecutionForm } from "@/components/settings/execution-form";
-import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { ScheduleForm } from "@/components/settings/schedule-form";
 import { TokenField } from "@/components/settings/token-field";
 import { Input, Select, Textarea } from "@/components/ui/input";
@@ -40,7 +38,7 @@ const TELEGRAM = [
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const requested = (await searchParams).tab;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
-  const [{ settings, preferences, target, timeZone }, searchQueued, execution] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false), tab === "schedule" ? getAgentExecutionSettings() : Promise.resolve(null)]);
+  const [{ settings, preferences, target, timeZone }, searchQueued] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false)]);
 
   return <>
     <AppBar title="Settings" back="/more" />
@@ -72,7 +70,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "locations" && <LocationsForm locations={settings.locations} workModes={settings.workModes} remote={settings.remote} />}
 
-    {tab === "schedule" && <div className="stack"><ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} searchQueued={searchQueued} />{execution && <ExecutionForm settings={execution} />}</div>}
+    {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} searchQueued={searchQueued} />}
 
     {tab === "notifications" && <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
       <h2>Notifications</h2>

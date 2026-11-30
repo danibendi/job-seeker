@@ -873,6 +873,46 @@ export async function resumeAgentWorker(workerId: string, tx?: AgentTaskTransact
   });
 }
 
+/**
+ * The job seeker's Resume after a subscription usage limit: in one
+ * transaction, lift every usage-limit pause and requeue the task each pause
+ * held, so the held work runs without a separate retry. A missing sign-in is
+ * not lifted here; only the operator can fix it. A held task that can no
+ * longer be retried (already requeued, cancelled, superseded, or its request
+ * dismissed) is left as it is.
+ */
+export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTransaction) {
+  return inTransaction(tx, async (store) => {
+    const pauses = await store.select().from(agentWorkerPauses).where(eq(agentWorkerPauses.reason, "usage_limit")).orderBy(asc(agentWorkerPauses.pausedAt));
+    const resumed: Array<{ workerId: string; retriedTaskId: string | null }> = [];
+    for (const pause of pauses) {
+      await lockWorkerPauseState(store, pause.workerId);
+      // Recheck under the lock: the pause may have been lifted or changed reason meanwhile.
+      const [removed] = await store.delete(agentWorkerPauses)
+        .where(and(eq(agentWorkerPauses.workerId, pause.workerId), eq(agentWorkerPauses.reason, "usage_limit")))
+        .returning();
+      if (!removed) continue;
+      let retriedTaskId: string | null = null;
+      if (removed.taskId) {
+        const [held] = await store.select().from(agentTasks).where(eq(agentTasks.id, removed.taskId)).limit(1).for("update");
+        const [request] = held?.requestId
+          ? await store.select({ status: requests.status }).from(requests).where(eq(requests.id, held.requestId)).limit(1)
+          : [];
+        if (held && held.status === "waiting_for_user" && !isSupersededAgentTaskCheckpoint(held.checkpoint, held.id) && request?.status !== "dismissed") {
+          retriedTaskId = (await retryAgentTask(held.id, now, store)).id;
+        }
+      }
+      await emitTaskEvent(store, "owner", "agent_worker_resumed", { worker_id: removed.workerId, executor: removed.executor, reason: removed.reason, retried_task_id: retriedTaskId },
+        retriedTaskId
+          ? `Resumed the ${executorLabel(removed.executor)} worker after its usage limit and requeued its held task.`
+          : `Resumed the ${executorLabel(removed.executor)} worker after its usage limit.`);
+      resumed.push({ workerId: removed.workerId, retriedTaskId });
+    }
+    if (!resumed.length) throw new Error("The assistant is not paused at its usage limit");
+    return resumed;
+  });
+}
+
 export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();

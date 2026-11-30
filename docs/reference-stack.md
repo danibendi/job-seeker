@@ -431,7 +431,7 @@ configuration only. They do not prove network authentication or a completed task
 
 ## 6. Exercise one real task, then enable the clock
 
-In **Settings → Schedule and execution**, set **Searches and questions** to
+In **More → Operator → Setup**, set **Searches and questions** to
 **Hermes** and save it. Keep the recurring schedule disabled and leave discovery
 sources disabled for this first question. The fresh default is **Choose later —
 keep queued**; a Hermes worker cannot claim an unassigned question.

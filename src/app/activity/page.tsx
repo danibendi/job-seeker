@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, Bot, CheckCircle2, Clock3, FileText, LoaderCircle, MessageCircle, Search, Settings2, ThumbsUp } from "lucide-react";
-import { AgentTaskList } from "@/components/agent-task-list";
+import { redirect } from "next/navigation";
+import { AlertTriangle, ArrowRight, Ban, Bot, CircleCheck, Clock3, FileText, LoaderCircle, MessageCircle, Search, Settings2, ThumbsUp } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { TaskRefresh } from "@/components/task-refresh";
 import { AppBar } from "@/components/app-bar";
@@ -9,21 +9,25 @@ import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { Markdown } from "@/components/markdown";
+import { ResumeAssistant } from "@/components/resume-assistant";
 import { SearchNow } from "@/components/search-now";
 import { SubmitButton } from "@/components/submit-button";
 import { retryRequest } from "@/lib/actions";
 import { getActivityData } from "@/lib/data";
-import { formatDate, formatShortDate, formatTime, humanize } from "@/lib/format";
+import { formatShortDate, formatTime, humanize } from "@/lib/format";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
 
 const TABS = [
-  { id: "tasks", label: "Tasks" },
   { id: "timeline", label: "Timeline" },
-  { id: "runs", label: "Searches" },
+  { id: "searches", label: "Searches" },
   { id: "requests", label: "Requests" },
 ] as const;
+
+/** Tabs that moved to the operator's page, kept so old links still land. */
+const MOVED_TABS: Record<string, string> = { tasks: "/operator", runs: "/operator?tab=log" };
 
 function iconFor(type: string, actor: string) {
   if (/fail|error|warning|conflict|unavailable/.test(type)) return { Icon: AlertTriangle, tone: "warn" };
@@ -36,47 +40,42 @@ function iconFor(type: string, actor: string) {
   return { Icon: actor === "assistant" ? Bot : ThumbsUp, tone: "" };
 }
 
-function RunIcon({ status }: { status: string }) {
-  const tone = status === "failed" ? "bad" : status === "succeeded" ? "good" : status === "running" ? "brand" : "";
-  const Icon = status === "failed" ? AlertTriangle : status === "succeeded" ? CheckCircle2 : status === "running" ? LoaderCircle : Clock3;
-  return <span className={`timeline-icon ${tone}`}><Icon aria-hidden /></span>;
-}
+const OUTCOME_ICONS: Record<SearchOutcomeKind, typeof Clock3> = {
+  done: CircleCheck,
+  checking: LoaderCircle,
+  running: LoaderCircle,
+  partly: AlertTriangle,
+  failed: AlertTriangle,
+  cancelled: Ban,
+  waiting: Clock3,
+  hold: Clock3,
+};
 
-export default async function ActivityPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
-  const requestedTab = (await searchParams).tab;
-  const tab = TABS.some((option) => option.id === requestedTab) ? requestedTab! : "timeline";
-  const data = await getActivityData();
-  const { timeZone } = data;
-  // Work held behind paused workers changes only when the owner acts here or
-  // elsewhere, so it refreshes slowly: frequent refreshes can cancel clicks.
-  const held = new Set<string>(data.heldExecutors);
-  const registered = new Set<string>(data.registeredExecutors);
-  const interruptedTasks = new Set(data.interruptedTaskIds);
+export default async function ActivityPage({ searchParams }: { searchParams: Promise<{ tab?: string; show?: string }> }) {
+  const params = await searchParams;
+  if (params.tab && MOVED_TABS[params.tab]) redirect(MOVED_TABS[params.tab]);
+  const tab = TABS.some((option) => option.id === params.tab) ? params.tab! : "timeline";
+  const searchLimit = searchListLength(params.show);
+  const data = await getActivityData(searchLimit);
+  const { timeZone, assistantStatus } = data;
+  const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const moving = data.tasks.some((task) =>
-    (task.status === "running" && !interruptedTasks.has(task.id))
-    || (task.status === "queued" && task.executor !== "unassigned" && registered.has(task.executor) && !held.has(task.executor)
-      && data.assistantStatus.state !== "offline"),
-  );
-  const heldWork = data.tasks.some((task) => task.status === "queued" && held.has(task.executor));
-  // A pause, offline flip, interrupted task, or owner-waiting task can change elsewhere.
-  const ownerAction = interruptedTasks.size > 0
-    || data.workerPauses.length > 0
-    || data.tasks.some((task) => task.status === "waiting_for_user")
-    || data.assistantStatus.state === "offline";
-  const hasAssistant = data.assistantStatus.state !== "none";
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, assistantStatus.waitReason, now) }));
+  const moving = assistantStatus.state === "working" || searches.some(({ outcome }) => outcome.kind === "running" || outcome.kind === "checking");
+  // A pause or offline flip changes only when someone acts, so it refreshes
+  // slowly: frequent refreshes can cancel clicks.
+  const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
+  const hasAssistant = assistantStatus.state !== "none";
   const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
 
   return <>
-    <TaskRefresh active={moving || heldWork || ownerAction || hasAssistant} intervalMs={moving ? 5_000 : (heldWork || ownerAction) ? 30_000 : 60_000} />
+    <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
     <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} />} />
-    <AssistantStatusRow status={data.assistantStatus} variant="activity" />
+    <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />
     <div className="scroller" role="tablist" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} role="tab" aria-selected={tab === option.id} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</div>
-
-    {tab === "tasks" && <AgentTaskList tasks={data.tasks} timeZone={timeZone} workerPauses={data.workerPauses} heldExecutors={data.heldExecutors} offlineSiblingExecutors={data.offlineSiblingExecutors} registeredExecutors={data.registeredExecutors} dismissedRequestIds={data.dismissedRequestIds} interruptedTaskIds={data.interruptedTaskIds} />}
 
     {tab === "timeline" && (grouped.size ? <div className="card card-pad">{[...grouped.entries()].map(([day, events]) => <div key={day}>
       <div className="overline timeline-day">{day}</div>
@@ -87,21 +86,17 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       </div>; })}</div>
     </div>)}</div> : <EmptyState title="Nothing logged yet" />)}
 
-    {tab === "runs" && (data.runs.length ? <div className="stack" style={{ gap: 8 }}>{data.runs.map((run) => {
-      const counts = run.jobsFound || run.jobsAnalyzed ? `${run.jobsFound} found · ${run.jobsAnalyzed} scored` : null;
-      const summary = run.summaryMd || run.errorMd;
-      const head = <div className="run-row">
-        <RunIcon status={run.status} />
-        <span style={{ minWidth: 0 }}>
-          <span className="title truncate" style={{ display: "block", fontWeight: 650, fontSize: 14 }}>{humanize(run.workflow)}{counts && <span className="faint" style={{ fontWeight: 500 }}> · {counts}</span>}</span>
-          <span className="meta" style={{ display: "block", color: "var(--ink-3)", fontSize: 12 }}>{formatDate(run.startedAt)} {formatTime(run.startedAt, timeZone)} · {humanize(run.status)}</span>
-        </span>
-        {run.status === "failed" ? <span className="pill bad">Failed</span> : run.status === "running" ? <span className="pill brand">Running</span> : null}
-      </div>;
-      return summary
-        ? <details className="card" key={run.id} style={{ overflow: "hidden" }}><summary style={{ listStyle: "none", cursor: "pointer" }}>{head}</summary><div className="run-summary">{run.errorMd && <p className="error" style={{ marginTop: 0, marginBottom: run.summaryMd ? 10 : 0 }}>{run.errorMd}</p>}{run.summaryMd && <Markdown className="reader" content={run.summaryMd} />}</div></details>
-        : <div className="card" key={run.id}>{head}</div>;
-    })}</div> : <EmptyState title="No searches recorded yet" />)}
+    {tab === "searches" && (searches.length ? <>
+      <div className="card"><div className="list search-list">{searches.map((search) => {
+        const Icon = OUTCOME_ICONS[search.outcome.kind];
+        const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
+        return <div className="run-row srow" key={search.id}>
+          <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
+          <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span></span>
+        </div>;
+      })}</div></div>
+      {data.hasMoreSearches && searchLimit < SEARCH_LIST_MAX && <Link className="btn btn-secondary btn-block show-more" href={`/activity?tab=searches&show=${searchLimit + SEARCH_PAGE_SIZE}`} scroll={false}>Show more</Link>}
+    </> : <EmptyState title="No searches yet" />)}
 
     {tab === "requests" && <>
       <div className="card card-pad" style={{ marginBottom: 12 }}>

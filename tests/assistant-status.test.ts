@@ -214,7 +214,14 @@ describe("assistant status derivation", () => {
       meta: "Usage limit reached · 2 requests waiting",
       waitReason: "Orbit is paused",
       tailoringWaitLabel: "CV tailoring waiting · Orbit is paused",
+      resumable: true,
     });
+
+    // A missing sign-in needs the operator, so the job seeker gets no Resume.
+    const signIn = computeAssistantStatus(baseInput({
+      workerPauses: [{ workerId: "codex-main", executor: "codex", reason: "login_required", pausedAt: new Date("2026-11-26T09:40:00Z") }],
+    }));
+    expect(signIn).toMatchObject({ state: "paused", resumable: false });
 
     // Another fresh unpaused worker for the same executor keeps the assistant available/working
     const now = new Date("2026-11-26T10:20:00Z");

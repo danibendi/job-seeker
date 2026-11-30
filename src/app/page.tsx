@@ -67,7 +67,7 @@ export default async function HomePage() {
             <form action={dismissRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
           </span>
         </div>)}
-        {data.recentFailure && <Link className="row interactive" href="/activity?tab=runs">
+        {data.recentFailure && <Link className="row interactive" href="/operator?tab=log">
           <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><AlertTriangle aria-hidden /></span>
           <span style={{ minWidth: 0 }}><span className="title truncate">{humanize(data.recentFailure.workflow)} failed</span><span className="meta">See what happened</span></span>
           <ChevronRight className="chev" aria-hidden />

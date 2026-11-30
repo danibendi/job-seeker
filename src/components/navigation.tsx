@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, BarChart3, Building2, CalendarDays, BriefcaseBusiness, FileText, House, Layers, LogOut, Menu, Radar, SlidersHorizontal } from "lucide-react";
+import { Activity, BarChart3, Building2, CalendarDays, BriefcaseBusiness, FileText, House, Layers, LogOut, Menu, Radar, SlidersHorizontal, Wrench } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -21,6 +21,7 @@ const secondary = [
   ] },
   { group: "Setup", links: [
     { href: "/settings", label: "Settings", icon: SlidersHorizontal },
+    { href: "/operator", label: "Operator", icon: Wrench },
   ] },
 ];
 const secondaryHrefs = secondary.flatMap((group) => group.links.map((link) => link.href));

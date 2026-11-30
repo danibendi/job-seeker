@@ -34,7 +34,7 @@ import {
   type TailoringChange,
   FEEDBACK_REASONS,
 } from "@/db/schema";
-import { cancelAgentTask, enqueueAgentTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
+import { cancelAgentTask, enqueueAgentTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { availableJobTransitions, canTransitionJob, isJobDestination, resolveJobDestination } from "@/lib/job-workflow";
 import {
@@ -101,7 +101,7 @@ async function persistSettings(tx: Tx, patch: Partial<SearchSettingsValues>, pac
 }
 
 function revalidateSettings() {
-  for (const path of ["/", "/pipeline", "/settings", "/insights", "/activity", "/interviews"]) revalidatePath(path);
+  for (const path of ["/", "/pipeline", "/settings", "/insights", "/activity", "/interviews", "/operator"]) revalidatePath(path);
 }
 
 function tokens(form: FormData, key: string, limit: number) {
@@ -622,29 +622,40 @@ export async function saveScheduleSettings(form: FormData) {
   const frequency = required(form, "frequency");
   if (!SCHEDULE_FREQUENCIES.some((option) => option.id === frequency)) throw new Error("Invalid frequency");
   const days = form.getAll("days").map(String).filter((day) => WEEKDAYS.some((option) => option.id === day));
-  const schedule = normalizeSchedule({ enabled: form.get("enabled") === "on", frequency, time: required(form, "time"), days, maxJobs: boundedInt(form, "maxJobs", 1, 100) });
-  if (schedule.enabled && ["weekly", "custom"].includes(schedule.frequency) && !schedule.days.length) throw new Error("Choose at least one day");
-  await getDb().transaction((tx) => persistSettings(tx, { schedule, tailorCvSuggestions: form.get("tailorCvSuggestions") === "on" }, undefined, "Updated the search schedule."));
+  await getDb().transaction(async (tx) => {
+    // The per-search limit is set in Operator → Setup; keep the stored value.
+    const { schedule: current } = await lockSearchSettings(tx);
+    const schedule = normalizeSchedule({ enabled: form.get("enabled") === "on", frequency, time: required(form, "time"), days, maxJobs: current.maxJobs });
+    if (schedule.enabled && ["weekly", "custom"].includes(schedule.frequency) && !schedule.days.length) throw new Error("Choose at least one day");
+    await persistSettings(tx, { schedule, tailorCvSuggestions: form.get("tailorCvSuggestions") === "on" }, undefined, "Updated the search schedule.");
+  });
   revalidateSettings();
 }
 
 export async function queueSearchNow() {
   await requireAgentControlSession();
   const result = await enqueueSearchTask({ purpose: "search_now" });
-  revalidatePath("/"); revalidatePath("/activity"); revalidatePath("/settings");
+  revalidatePath("/"); revalidatePath("/activity"); revalidatePath("/settings"); revalidatePath("/operator");
   return result.created ? "queued" as const : "already_queued" as const;
 }
 
 export async function saveAgentExecution(form: FormData) {
   await requireAgentControlSession();
-  const executor = (key: string) => {
+  const executor = (key: string): "hermes" | "codex" | "api" | "unassigned" => {
     const value = required(form, key);
     if (value !== "hermes" && value !== "codex" && value !== "api" && value !== "unassigned") throw new Error("Invalid executor");
     return value;
   };
   const sources = form.getAll("searchSources").map(String);
   if (sources.some((source) => !["public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
-  await updateAgentExecutionSettings({ searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) });
+  const execution = { searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) };
+  const maxJobs = boundedInt(form, "maxJobs", 1, 100);
+  await getDb().transaction(async (tx) => {
+    await updateAgentExecutionSettings(execution, tx);
+    // The public-role limit is stored with the schedule; only the limit changes here.
+    const { schedule } = await lockSearchSettings(tx);
+    if (schedule.maxJobs !== maxJobs) await persistSettings(tx, { schedule: { ...schedule, maxJobs } }, undefined, "Updated the public roles saved per search.");
+  });
   revalidateSettings();
 }
 
@@ -663,16 +674,23 @@ export async function controlAgentTask(form: FormData) {
       await emitOwnerEvent(tx, "agent_task_assigned", { task_id: id, executor }, `Assigned a task to ${executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes"}.`);
     });
   } else throw new Error("Unknown task action");
-  revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/settings");
+  revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/operator");
 }
 
 export async function resumeWorker(form: FormData) {
   await requireAgentControlSession();
   await resumeAgentWorker(required(form, "workerId"));
-  revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/settings");
+  revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/operator");
 }
 
-const AGENCY_STATUSES = ["not_contacted", "contacted", "active", "dead"] as const;
+/** Activity's Resume: lifts a usage-limit pause and reruns the work it held. */
+export async function resumeAssistant() {
+  await requireAgentControlSession();
+  await resumeAfterUsageLimit();
+  revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/operator");
+}
+
+const AGENCY_STATUSES =["not_contacted", "contacted", "active", "dead"] as const;
 const WATCHLIST_KINDS = ["company", "board", "alert"] as const;
 const WATCHLIST_CADENCES = ["daily", "weekly"] as const;
 
