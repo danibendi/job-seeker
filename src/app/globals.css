@@ -499,6 +499,39 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
   .page-head h1 { font-size: 32px; }
 }
 
+/* Home: one-tap review and "Did you apply?" (DEV-123).
+   A row's head links to the role through a .hit layer; the buttons sit outside it. */
+.rv-card, .ny-card { overflow: hidden; }
+.hit { position: absolute; z-index: 1; }
+.hit:focus-visible { outline-offset: -3px; border-radius: 0; }
+.rv-open { padding: 12px 14px; }
+.rv-head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 7px; }
+.rv-head .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
+.rv-head .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+.rv-head .chev { color: var(--line-2); width: 18px; }
+.rv-head .hit { inset: -12px -14px -4px; }
+.rv-why { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; font-weight: 600; color: var(--ink-2); line-height: 1.35; }
+.fx { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 100%; }
+.fx .mk { display: grid; place-items: center; flex: none; }
+.fx .mk svg { width: 13px; height: 13px; stroke-width: 2.6; }
+.fx.plus .mk { color: var(--good-ink); }
+.fx.minus .mk { color: var(--warn-ink); }
+.rv-acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0 46px; }
+.rv-acts .btn, .dya-acts .btn { padding: 0 14px; }
+.rv-err { margin: 8px 0 0 46px; }
+.rv-err-done { margin: 0 14px 10px 60px; }
+.rv-done { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; min-height: 56px; }
+.rv-done .monogram { background: var(--neutral-soft); color: var(--neutral-ink); }
+.rv-status { font-weight: 650; font-size: 14px; }
+.rv-dacts { display: flex; gap: 6px; }
+.row.dya-ask { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
+.dya-text { position: relative; min-width: 0; }
+.dya-text .title { text-wrap: pretty; }
+.dya-text .hit { inset: -12px -14px -4px -64px; }
+.dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
+.dya-ask .dya-err { grid-column: 2; margin-top: 0; }
+.dya > .dya-err { margin: 0 14px 10px 64px; }
+
 /* Last in the file so the wide-screen layout above (sidebar column, review rail)
    cannot narrow the CV in a landscape print. */
 @media print {
