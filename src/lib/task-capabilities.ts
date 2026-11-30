@@ -144,7 +144,7 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
   if (task.snapshotId) [snapshot] = await tx.select().from(linkedinSnapshots).where(eq(linkedinSnapshots.id, task.snapshotId)).limit(1);
   let request: unknown = null;
   let relatedJobs: unknown[] = [];
-  if (task.kind === "search_review") ({ request, relatedJobs } = await searchReviewTaskContext(task, tx));
+  if (task.kind === "search_review") ({ request, relatedJobs } = await searchReviewTaskContext(task, policy.settings, tx));
   else if (task.requestId) {
     const [stored] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
     request = stored ?? null;

@@ -662,7 +662,7 @@ export async function controlAgentTask(form: FormData) {
     if (executor !== "hermes" && executor !== "codex" && executor !== "api") throw new Error("Choose an executor");
     await getDb().transaction(async (tx) => {
       const [target] = await tx.select({ kind: agentTasks.kind }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1);
-      if (target?.kind === "search_review" && executor === "api") throw new Error("A search review runs on Codex or Hermes, not the direct API worker");
+      if (target?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
       if (!updated) throw new Error("Only a queued task can be assigned");
       await emitOwnerEvent(tx, "agent_task_assigned", { task_id: id, executor }, `Assigned a task to ${executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes"}.`);
@@ -822,6 +822,11 @@ async function reviewAction(work: () => Promise<SearchReviewActionResult>): Prom
   }
 }
 
+/** Serializes owner actions on one review before any row lock (task tools never take it). */
+async function lockReviewActions(tx: Tx, id: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`compass:search-review:${id}`}))`);
+}
+
 async function lockReviewTasks(tx: Tx, id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return [];
   return tx.select().from(agentTasks).where(and(eq(agentTasks.kind, "search_review"),
@@ -845,7 +850,7 @@ export async function startSearchReview(form: FormData): Promise<SearchReviewAct
       if (active) return active.id;
       const execution = await getAgentExecutionSettings(tx);
       if (execution.searchExecutor === "unassigned") throw new ReviewValidationError("Choose who runs searches and questions in Settings → Schedule first");
-      if (execution.searchExecutor === "api") throw new ReviewValidationError("A search review needs the Codex or Hermes assistant for searches and questions; the direct API worker cannot run it");
+      if (execution.searchExecutor !== "codex") throw new ReviewValidationError("A search review runs on the Codex assistant. Choose Codex for searches and questions in Settings → Schedule first");
       const workspace = await getWorkspace(tx);
       const [review] = await tx.insert(searchReviews).values({ noteMd: note }).returning({ id: searchReviews.id });
       await enqueueAgentTask({
@@ -866,6 +871,7 @@ export async function answerSearchReview(form: FormData): Promise<SearchReviewAc
   const id = required(form, "reviewId");
   return reviewAction(async () => {
     await getDb().transaction(async (tx) => {
+      await lockReviewActions(tx, id);
       const review = await lockReview(tx, id);
       if (review.status !== "questions") throw new ReviewValidationError("These questions were already answered");
       const questions = storedQuestions(review);
@@ -880,8 +886,8 @@ export async function answerSearchReview(form: FormData): Promise<SearchReviewAc
       const execution = await getAgentExecutionSettings(tx);
       const workspace = await getWorkspace(tx);
       const [questionTask] = await tx.select({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.dedupeKey, reviewTaskDedupeKey(id, "questions"))).limit(1);
-      // A review runs on Codex or Hermes; keep the questions' executor if searches moved elsewhere meanwhile.
-      const executor = execution.searchExecutor === "codex" || execution.searchExecutor === "hermes" ? execution.searchExecutor : questionTask?.executor ?? "unassigned";
+      // A review runs on Codex; keep the questions' executor if searches moved elsewhere meanwhile.
+      const executor = execution.searchExecutor === "codex" ? execution.searchExecutor : questionTask?.executor ?? "codex";
       await tx.update(searchReviews).set({ answers, status: "proposal_pending", updatedAt: new Date() }).where(eq(searchReviews.id, id));
       await enqueueAgentTask({
         kind: "search_review", executor, dedupeKey: reviewTaskDedupeKey(id, "proposal"),
@@ -950,6 +956,7 @@ export async function retrySearchReview(form: FormData): Promise<SearchReviewAct
   return reviewAction(async () => {
     await getDb().transaction(async (tx) => {
       // Task rows before the review row: the same order as the assistant's task tools.
+      await lockReviewActions(tx, id);
       const tasks = await lockReviewTasks(tx, id);
       const review = await lockReview(tx, id);
       const phase = review.status === "questions_pending" ? "questions" : review.status === "proposal_pending" ? "proposal" : null;
@@ -969,7 +976,8 @@ export async function dismissSearchReview(form: FormData): Promise<SearchReviewA
   const id = required(form, "reviewId");
   return reviewAction(async () => {
     await getDb().transaction(async (tx) => {
-      // Locked first, so a task that finishes meanwhile is seen as finished, not cancelled.
+      // After any Send answers has committed its proposal task; task rows before the review row.
+      await lockReviewActions(tx, id);
       const tasks = await lockReviewTasks(tx, id);
       const review = await lockReview(tx, id);
       if (!isActiveReviewStatus(review.status)) throw new ReviewValidationError("This review is already closed");

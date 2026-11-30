@@ -22,12 +22,12 @@ export function SearchReviewCard({ active, lastApplied, assistantLabel, timeZone
   return <section className="card card-pad settings-card review-card" aria-label="Review my search">
     {waiting && <TaskRefresh active intervalMs={10_000} />}
     <h2>Review my search</h2>
+    {lastApplied && <div className="rv-row">
+      <span className="menu-icon st-good"><CircleCheck aria-hidden /></span>
+      <span style={{ minWidth: 0 }}><span className="title">{appliedLabel(lastApplied.appliedCount)}</span>{appliedAt && <span className="meta">{appliedAt.charAt(0).toUpperCase() + appliedAt.slice(1)}</span>}</span>
+      <ReviewButtonForm action={undoSearchReview} reviewId={lastApplied.id} pendingLabel="Undoing…"><Undo2 aria-hidden />Undo</ReviewButtonForm>
+    </div>}
     {active ? <ReviewLinkRow view={active} assistantLabel={assistantLabel} timeZone={timeZone} context="settings" /> : <>
-      {lastApplied && <div className="rv-row">
-        <span className="menu-icon st-good"><CircleCheck aria-hidden /></span>
-        <span style={{ minWidth: 0 }}><span className="title">{appliedLabel(lastApplied.appliedCount)}</span>{appliedAt && <span className="meta">{appliedAt.charAt(0).toUpperCase() + appliedAt.slice(1)}</span>}</span>
-        <ReviewButtonForm action={undoSearchReview} reviewId={lastApplied.id} pendingLabel="Undoing…"><Undo2 aria-hidden />Undo</ReviewButtonForm>
-      </div>}
       <p className="small muted">{assistantLabel} asks a few questions, then suggests changes for you to accept.</p>
       <StartReviewForm flash={flash ? FLASH[flash] : undefined} />
     </>}

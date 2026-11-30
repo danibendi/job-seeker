@@ -37,6 +37,7 @@ describe("search review proposals", () => {
     expect(() => normalizeReviewValue("remoteCountries", ["United Kingdom"])).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("locations", [{ city: "London", country: "gb", radiusKm: 55 }, { city: "", country: "NL" }])).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("workModes", ["remote"])).toThrow(ReviewValidationError);
+    expect(() => normalizeReviewValue("minimumFitScore", 73)).toThrow(/multiple of 5/);
     expect(normalizeReviewValue("locations", [{ city: "Leeds", country: "gb", radiusKm: 999 }])).toEqual([{ city: "Leeds", country: "GB", radiusKm: 500 }]);
   });
 

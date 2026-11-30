@@ -167,7 +167,8 @@ export function normalizeReviewValue(field: ReviewField, raw: unknown): ReviewFi
     case "excludedCompanies": return strictList(raw, LIMITS.companies, label);
     case "excludedKeywords": return strictList(raw, LIMITS.keywords, label);
     case "minimumFitScore": {
-      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > 100) throw new ReviewValidationError(`${label} must be a whole number from 0 to 100`);
+      // The Settings slider moves in steps of 5; any other value would be rounded by the next hand save.
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > 100 || raw % 5 !== 0) throw new ReviewValidationError(`${label} must be a multiple of 5 from 0 to 100`);
       return raw;
     }
     case "notesMd": {

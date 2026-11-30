@@ -163,23 +163,45 @@ export function reviewWorkerText(text: unknown) {
   return "Something went wrong";
 }
 
+const RUN_TEXT_KEYS = ["cli_version", "model", "reasoning_effort", "web_search", "outcome", "failure_category", "adapter"] as const;
+const RUN_COUNT_KEYS = ["usage", "tool_calls"] as const;
+
+/** Keeps only bounded run facts (versions, model, counts), never free text a model could fill. */
+function safeRunRecord(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const run = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of RUN_TEXT_KEYS) if (typeof run[key] === "string" && /^[\w.:+-]{1,60}$/.test(run[key] as string)) out[key] = run[key];
+  if (typeof run.elapsed_seconds === "number" && Number.isFinite(run.elapsed_seconds)) out.elapsed_seconds = run.elapsed_seconds;
+  for (const key of RUN_COUNT_KEYS) {
+    const counts = run[key];
+    if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+    const kept = Object.fromEntries(Object.entries(counts as Record<string, unknown>)
+      .filter(([name, count]) => /^[\w.:-]{1,80}$/.test(name) && typeof count === "number" && Number.isFinite(count)).slice(0, 40));
+    if (Object.keys(kept).length) out[key] = kept;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** The stored completion result: a server-written summary plus the adapter's bounded run record. */
 export async function searchReviewTaskResult(task: TaskRow, result: Record<string, unknown>, tx: Tx) {
   const { reviewId, phase } = taskReviewTarget(task);
   const [review] = await tx.select({ questions: searchReviews.questions, changes: searchReviews.changes }).from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
   const count = phase === "questions" ? storedQuestions(review ?? { questions: null }).length : storedChanges(review ?? { changes: null }).length;
   const summary = phase === "questions" ? `Saved ${count} search review questions.` : count ? `Saved ${count} proposed search setting ${count === 1 ? "change" : "changes"}.` : "Proposed no setting changes.";
-  const run = result.worker_run;
-  return { summary, ...(run && typeof run === "object" && !Array.isArray(run) ? { worker_run: run } : {}) };
+  const run = safeRunRecord(result.worker_run);
+  return { summary, ...(run ? { worker_run: run } : {}) };
 }
 
 /** Context sections for a review task: the review itself and recent job decisions. */
-export async function searchReviewTaskContext(task: TaskRow, tx: Tx) {
+export async function searchReviewTaskContext(task: TaskRow, settings: SearchSettingsValues, tx: Tx) {
   const { reviewId, phase } = taskReviewTarget(task);
   const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
   if (!review) throw new WorkerHttpError("Search review not found", 404);
-  if (review.status !== PENDING_STATUS[phase]) throw new WorkerHttpError("This search review is closed or already past this phase", 409);
-  const [settingsRow] = await tx.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1);
+  const saved = phase === "questions" ? Boolean(review.questions) : Boolean(review.changes);
+  // An attempt recovered after its output was stored only needs to complete.
+  if (saved && review.status !== PENDING_STATUS[phase]) return { request: { kind: "search_review", phase, outputSaved: true }, relatedJobs: [] };
+  if (review.status !== PENDING_STATUS[phase]) throw new WorkerHttpError("This search review is closed", 409);
   const decided = await tx.select({
     id: jobs.id, title: jobs.title, company: companies.name, status: jobs.status, fitScore: jobs.fitScore,
     location: jobs.location, workMode: jobs.workMode, statusChangedAt: jobs.statusChangedAt,
@@ -201,7 +223,8 @@ export async function searchReviewTaskContext(task: TaskRow, tx: Tx) {
       ownerNote: review.noteMd ?? null,
       ...(phase === "proposal" ? { questions: storedQuestions(review), answers: storedAnswers(review) } : {}),
       changeableSettings: Object.entries(REVIEW_FIELD_LABELS).map(([field, label]) => ({ field, label })),
-      ...(phase === "proposal" ? { settingsFingerprint: reviewableHash(settingsFromRow(settingsRow)) } : {}),
+      // Same settings object the context returns, so the fingerprint always describes what the worker read.
+      ...(phase === "proposal" ? { settingsFingerprint: reviewableHash(settings) } : {}),
     },
     relatedJobs,
   };
@@ -306,9 +329,9 @@ export async function getActiveSearchReview(store: Store = getDb()) {
 /** The open review, if any; otherwise the latest review that was applied and can still be undone. */
 export async function getSettingsReviewState(store: Store = getDb()) {
   const active = await getActiveSearchReview(store);
-  if (active) return { active: (await buildViews(store, [active]))[0], lastApplied: null };
   const [latest] = await store.select().from(searchReviews).where(eq(searchReviews.status, "applied"))
     .orderBy(desc(searchReviews.appliedAt)).limit(1);
-  const view = latest ? (await buildViews(store, [latest]))[0] : null;
-  return { active: null, lastApplied: view?.undoAvailable ? view : null };
+  const [activeView, view] = await buildViews(store, [active, latest].filter((row): row is SearchReviewRow => Boolean(row)))
+    .then((views) => active ? views : [null, ...views]);
+  return { active: activeView ?? null, lastApplied: view?.undoAvailable ? view : null };
 }

@@ -550,9 +550,12 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
         eq(agentTasks.claimTokenHash, grantHash),
       )).limit(1);
       if (!existing) throw new Error("Task claim is invalid or expired");
-      const replayResult = existing.kind === "search_review"
-        ? await searchReviewTaskResult(existing, result, store)
-        : existing.kind === "search"
+      if (existing.kind === "search_review") {
+        // The stored result is server-written, so compare the worker's original request instead.
+        if (jsonRecord(existing.checkpoint._server).completionRequestHash !== stableJsonHash(result)) throw new Error("Task was already completed with a different result");
+        return { task: publicTask(existing), replayed: true };
+      }
+      const replayResult = existing.kind === "search"
         ? {
             ...result,
             evaluation_pending: existing.result?.evaluation_pending ?? 0,
@@ -612,6 +615,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     const resultHash = stableJsonHash(storedResult);
     const [updated] = await store.update(agentTasks).set({
       status: "succeeded",
+      ...(current.kind === "search_review" ? { checkpoint: { ...current.checkpoint, _server: { ...jsonRecord(current.checkpoint._server), completionRequestHash: stableJsonHash(result) } } } : {}),
       result: storedResult,
       resultHash,
       lastError: null,

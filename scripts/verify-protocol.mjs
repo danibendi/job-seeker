@@ -152,6 +152,8 @@ try {
  check((await reviewMcp('submit_search_review_proposal',{changes:[]},ask)).error,'questions phase cannot write a proposal');
  check((await reviewMcp('submit_search_review_questions',{questions},ask)).question_count===3,'review questions saved through task capability');
  check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'Saved 3 questions.'}})).status===200,'search review questions task completes');
+ check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'Saved 3 questions.'}})).data.replayed===true,'identical review completion replays safely');
+ check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'A different summary'}})).status===409,'changed review completion replay rejected');
  await db`insert into search_settings(id) values('owner') on conflict do nothing`;
  const [settingsBefore]=await db`select minimum_fit_score,updated_at from search_settings where id='owner'`;
  await db`update search_reviews set status='proposal_pending',answers=${JSON.stringify({answers:[{questionId:'q1',selected:['First option'],note:''}],anythingElse:''})}::jsonb where id=${review.id}`;
@@ -168,7 +170,10 @@ try {
  const [settingsAfter]=await db`select minimum_fit_score,updated_at from search_settings where id='owner'`;
  const [stored]=await db`select status,based_on_hash,changes from search_reviews where id=${review.id}`;
  check(stored.status==='proposal'&&/^[a-f0-9]{64}$/.test(stored.based_on_hash)&&stored.changes[0].proposed===75&&settingsAfter.minimum_fit_score===settingsBefore.minimum_fit_score&&String(settingsAfter.updated_at)===String(settingsBefore.updated_at),'proposal records its basis and leaves settings unchanged');
- check((await operation(draftTask.id,'complete',draft.claim_token,{result:{summary:'Synthetic summary that repeats private answer text.'}})).status===200,'search review proposal task completes');
+ await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${draftTask.id}`;
+ const recovered=(await claim(['search_review'])).data;
+ check(recovered.task?.id===draftTask.id&&(await reviewMcp('get_task_context',{},recovered)).request?.outputSaved===true,'attempt recovered after its proposal was saved is told to complete');
+ check((await operation(draftTask.id,'complete',recovered.claim_token,{result:{summary:'Synthetic summary that repeats private answer text.'}})).status===200,'search review proposal task completes');
  const [{result:storedResult}]=await db`select result from agent_tasks where id=${draftTask.id}`;
  const [{leaks}]=await db`select count(*)::int leaks from activity_log where payload::text like ${'%private answer text%'}`;
  check(storedResult.summary==='Saved 1 proposed search setting change.'&&leaks===0,'review task keeps a server-written summary instead of model text');
