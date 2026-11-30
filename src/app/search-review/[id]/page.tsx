@@ -66,7 +66,11 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
       </ReviewMessage>}
 
       {view.display === "paused" && <ReviewMessage icon={<CirclePause aria-hidden />} tone="st-warn" title={`${label} is paused`} meta={view.pauseReason ?? undefined}>
-        <p className="small muted">The review continues when {label} is back.{answersKept ? ` ${answersKept}` : ""}</p>
+        <p className="small muted">When {label} is back, resume it in Activity, then retry here.{answersKept ? ` ${answersKept}` : ""}</p>
+        <div className="cluster" style={{ marginTop: 10 }}>
+          <Link className="btn btn-secondary btn-sm" href="/activity?tab=tasks">Open Activity</Link>
+          <ReviewButtonForm action={dismissSearchReview} reviewId={view.id}>Dismiss review</ReviewButtonForm>
+        </div>
       </ReviewMessage>}
 
       {view.display === "no_changes" && <ReviewMessage icon={<CircleCheck aria-hidden />} tone="st-good" title="No changes needed" meta="Your search already fits your answers." />}

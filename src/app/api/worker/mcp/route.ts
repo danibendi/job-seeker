@@ -60,13 +60,14 @@ async function authorized(request: Request) {
       server.registerTool("submit_search_review_proposal", {
         description: "For a search_review task in its proposal phase: save proposed setting changes for the owner to accept or skip. Each change names one field, its complete new value and a one-line reason. Values are validated with the Settings rules and limits; values equal to the current setting are dropped. An empty list records that no change is needed. Changes no settings.",
         inputSchema: z.object({
+          settings_fingerprint: z.string().length(64).describe("request.settingsFingerprint from this task's context; a changed value means the settings were edited and the context must be reloaded"),
           changes: z.array(z.object({
             field: z.enum(REVIEW_FIELDS),
             value: z.union([z.string().max(4_000), z.number(), z.boolean(), z.null(), z.array(z.union([z.string().max(200), z.object({ city: z.string().max(120), country: z.string().max(8), radiusKm: z.number().optional() })])).max(40)]),
             reason: z.string().max(300),
           })).max(REVIEW_FIELDS.length),
         }).safeExtend(taskIdentitySchema.shape),
-      }, async (input) => result(await withTask(input, principal, (task, tx) => submitSearchReviewProposal(task, input.changes, tx))));
+      }, async (input) => result(await withTask(input, principal, (task, tx) => submitSearchReviewProposal(task, input.changes, input.settings_fingerprint, tx))));
       server.registerTool("get_task_time", { description: "Get current UTC time immediately before a direct source verification, without reloading task context.", inputSchema: taskIdentitySchema }, async (input) => result(await withTask(input, principal, async (task) => ({ serverNowUtc: new Date().toISOString(), attemptStartedAt: task.startedAt?.toISOString() ?? null }))));
       server.registerTool("verify_public_source", {
         description: "Have Job Seeker independently fetch the exact public employer/ATS URL before save_job. Returns a current server receipt only for public DNS, HTTP 200 static HTML that matches the submitted employer/title, has vacancy-shaped sections and an apply signal, and has no explicit closed/expired/soft-404 signal. This is a fail-closed static HTML check, not proof that an application submission will succeed.",

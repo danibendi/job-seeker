@@ -43,7 +43,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
-import { assertSearchReviewTaskDelivered } from "@/lib/search-review-store";
+import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -512,11 +512,16 @@ export async function updateAgentTaskProgress(taskId: string, grant: AgentTaskGr
   return inTransaction(tx, async (store) => {
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
     if (!current) throw new Error("Task claim is invalid or expired");
-    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, checkpoint);
+    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({ checkpoint: mergedCheckpoint, updatedAt: now }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     return publicTask(updated);
   });
+}
+
+/** A search review needs no resumable worker state; keep only a fixed status category. */
+function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint {
+  return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
 function requestResponse(result: AgentTaskResult) {
@@ -545,7 +550,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
         eq(agentTasks.claimTokenHash, grantHash),
       )).limit(1);
       if (!existing) throw new Error("Task claim is invalid or expired");
-      const replayResult = existing.kind === "search"
+      const replayResult = existing.kind === "search_review"
+        ? await searchReviewTaskResult(existing, result, store)
+        : existing.kind === "search"
         ? {
             ...result,
             evaluation_pending: existing.result?.evaluation_pending ?? 0,
@@ -569,7 +576,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
 
     if (current.kind === "search_review") await assertSearchReviewTaskDelivered(current, store);
 
-    let storedResult = result;
+    // Review tasks keep a server-written summary so CV text or answers repeated
+    // by the model never reach task records or events.
+    let storedResult: AgentTaskResult = current.kind === "search_review" ? await searchReviewTaskResult(current, result, store) : result;
     if (current.kind === "search") {
       const [[counts], coverage] = await Promise.all([
         store.select({
@@ -771,6 +780,10 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
     const now = options.now ?? new Date();
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
     if (!current) throw new Error("Task claim is invalid or expired");
+    if (current.kind === "search_review") {
+      error = reviewWorkerText(error);
+      options = { ...options, checkpoint: {} };
+    }
     let retry = options.retryable !== false && current.attemptCount < current.maxAttempts;
     let checkpoint = mergeWorkerCheckpoint(current.checkpoint, options.checkpoint ?? {});
     let payload = current.payload;
@@ -828,7 +841,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     // grant that expired meanwhile cannot hold the task or pause the worker.
     const now = nowOverride ?? new Date();
     if (!current.leaseExpiresAt || current.leaseExpiresAt <= now) throw new Error("Task claim is invalid or expired");
-    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, checkpoint);
+    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({
       status: "waiting_for_user",
       checkpoint: mergedCheckpoint,
@@ -894,6 +907,7 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
       inArray(agentTasks.status, [...retryableStatuses]),
     )).limit(1).for("update");
     if (!current) throw new Error("Only a failed, cancelled or waiting task can be retried");
+    if (current.kind === "search_review") await assertSearchReviewTaskRetryable(current, store);
     if (isSupersededAgentTaskCheckpoint(current.checkpoint, current.id)) {
       throw new Error("This task was superseded and cannot be retried; start a new search under the current settings");
     }

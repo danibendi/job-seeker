@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, isNotNull, like, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, like, ne, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import { agentTasks, agentWorkerPauses, companies, feedback, jobs, searchReviews, searchSettings } from "@/db/schema";
 import { settingsFromRow } from "@/lib/data";
@@ -57,7 +57,7 @@ export function storedAnswers(row: Pick<SearchReviewRow, "answers">): ReviewAnsw
 
 function taskReviewTarget(task: TaskRow) {
   const reviewId = typeof task.payload.reviewId === "string" ? task.payload.reviewId : "";
-  const phase = task.payload.phase === "questions" || task.payload.phase === "proposal" ? task.payload.phase : null;
+  const phase: SearchReviewPhase | null = task.payload.phase === "questions" || task.payload.phase === "proposal" ? task.payload.phase : null;
   if (task.kind !== "search_review" || !reviewId || !phase) throw new WorkerHttpError("Capability is not available for this task kind", 403);
   return { reviewId, phase };
 }
@@ -98,7 +98,7 @@ export async function submitSearchReviewQuestions(task: TaskRow, input: unknown,
  * The proposal phase records each change with the value it would replace. It
  * locks the settings row so the stored fingerprint matches what it compared.
  */
-export async function submitSearchReviewProposal(task: TaskRow, input: unknown, tx: Tx) {
+export async function submitSearchReviewProposal(task: TaskRow, input: unknown, settingsFingerprint: string, tx: Tx) {
   const { review, phase } = await lockTaskReview(task, tx);
   if (phase !== "proposal") throw new WorkerHttpError("This task asks questions; submit the proposal after the owner answers", 409);
   if (review.status !== PENDING_STATUS.proposal) {
@@ -108,6 +108,11 @@ export async function submitSearchReviewProposal(task: TaskRow, input: unknown, 
   const parsed = reviewProposalSchema.safeParse(input);
   if (!parsed.success) throw new WorkerHttpError(`Proposal was not saved: ${issueMessage(parsed.error)}`, 400);
   const settings = reviewableSettings(await lockSearchSettings(tx));
+  // The proposal must be drafted from the settings it will replace; otherwise a
+  // hand edit made while the assistant worked could be silently overwritten.
+  if (settingsFingerprint !== reviewableHash(settings)) {
+    throw new WorkerHttpError("Search settings changed after the context was loaded; reload get_task_context and draft the proposal again", 409);
+  }
   let changes: ReviewChange[];
   try {
     changes = buildReviewChanges(settings, parsed.data);
@@ -128,10 +133,44 @@ export async function assertSearchReviewTaskDelivered(task: TaskRow, tx: Tx) {
     .from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
   const delivered = phase === "questions" ? Boolean(review?.questions) : Boolean(review?.changes);
   if (!delivered) {
-    throw new Error(phase === "questions"
+    throw new WorkerHttpError(phase === "questions"
       ? "Search review questions must be saved with submit_search_review_questions before completion"
-      : "The search review proposal must be saved with submit_search_review_proposal before completion");
+      : "The search review proposal must be saved with submit_search_review_proposal before completion", 409);
   }
+}
+
+/** Generic Retry (Activity, owner MCP) must not reopen a dismissed or finished review. */
+export async function assertSearchReviewTaskRetryable(task: TaskRow, tx: Tx) {
+  const { reviewId, phase } = taskReviewTarget(task);
+  const [review] = await tx.select({ status: searchReviews.status }).from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
+  if (review?.status !== PENDING_STATUS[phase]) throw new Error("This search review is closed, so its task cannot be retried; start a new review in Settings");
+}
+
+/**
+ * Worker-supplied text for a review task could repeat CV text or answers, so
+ * only a fixed category is kept in task records and events.
+ */
+export function reviewWorkerText(text: unknown) {
+  const value = typeof text === "string" ? text : "";
+  if (/usage limit/i.test(value)) return "Usage limit reached";
+  if (/sign-?in|log ?in|logged in/i.test(value)) return "Sign-in required";
+  if (/lease expired/i.test(value)) return "Stopped responding";
+  if (/timed? ?out|timeout/i.test(value)) return "Timed out";
+  if (/rate.?limit/i.test(value)) return "Briefly rate limited";
+  if (/task tools|connect|connection|network/i.test(value)) return "Could not connect";
+  if (/model/i.test(value)) return "Model unavailable";
+  if (/cancel/i.test(value)) return "Cancelled";
+  return "Something went wrong";
+}
+
+/** The stored completion result: a server-written summary plus the adapter's bounded run record. */
+export async function searchReviewTaskResult(task: TaskRow, result: Record<string, unknown>, tx: Tx) {
+  const { reviewId, phase } = taskReviewTarget(task);
+  const [review] = await tx.select({ questions: searchReviews.questions, changes: searchReviews.changes }).from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
+  const count = phase === "questions" ? storedQuestions(review ?? { questions: null }).length : storedChanges(review ?? { changes: null }).length;
+  const summary = phase === "questions" ? `Saved ${count} search review questions.` : count ? `Saved ${count} proposed search setting ${count === 1 ? "change" : "changes"}.` : "Proposed no setting changes.";
+  const run = result.worker_run;
+  return { summary, ...(run && typeof run === "object" && !Array.isArray(run) ? { worker_run: run } : {}) };
 }
 
 /** Context sections for a review task: the review itself and recent job decisions. */
@@ -139,6 +178,8 @@ export async function searchReviewTaskContext(task: TaskRow, tx: Tx) {
   const { reviewId, phase } = taskReviewTarget(task);
   const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
   if (!review) throw new WorkerHttpError("Search review not found", 404);
+  if (review.status !== PENDING_STATUS[phase]) throw new WorkerHttpError("This search review is closed or already past this phase", 409);
+  const [settingsRow] = await tx.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1);
   const decided = await tx.select({
     id: jobs.id, title: jobs.title, company: companies.name, status: jobs.status, fitScore: jobs.fitScore,
     location: jobs.location, workMode: jobs.workMode, statusChangedAt: jobs.statusChangedAt,
@@ -160,6 +201,7 @@ export async function searchReviewTaskContext(task: TaskRow, tx: Tx) {
       ownerNote: review.noteMd ?? null,
       ...(phase === "proposal" ? { questions: storedQuestions(review), answers: storedAnswers(review) } : {}),
       changeableSettings: Object.entries(REVIEW_FIELD_LABELS).map(([field, label]) => ({ field, label })),
+      ...(phase === "proposal" ? { settingsFingerprint: reviewableHash(settingsFromRow(settingsRow)) } : {}),
     },
     relatedJobs,
   };
@@ -190,14 +232,7 @@ export type SearchReviewView = {
 };
 
 export function reviewFailureReason(lastError: string | null, status: string) {
-  const text = (lastError ?? "").trim();
-  if (/usage limit/i.test(text)) return "Usage limit reached";
-  if (/sign-?in|log ?in/i.test(text)) return "Sign-in required";
-  if (/lease expired/i.test(text)) return "Stopped responding";
-  if (/timed? ?out|timeout/i.test(text)) return "Timed out";
-  if (status === "cancelled") return "Cancelled";
-  const sentence = text.split(/(?<=[.!?])\s/)[0]?.trim() ?? "";
-  return sentence && sentence.length <= 80 ? sentence.replace(/\.$/, "") : "Something went wrong";
+  return status === "cancelled" && !lastError ? "Cancelled" : reviewWorkerText(lastError);
 }
 
 function pauseLabel(reason: string) {
@@ -272,8 +307,8 @@ export async function getActiveSearchReview(store: Store = getDb()) {
 export async function getSettingsReviewState(store: Store = getDb()) {
   const active = await getActiveSearchReview(store);
   if (active) return { active: (await buildViews(store, [active]))[0], lastApplied: null };
-  const [latest] = await store.select().from(searchReviews).where(sql`${searchReviews.status} not in ('dismissed')`)
-    .orderBy(desc(searchReviews.createdAt)).limit(1);
+  const [latest] = await store.select().from(searchReviews).where(eq(searchReviews.status, "applied"))
+    .orderBy(desc(searchReviews.appliedAt)).limit(1);
   const view = latest ? (await buildViews(store, [latest]))[0] : null;
   return { active: null, lastApplied: view?.undoAvailable ? view : null };
 }

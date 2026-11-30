@@ -206,6 +206,13 @@ export function normalizeReviewValue(field: ReviewField, raw: unknown): ReviewFi
   }
 }
 
+/** Fields edited on the Where tab; changing any of them must leave its rules satisfied. */
+export const WHERE_FIELDS: readonly ReviewField[] = ["locations", "workModes", "remoteEnabled", "remoteCountries", "remoteSearchLocations", "remoteIncludeWorldwide", "remoteIncludeUnspecified"];
+
+function touchesWhere(fields: readonly ReviewField[]) {
+  return fields.some((field) => WHERE_FIELDS.includes(field));
+}
+
 /** The Where tab's save rules, applied to a whole candidate setting set. */
 export function whereSettingsIssue(settings: ReviewableSettings) {
   if (!settings.locations.length && !settings.remote.enabled) return "Add an office location or allow remote roles";
@@ -215,7 +222,7 @@ export function whereSettingsIssue(settings: ReviewableSettings) {
 }
 
 export const reviewQuestionSchema = z.object({
-  id: z.string().regex(/^[a-z0-9_-]{1,40}$/),
+  id: z.string().regex(/^[a-z0-9_-]{1,40}$/).refine((id) => !["__proto__", "constructor", "prototype"].includes(id), "Choose another question ID"),
   text: z.string().trim().min(5).max(300),
   choice: z.enum(["one", "many"]),
   options: z.array(z.string().trim().min(1).max(80)).min(2).max(REVIEW_LIMITS.maxOptions),
@@ -262,8 +269,10 @@ export function buildReviewChanges(current: ReviewableSettings, input: z.infer<t
     changes.push({ id: `c${changes.length + 1}`, field: item.field, current: existing, proposed, reason: item.reason.trim() });
     all = withReviewField(all, item.field, proposed);
   }
-  const issue = whereSettingsIssue(all);
-  if (issue && !whereSettingsIssue(current)) throw new ReviewValidationError(`Together these changes are not a valid setting: ${issue}`);
+  // Like the Settings tabs: a Search-only change never depends on the Where
+  // tab, but a change to Where must leave it valid.
+  const issue = touchesWhere(changes.map((change) => change.field)) ? whereSettingsIssue(all) : null;
+  if (issue) throw new ReviewValidationError(`Together these changes are not a valid setting: ${issue}`);
   return changes;
 }
 
@@ -272,7 +281,7 @@ export function applyReviewChanges(current: ReviewableSettings, changes: readonl
   const accepted = changes.filter((change) => acceptedIds.includes(change.id));
   let next = current;
   for (const change of accepted) next = withReviewField(next, change.field, change.proposed);
-  return { settings: next, accepted, issue: accepted.length ? whereSettingsIssue(next) : null };
+  return { settings: next, accepted, issue: touchesWhere(accepted.map((change) => change.field)) ? whereSettingsIssue(next) : null };
 }
 
 /** Settings patch for persistSettings: only top-level SearchSettingsValues keys. */
@@ -293,9 +302,9 @@ export function reviewableToPatch(settings: ReviewableSettings): Partial<SearchS
 export function parseReviewAnswers(questions: readonly ReviewQuestion[], raw: { selections: Record<string, string[]>; notes: Record<string, string>; anythingElse: string }): ReviewAnswers {
   const answers: ReviewAnswer[] = [];
   for (const question of questions) {
-    const picked = (raw.selections[question.id] ?? []).filter((value, index, all) => question.options.includes(value) && all.indexOf(value) === index);
+    const picked = (Object.hasOwn(raw.selections, question.id) ? raw.selections[question.id] : []).filter((value, index, all) => question.options.includes(value) && all.indexOf(value) === index);
     if (question.choice === "one" && picked.length > 1) throw new ReviewValidationError("Pick one answer for each single-choice question");
-    const note = (raw.notes[question.id] ?? "").trim().replace(/\s+/g, " ").slice(0, REVIEW_LIMITS.answerNote);
+    const note = (Object.hasOwn(raw.notes, question.id) ? String(raw.notes[question.id] ?? "") : "").trim().replace(/\s+/g, " ").slice(0, REVIEW_LIMITS.answerNote);
     if (picked.length || note) answers.push({ questionId: question.id, selected: picked, note });
   }
   const anythingElse = raw.anythingElse.trim().slice(0, REVIEW_LIMITS.anythingElse);

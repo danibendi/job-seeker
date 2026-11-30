@@ -661,6 +661,8 @@ export async function controlAgentTask(form: FormData) {
     const executor = required(form, "executor");
     if (executor !== "hermes" && executor !== "codex" && executor !== "api") throw new Error("Choose an executor");
     await getDb().transaction(async (tx) => {
+      const [target] = await tx.select({ kind: agentTasks.kind }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1);
+      if (target?.kind === "search_review" && executor === "api") throw new Error("A search review runs on Codex or Hermes, not the direct API worker");
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
       if (!updated) throw new Error("Only a queued task can be assigned");
       await emitOwnerEvent(tx, "agent_task_assigned", { task_id: id, executor }, `Assigned a task to ${executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes"}.`);
@@ -820,6 +822,12 @@ async function reviewAction(work: () => Promise<SearchReviewActionResult>): Prom
   }
 }
 
+async function lockReviewTasks(tx: Tx, id: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return [];
+  return tx.select().from(agentTasks).where(and(eq(agentTasks.kind, "search_review"),
+    inArray(agentTasks.dedupeKey, [reviewTaskDedupeKey(id, "questions"), reviewTaskDedupeKey(id, "proposal")]))).for("update");
+}
+
 async function lockReview(tx: Tx, id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ReviewValidationError("This review no longer exists");
   const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, id)).for("update").limit(1);
@@ -861,8 +869,9 @@ export async function answerSearchReview(form: FormData): Promise<SearchReviewAc
       const review = await lockReview(tx, id);
       if (review.status !== "questions") throw new ReviewValidationError("These questions were already answered");
       const questions = storedQuestions(review);
-      const selections: Record<string, string[]> = {};
-      const notes: Record<string, string> = {};
+      // Question IDs come from the model, so keep them off Object.prototype.
+      const selections: Record<string, string[]> = Object.create(null);
+      const notes: Record<string, string> = Object.create(null);
       for (const question of questions) {
         selections[question.id] = form.getAll(`q:${question.id}`).map(String);
         notes[question.id] = form.get(`note:${question.id}`)?.toString() ?? "";
@@ -871,7 +880,8 @@ export async function answerSearchReview(form: FormData): Promise<SearchReviewAc
       const execution = await getAgentExecutionSettings(tx);
       const workspace = await getWorkspace(tx);
       const [questionTask] = await tx.select({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.dedupeKey, reviewTaskDedupeKey(id, "questions"))).limit(1);
-      const executor = execution.searchExecutor === "unassigned" ? questionTask?.executor ?? "unassigned" : execution.searchExecutor;
+      // A review runs on Codex or Hermes; keep the questions' executor if searches moved elsewhere meanwhile.
+      const executor = execution.searchExecutor === "codex" || execution.searchExecutor === "hermes" ? execution.searchExecutor : questionTask?.executor ?? "unassigned";
       await tx.update(searchReviews).set({ answers, status: "proposal_pending", updatedAt: new Date() }).where(eq(searchReviews.id, id));
       await enqueueAgentTask({
         kind: "search_review", executor, dedupeKey: reviewTaskDedupeKey(id, "proposal"),
@@ -939,10 +949,12 @@ export async function retrySearchReview(form: FormData): Promise<SearchReviewAct
   const id = required(form, "reviewId");
   return reviewAction(async () => {
     await getDb().transaction(async (tx) => {
+      // Task rows before the review row: the same order as the assistant's task tools.
+      const tasks = await lockReviewTasks(tx, id);
       const review = await lockReview(tx, id);
       const phase = review.status === "questions_pending" ? "questions" : review.status === "proposal_pending" ? "proposal" : null;
       if (!phase) throw new ReviewValidationError("This review is not waiting for the assistant");
-      const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.dedupeKey, reviewTaskDedupeKey(id, phase))).limit(1);
+      const task = tasks.find((candidate) => candidate.dedupeKey === reviewTaskDedupeKey(id, phase));
       if (!task) throw new ReviewValidationError("This review has no assistant task to retry");
       if (["queued", "running"].includes(task.status)) return;
       await retryAgentTask(task.id, undefined, tx);
@@ -957,13 +969,11 @@ export async function dismissSearchReview(form: FormData): Promise<SearchReviewA
   const id = required(form, "reviewId");
   return reviewAction(async () => {
     await getDb().transaction(async (tx) => {
+      // Locked first, so a task that finishes meanwhile is seen as finished, not cancelled.
+      const tasks = await lockReviewTasks(tx, id);
       const review = await lockReview(tx, id);
       if (!isActiveReviewStatus(review.status)) throw new ReviewValidationError("This review is already closed");
-      const active = await tx.select({ id: agentTasks.id }).from(agentTasks).where(and(
-        eq(agentTasks.kind, "search_review"), inArray(agentTasks.status, ["queued", "running", "waiting_for_user"]),
-        inArray(agentTasks.dedupeKey, [reviewTaskDedupeKey(id, "questions"), reviewTaskDedupeKey(id, "proposal")]),
-      ));
-      for (const task of active) await cancelAgentTask(task.id, "Search review dismissed", undefined, tx);
+      for (const task of tasks) if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Search review dismissed", undefined, tx);
       await tx.update(searchReviews).set({ status: "dismissed", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
       await emitOwnerEvent(tx, "search_review_dismissed", { review_id: id }, "Dismissed a search review.");
     });

@@ -312,7 +312,7 @@ export function searchReviewInstructions(phase: "questions" | "proposal") {
     ...common,
     "Phase: proposal. Compare the owner's answers and note with the current settings and propose only changes the answers support. Each change names one field from request.changeableSettings, gives the complete new value for that field (not a delta), and a one-line reason that refers to the owner's answer, for example: You want in-house roles only.",
     "Value formats: targetRoles, languages, excludedCompanies and excludedKeywords are lists of text; minimumFitScore is a whole number from 0 to 100; notesMd is text or null; locations is a list of {city, country, radiusKm} with a two-letter country code; workModes is a list of onsite and hybrid; remoteEnabled, remoteIncludeWorldwide and remoteIncludeUnspecified are true or false; remoteCountries is a list of two-letter country codes; remoteSearchLocations is a list of {city, country}. Keep existing values the owner did not ask to remove.",
-    "Call submit_search_review_proposal exactly once. If the answers need no change, submit an empty list. If the tool rejects a value, correct it and call again. Then return succeeded.",
+    "Call submit_search_review_proposal exactly once with settings_fingerprint set to request.settingsFingerprint. If the answers need no change, submit an empty list. If the tool rejects a value, correct it and call again; if it reports that the settings changed, reload get_task_context and draft again from the new settings. Then return succeeded.",
   ];
 }
 

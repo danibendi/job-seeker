@@ -49,6 +49,13 @@ describe("search review proposals", () => {
     ])).toHaveLength(3);
   });
 
+  it("treats Search-only changes like the Search tab when Where is not set up yet", () => {
+    const fresh = reviewableSettings(DEFAULT_SEARCH_SETTINGS);
+    const changes = buildReviewChanges(fresh, [{ field: "minimumFitScore", value: 65, reason: "Product operations roles score lower." }]);
+    expect(applyReviewChanges(fresh, changes, ["c1"])).toMatchObject({ issue: null, settings: { minimumFitScore: 65 } });
+    expect(() => buildReviewChanges(fresh, [{ field: "workModes", value: ["hybrid"], reason: "Hybrid only." }])).toThrow(/office location or allow remote/);
+  });
+
   it("applies exactly the accepted subset and reports a subset the Where rules reject", () => {
     const changes = buildReviewChanges(settings, [
       { field: "targetRoles", value: ["Product Operations Lead"], reason: "New direction." },
@@ -83,6 +90,7 @@ describe("search review questions and answers", () => {
     expect(reviewQuestionsSchema.safeParse(questions).success).toBe(true);
     expect(reviewQuestionsSchema.safeParse(questions.slice(0, 2)).success).toBe(false);
     expect(reviewQuestionsSchema.safeParse([...questions.slice(0, 2), { ...questions[2], id: "roles" }]).success).toBe(false);
+    expect(reviewQuestionsSchema.safeParse([...questions.slice(0, 2), { ...questions[2], id: "__proto__" }]).success).toBe(false);
   });
 
   it("keeps only offered options and refuses two picks for a single-choice question", () => {
