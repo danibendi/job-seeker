@@ -54,6 +54,7 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
       const form = new FormData();
       form.set("jobId", id);
       form.set("answer", choice);
+      form.set("openedAt", prompt.openedAt);
       const receipt = await answerApplyPrompt(form);
       setOrder(shown);
       if (choice === "applied") {

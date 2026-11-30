@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
@@ -132,6 +132,12 @@ function revalidateJob(jobId: string) {
   revalidatePath(`/jobs/${jobId}`);
 }
 
+/** Ends an unanswered "Did you apply?" question; a later opening of the posting asks again. */
+async function closeApplyPrompt(tx: Tx, jobId: string, now: Date) {
+  await tx.update(jobPostingOpens).set({ answeredAt: now })
+    .where(and(eq(jobPostingOpens.jobId, jobId), or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt))));
+}
+
 type JobState = { status: JobStatus; triagedAt: Date | null; statusChangedAt: Date };
 
 function stateOf(job: JobState) {
@@ -206,11 +212,13 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionResult 
   const jobId = required(form, "jobId");
   const answer = required(form, "answer");
   if (answer !== "applied" && answer !== "not_yet") throw new Error("Invalid answer");
+  const openedAt = required(form, "openedAt");
   const now = new Date();
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
     const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
-    if (!prompt) throw new Error("There is no question to answer for this role");
+    // Each answer names the opening it answers, so an older tab cannot answer a newer opening.
+    if (!prompt || prompt.openedAt.toISOString() !== openedAt) throw new Error("This question no longer applies");
     if (answer === "not_yet") {
       await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
       return null;
@@ -294,6 +302,8 @@ export async function moveJob(form: FormData) {
     if (current.status === toStatus) {
       if (toStatus !== "sourced" || Boolean(current.triagedAt) === triaged) return;
       await tx.update(jobs).set({ triagedAt: triaged ? now : null }).where(eq(jobs.id, jobId));
+      // Moving between review and later leaves the status alone, so end any "Did you apply?" question explicitly.
+      await closeApplyPrompt(tx, jobId, now);
       await emitOwnerEvent(tx, "triage_changed", { job_id: jobId, saved_for_later: triaged, note }, triaged ? "Saved this role for later." : "Returned this role to review.", jobId);
       return;
     }

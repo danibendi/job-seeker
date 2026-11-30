@@ -42,11 +42,15 @@ export function FeedbackSheet({ jobId, verdict, assistantLabel, onClose, onDone 
   async function submit(form: FormData) {
     setPending(true); setError("");
     try {
-      await addFeedback(form);
+      // Null: another tab or the assistant moved the role first, so nothing was saved.
+      if (!await addFeedback(form)) {
+        setError("That did not save: this role has changed. Reload to see where it is now.");
+        return;
+      }
       onDone?.();
       onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "That did not save. Please retry.");
+    } catch {
+      setError("That did not save. Try again.");
     } finally {
       setPending(false);
     }

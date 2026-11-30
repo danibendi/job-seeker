@@ -42,7 +42,8 @@ function assertInterviewInput(scheduledAt: Date, timeZone: string) {
 export async function createInterviewRecord(input: CreateInterviewInput, actor: MutationActor) {
   assertInterviewInput(input.scheduledAt, input.timeZone);
   return getDb().transaction(async (tx) => {
-    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, input.jobId)).limit(1);
+    // Lock the role first, so the status synchronized below is the one it still has.
+    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, input.jobId)).limit(1).for("update");
     if (!job) throw new Error("Job not found");
     const [created] = await tx.insert(interviews).values({
       jobId: input.jobId,
@@ -105,7 +106,9 @@ export async function updateInterviewRecord(input: UpdateInterviewInput, actor: 
       ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
     };
     const [updated] = await tx.update(interviews).set(values).where(eq(interviews.id, input.interviewId)).returning();
-    const statusChange = await synchronizeStatus(tx, row.interview.jobId, row.jobStatus, stage, outcome, actor);
+    // Re-read the role's status under its row lock: another move may have committed since the read above.
+    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, row.interview.jobId)).limit(1).for("update");
+    const statusChange = await synchronizeStatus(tx, row.interview.jobId, job?.status ?? row.jobStatus, stage, outcome, actor);
     const eventType = scheduleChanged ? "interview_rescheduled" : "interview_updated";
     const payload = {
       interview_id: input.interviewId,
