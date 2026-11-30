@@ -31,6 +31,7 @@ import {
   getMostRecentElapsedDueOccurrence,
   interruptedRequestIdsFor,
   isInterruptedTask,
+  WORKER_OFFLINE_MS,
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
@@ -426,6 +427,8 @@ export type SearchHistoryRow = {
   leaseExpiresAt: Date | null;
   result: Record<string, unknown> | null;
   evaluations: { total: number; active: number; succeeded: number };
+  /** Why this search waits when its executor is paused or offline, else null. */
+  waitReason: string | null;
 };
 
 /**
@@ -434,7 +437,7 @@ export type SearchHistoryRow = {
  * searches with their LinkedIn evaluations folded in.
  */
 export async function getActivityData(searchLimit: number) {
-  if (!hasDatabase()) return { events: [], requests: [], interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { events: [], requests: [], hasRunningTask: false, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -444,7 +447,7 @@ export async function getActivityData(searchLimit: number) {
     // header card never disagrees with rows below it.
     // Keep queries inside the transaction sequential for postgres.js compatibility.
     db.transaction(async (tx) => {
-      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result })
+      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result })
         .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);
       const shown = searchRows.slice(0, searchLimit);
       const shownIds = shown.map((row) => row.id);
@@ -466,6 +469,8 @@ export async function getActivityData(searchLimit: number) {
         updatedAt: agentTasks.updatedAt,
         createdAt: agentTasks.createdAt,
       }).from(agentTasks).where(eq(agentTasks.status, "running")).orderBy(asc(agentTasks.startedAt));
+      const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(asc(agentWorkerPauses.pausedAt));
+      const workerContacts = await tx.select().from(agentWorkerContacts);
       const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
         timeZone,
@@ -473,8 +478,10 @@ export async function getActivityData(searchLimit: number) {
         now,
         sequential: true,
         runningTasks,
+        workerPauses,
+        workerContacts,
       });
-      return { searchRows, shown, evaluationRows, requestRows, runningTasks, assistantStatus };
+      return { searchRows, shown, evaluationRows, requestRows, runningTasks, workerPauses, workerContacts, assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
   const evaluations = new Map<string, SearchHistoryRow["evaluations"]>();
@@ -486,11 +493,25 @@ export async function getActivityData(searchLimit: number) {
     if (row.status === "succeeded") counts.succeeded += row.count;
     evaluations.set(row.parentTaskId, counts);
   }
+  // Why a queued search waits depends on its own executor: a paused or offline
+  // worker for another kind of work does not hold it.
+  const registry = registeredWorkers();
+  const held = new Set<string>(heldExecutors(snapshot.workerPauses, registry, snapshot.workerContacts, now));
+  const contactByWorker = new Map(snapshot.workerContacts.map((contact) => [contact.workerId, contact.lastSeenAt]));
+  const label = snapshot.assistantStatus.assistantLabel;
+  const waitReason = (executor: string) => {
+    const workers = registry.filter((worker) => worker.executor === executor);
+    if (!workers.length) return null;
+    if (held.has(executor)) return `${label} is paused`;
+    const online = workers.some((worker) => { const seen = contactByWorker.get(worker.id); return seen !== undefined && now.getTime() - seen.getTime() < WORKER_OFFLINE_MS; });
+    return online ? null : `${label} is offline`;
+  };
   return {
     events,
     requests: snapshot.requestRows,
+    hasRunningTask: snapshot.runningTasks.some((task) => !isInterruptedTask(task, now)),
     interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
-    searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 } })),
+    searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? waitReason(row.executor) : null })),
     hasMoreSearches: snapshot.searchRows.length > searchLimit,
     timeZone,
     assistantStatus: snapshot.assistantStatus,

@@ -223,6 +223,16 @@ describe("assistant status derivation", () => {
     }));
     expect(signIn).toMatchObject({ state: "paused", resumable: false });
 
+    // A usage limit on the search worker stays resumable when an offline
+    // evaluation worker leads the headline.
+    const mixed = computeAssistantStatus(baseInput({
+      chosenExecutors: ["codex", "api"],
+      registeredWorkers: [{ id: "codex-main", executor: "codex" }, { id: "api-1", executor: "api" }],
+      workerContacts: [{ workerId: "codex-main", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:30Z") }],
+      workerPauses: [{ workerId: "codex-main", executor: "codex", reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") }],
+    }));
+    expect(mixed).toMatchObject({ state: "offline", resumable: true });
+
     // Another fresh unpaused worker for the same executor keeps the assistant available/working
     const now = new Date("2026-11-26T10:20:00Z");
     const redundantUnpaused = computeAssistantStatus(baseInput({

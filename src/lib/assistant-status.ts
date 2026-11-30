@@ -19,7 +19,7 @@ export type AssistantStatus = {
   waitReason: string | null;
   tailoringWaitLabel: string;
   /**
-   * True when the shown pause is a subscription usage limit, which the job
+   * True when a subscription usage limit holds an executor, which the job
    * seeker may lift from Activity. A missing sign-in needs the operator.
    */
   resumable: boolean;
@@ -430,6 +430,10 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     }
   }
 
+  // Resume on Activity lifts usage-limit pauses only. Offer it whenever such a
+  // pause holds an executor, even when another problem leads the headline.
+  const usageLimitHeld = pausedExecutorPauses.some((pause) => pause.reason === "usage_limit");
+
   if (offlineExecutors.length > 0) {
     offlineExecutors.sort((left, right) => {
       if (left.lastSeenAt === null && right.lastSeenAt === null) return 0;
@@ -450,7 +454,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `${label} is offline`,
       tailoringWaitLabel: `CV tailoring waiting · ${label} is offline`,
-      resumable: false,
+      resumable: usageLimitHeld,
     };
   }
 
@@ -481,7 +485,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `no ${missingNames} worker connected`,
       tailoringWaitLabel: `CV tailoring waiting · no ${missingNames} worker`,
-      resumable: false,
+      resumable: usageLimitHeld,
     };
   }
 
@@ -500,7 +504,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `${label} is paused`,
       tailoringWaitLabel: `CV tailoring waiting · ${label} is paused`,
-      resumable: primaryPause.reason === "usage_limit",
+      resumable: usageLimitHeld,
     };
   }
 

@@ -873,6 +873,12 @@ export async function resumeAgentWorker(workerId: string, tx?: AgentTaskTransact
   });
 }
 
+/** PostgreSQL errors carry a SQLSTATE code; the app's own refusals do not. */
+function isDatabaseError(error: unknown) {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code ?? (error as { cause?: { code?: unknown } }).cause?.code : undefined;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
+}
+
 /**
  * The job seeker's Resume after a subscription usage limit: in one
  * transaction, lift every usage-limit pause and requeue the task each pause
@@ -906,7 +912,11 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
           try {
             // A savepoint: a refused retry leaves this task held without undoing the other resumes.
             retriedTaskId = (await store.transaction((savepoint) => retryAgentTask(held.id, now, savepoint))).id;
-          } catch {
+          } catch (error) {
+            // Retry rules refuse with a plain Error (for example unconfirmed
+            // LinkedIn browser usage): leave that task held. A database error
+            // (lock timeout, lost connection) undoes the whole Resume instead.
+            if (isDatabaseError(error)) throw error;
             retriedTaskId = null;
           }
         }
