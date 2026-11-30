@@ -1,7 +1,9 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, like, ne, or } from "drizzle-orm";
 import { getDb } from "@/db";
-import { agentTasks, agentWorkerPauses, companies, feedback, jobs, searchReviews, searchSettings } from "@/db/schema";
+import { agentTasks, agentWorkerContacts, agentWorkerPauses, companies, feedback, jobs, searchReviews, searchSettings } from "@/db/schema";
+import { heldExecutors } from "@/lib/worker-pauses";
+import { workerRegistry } from "@/lib/worker-auth";
 import { settingsFromRow } from "@/lib/data";
 import { lockSearchSettings } from "@/lib/search-settings-store";
 import {
@@ -264,12 +266,16 @@ function pauseLabel(reason: string) {
 
 async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<SearchReviewView[]> {
   if (!rows.length) return [];
-  const [tasks, pauses, [settingsRow]] = await Promise.all([
+  const [tasks, pauses, contacts, [settingsRow]] = await Promise.all([
     store.select().from(agentTasks).where(and(eq(agentTasks.kind, "search_review"), or(...rows.map((row) => like(agentTasks.dedupeKey, `search-review:${row.id}:%`))))),
     store.select().from(agentWorkerPauses),
+    store.select().from(agentWorkerContacts),
     store.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1),
   ]);
   const currentHash = reviewableHash(settingsFromRow(settingsRow));
+  // Queued work is held only when no online, unpaused worker of its executor can claim it.
+  let held: string[] = [];
+  try { held = heldExecutors(pauses, workerRegistry(), contacts); } catch { held = []; }
   return rows.map((row) => {
     const status = row.status as SearchReviewStatus;
     const phase: SearchReviewPhase = ["questions_pending", "questions"].includes(status) ? "questions" : "proposal";
@@ -278,8 +284,8 @@ async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<Search
     let failureReason: string | null = null;
     let pauseReason: string | null = null;
     if (status === "questions_pending" || status === "proposal_pending") {
-      const pause = task && pauses.find((candidate) => candidate.taskId === task.id
-        || (task.status === "queued" && candidate.executor === task.executor));
+      const pause = task && (pauses.find((candidate) => candidate.taskId === task.id && task.status === "waiting_for_user")
+        ?? (task.status === "queued" && held.includes(task.executor) ? pauses.find((candidate) => candidate.executor === task.executor) : undefined));
       if (pause) {
         display = "paused";
         pauseReason = pauseLabel(pause.reason);

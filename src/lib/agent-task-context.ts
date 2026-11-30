@@ -305,7 +305,7 @@ export function searchReviewInstructions(phase: "questions" | "proposal") {
   if (phase === "questions") {
     return [
       ...common,
-      "Phase: questions. Ask between 3 and 8 short questions whose answers would change what the search looks for (target roles, seniority, minimum fit score, languages, companies or role types to skip, office places and distance, office work modes, remote eligibility). Ground at least one question in a pattern from related_jobs or learning when one exists. Each question has 2 to 8 short tap options; set choice to one or many. Use a lowercase id such as roles or remote_countries.",
+      "Phase: questions. Ask between 3 and 8 short questions whose answers would change what the search looks for (target roles, seniority, minimum fit score, languages, companies or role types to skip, office places and distance, office work modes, remote eligibility). Ground at least one question in a pattern from related_jobs or learning when one exists. Each question has 2 to 8 short tap options; set choice to one or many. In a many question every option must combine with the others, so never mix an all-or-none option such as 'None of these' with individual ones; ask a one question instead. Use a lowercase id such as roles or remote_countries.",
       "Call submit_search_review_questions exactly once with all questions, then return succeeded. Do not propose changes in this phase.",
     ];
   }

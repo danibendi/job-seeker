@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SubmitButton } from "@/components/submit-button";
 import type { SearchReviewActionResult } from "@/lib/actions";
@@ -28,8 +28,11 @@ export function useReviewRunner() {
   return { run, error, clearError: () => setError("") };
 }
 
+/** Inline action error, scrolled into view so it is seen below a long form on a phone. */
 export function ReviewError({ error }: { error: string }) {
-  return error ? <p className="error small" role="alert">{error}</p> : null;
+  const ref = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" }); }, [error]);
+  return error ? <p ref={ref} className="error small" role="alert">{error}</p> : null;
 }
 
 /** A one-button form for review actions such as Retry, Undo and Dismiss. */

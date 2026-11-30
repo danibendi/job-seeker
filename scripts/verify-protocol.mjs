@@ -173,6 +173,9 @@ try {
  await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${draftTask.id}`;
  const recovered=(await claim(['search_review'])).data;
  check(recovered.task?.id===draftTask.id&&(await reviewMcp('get_task_context',{},recovered)).request?.outputSaved===true,'attempt recovered after its proposal was saved is told to complete');
+ check((await operation(draftTask.id,'progress',recovered.claim_token,{external_ref:'synthetic private answer text',message:'synthetic private answer text'})).status===200,'review progress accepted');
+ const [{external_ref:reviewRef,checkpoint:reviewCheckpoint}]=await db`select external_ref,checkpoint from agent_tasks where id=${draftTask.id}`;
+ check(reviewRef===null&&!JSON.stringify(reviewCheckpoint).includes('private answer'),'review progress keeps no worker-supplied text');
  check((await operation(draftTask.id,'complete',recovered.claim_token,{result:{summary:'Synthetic summary that repeats private answer text.'}})).status===200,'search review proposal task completes');
  const [{result:storedResult}]=await db`select result from agent_tasks where id=${draftTask.id}`;
  const [{leaks}]=await db`select count(*)::int leaks from activity_log where payload::text like ${'%private answer text%'}`;
