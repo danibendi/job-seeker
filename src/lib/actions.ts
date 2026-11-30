@@ -219,12 +219,14 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionResult 
     const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
     // Each answer names the opening it answers, so an older tab cannot answer a newer opening.
     if (!prompt || prompt.openedAt.toISOString() !== openedAt) throw new Error("This question no longer applies");
+    // A question answered, or a role moved or reviewed, in another tab no longer applies.
+    const open = applyPromptOpen(current, prompt);
     if (answer === "not_yet") {
-      await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
+      // Writing an answer to a question that already ended would hide it if that ending is undone.
+      if (open) await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
       return null;
     }
-    // A question answered, or a role moved or reviewed, in another tab no longer applies.
-    if (!applyPromptOpen(current, prompt)) throw new Error("This question no longer applies");
+    if (!open) throw new Error("This question no longer applies");
     await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
     const settings = await currentSettings(tx);
     const followUpOn = new Date(now.getTime() + settings.followUpDays * 86_400_000).toISOString().slice(0, 10);

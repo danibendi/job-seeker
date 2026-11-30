@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AlertTriangle, CalendarClock, ChevronRight, FileText, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { NeedsYou } from "@/components/needs-you";
+import { RefreshWhenStale } from "@/components/refresh-when-stale";
 import { ReviewNext, type ReviewRow } from "@/components/review-next";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
@@ -41,6 +42,7 @@ export default async function HomePage() {
   const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
 
   return <>
+    <RefreshWhenStale renderedAt={now.getTime()} />
     <TaskRefresh active={busy || data.assistantStatus.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
     <header className="page-head">
       <div><div className="overline">{longDate}</div><h1>{greeting}, {data.workspace.ownerName}</h1></div>

@@ -5,7 +5,6 @@ import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
 import { JobActions, type JobTailoring } from "@/components/job-actions";
 import { Markdown } from "@/components/markdown";
-import { PostingLink } from "@/components/posting-link";
 import { QaList } from "@/components/qa-list";
 import { Score } from "@/components/score";
 import { SubmitButton } from "@/components/submit-button";
@@ -38,6 +37,8 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const latestMove = data.history[0];
   const canUndo = Boolean(latestMove?.fromStatus && latestMove.toStatus === job.status);
   const tone = scoreTone(job.fitScore);
+  // Through the app, which records the opening so Home can ask "Did you apply?".
+  const postingHref = `/jobs/${job.id}/posting`;
   const facts = [
     { k: "Location", v: job.location },
     { k: "Work mode", v: workModeLabel(job.workMode) },
@@ -60,7 +61,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
 
   return <>
     <TaskRefresh active={hasActiveRequest} intervalMs={hasRunningRequest ? 5_000 : 15_000} />
-    <AppBar title={company.name} back="/pipeline" actions={<PostingLink jobId={job.id} className="icon-btn" aria-label="Open original posting"><ExternalLink aria-hidden /></PostingLink>} />
+    <AppBar title={company.name} back="/pipeline" actions={<a className="icon-btn" href={postingHref} target="_blank" rel="noreferrer" aria-label="Open original posting"><ExternalLink aria-hidden /></a>} />
 
     <section className="card card-pad">
       <div className="triage-head">
@@ -103,7 +104,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
 
     <section className="section">
       <div className="section-head"><h2>Details</h2></div>
-      <Disclosure title="Role description" meta={job.descriptionMd ? undefined : "not captured"}><Markdown content={job.descriptionMd} fallback="No description has been captured." /><PostingLink jobId={job.id} className="link small">Original posting ↗</PostingLink></Disclosure>
+      <Disclosure title="Role description" meta={job.descriptionMd ? undefined : "not captured"}><Markdown content={job.descriptionMd} fallback="No description has been captured." /><a className="link small" href={postingHref} target="_blank" rel="noreferrer">Original posting ↗</a></Disclosure>
       <Disclosure title="Full analysis" meta={job.analysisStatus !== "complete" ? humanize(job.analysisStatus) : undefined}><Markdown content={job.fitAnalysisMd} fallback={job.analysisError ?? "Not analysed yet."} /></Disclosure>
       <Disclosure title={`About ${company.name}`}><Markdown content={company.dossierMd} fallback="No company research has been saved yet. Job ingestion does not currently add company research." />{company.website && <a className="link small" href={company.website} target="_blank" rel="noreferrer">Company site ↗</a>}</Disclosure>
     </section>

@@ -83,12 +83,13 @@ export async function createInterviewRecord(input: CreateInterviewInput, actor: 
 
 export async function updateInterviewRecord(input: UpdateInterviewInput, actor: MutationActor) {
   return getDb().transaction(async (tx) => {
-    const [row] = await tx.select({ interview: interviews, jobStatus: jobs.status })
-      .from(interviews)
-      .innerJoin(jobs, eq(interviews.jobId, jobs.id))
-      .where(eq(interviews.id, input.interviewId))
-      .limit(1);
-    if (!row) throw new Error("Interview not found");
+    // Lock the role before the interview, in the same order as creating one, then read both fresh.
+    const [owner] = await tx.select({ jobId: interviews.jobId }).from(interviews).where(eq(interviews.id, input.interviewId)).limit(1);
+    if (!owner) throw new Error("Interview not found");
+    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, owner.jobId)).limit(1).for("update");
+    const [current] = await tx.select().from(interviews).where(and(eq(interviews.id, input.interviewId), eq(interviews.jobId, owner.jobId))).limit(1).for("update");
+    if (!job || !current) throw new Error("Interview not found");
+    const row = { interview: current, jobStatus: job.status };
 
     const scheduledAt = input.scheduledAt ?? row.interview.scheduledAt;
     const timeZone = input.timeZone ?? row.interview.timeZone;
@@ -106,9 +107,7 @@ export async function updateInterviewRecord(input: UpdateInterviewInput, actor: 
       ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
     };
     const [updated] = await tx.update(interviews).set(values).where(eq(interviews.id, input.interviewId)).returning();
-    // Re-read the role's status under its row lock: another move may have committed since the read above.
-    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, row.interview.jobId)).limit(1).for("update");
-    const statusChange = await synchronizeStatus(tx, row.interview.jobId, job?.status ?? row.jobStatus, stage, outcome, actor);
+    const statusChange = await synchronizeStatus(tx, row.interview.jobId, row.jobStatus, stage, outcome, actor);
     const eventType = scheduleChanged ? "interview_rescheduled" : "interview_updated";
     const payload = {
       interview_id: input.interviewId,

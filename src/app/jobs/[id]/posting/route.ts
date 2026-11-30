@@ -18,16 +18,18 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!GUID.test(id) || !hasDatabase()) return NextResponse.redirect(new URL("/pipeline", request.url));
-  const db = getDb();
-  const [job] = await db.select({ url: jobs.url, status: jobs.status }).from(jobs).where(eq(jobs.id, id)).limit(1);
+  // Under the role's row lock, like answering the question, so an opening never lands mid-answer.
+  const job = await getDb().transaction(async (tx) => {
+    const [row] = await tx.select({ url: jobs.url, status: jobs.status }).from(jobs).where(eq(jobs.id, id)).limit(1).for("update");
+    if (!row || !safeHttpUrl(row.url) || !asksDidYouApply(row.status)) return row;
+    const now = new Date();
+    await tx.insert(jobPostingOpens).values({ jobId: id, openedAt: now }).onConflictDoUpdate({ target: jobPostingOpens.jobId, set: { openedAt: now } });
+    return row;
+  });
   if (!job) return NextResponse.redirect(new URL("/pipeline", request.url));
   const target = safeHttpUrl(job.url);
   if (!target) return NextResponse.redirect(new URL(`/jobs/${id}`, request.url));
-  if (asksDidYouApply(job.status)) {
-    const now = new Date();
-    await db.insert(jobPostingOpens).values({ jobId: id, openedAt: now }).onConflictDoUpdate({ target: jobPostingOpens.jobId, set: { openedAt: now } });
-    revalidatePath("/");
-  }
+  if (asksDidYouApply(job.status)) revalidatePath("/");
   const response = NextResponse.redirect(target, 303);
   response.headers.set("Cache-Control", "no-store");
   response.headers.set("Referrer-Policy", "no-referrer");
