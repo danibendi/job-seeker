@@ -54,7 +54,7 @@ Search history preserves run summaries and counts. These records help explain wh
 
 ## Learn from progress and outcomes
 
-Insights shows the application funnel, progress against weekly targets, and recorded reasons for skipped or rejected roles. Use those signals to revisit your priorities and search preferences.
+Insights shows the application funnel, applications in each of the last eight weeks against the weekly target set in Settings, and the reasons recorded in those weeks for skipped or rejected roles. A week before any target, or with the target set to 0, shows its count alone. Use those signals to revisit your priorities and search preferences.
 
 ![Insights: application funnel, weekly progress, and recorded feedback](screenshots/insights.png)
 
