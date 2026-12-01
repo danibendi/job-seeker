@@ -76,9 +76,13 @@ Settings separates factual CV content from search preferences. Set target roles,
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
 
-Schedule settings control when searches are due, their budgets, and which configured executor handles each kind of work. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
+Schedule settings control when searches are due, their budgets, and which configured executor handles each kind of work. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces.
 
 ![Schedule: paused automation, bounded search settings, and executor controls](screenshots/schedule.png)
+
+Notifications turns on phone notifications for the device you are holding, with a test message to check it works. Each device gets everything switched on under **What to send**, or only automation problems. A finished search sends one message with its new and high-fit roles; answers, CV suggestions, watchlist news and problems are sent as they happen, and a tap opens what the message is about. See [phone notifications](installation.md#phone-notifications) for what the operator configures.
+
+![Notifications: this device turned on, and the kinds of message to send](screenshots/notifications.png)
 
 ## Use the same workspace on your phone
 

@@ -35,7 +35,7 @@ env -i PATH="$PATH" HOME="$HOME" bash -c '
 '
 ```
 
-`npm run setup` is safe to repeat. It keeps existing generated secrets, replaces the password hash only when a new password is supplied, and applies only unapplied migrations. It never inserts a candidate profile. A new database contains one neutral owner workspace with onboarding incomplete and automation disabled.
+`npm run setup` is safe to repeat. It keeps existing generated secrets, replaces the password hash only when a new password is supplied, and applies only unapplied migrations. It also generates the phone-notification sender keys (`WEB_PUSH_VAPID_PUBLIC_KEY` and `WEB_PUSH_VAPID_PRIVATE_KEY`) when both are missing; see [phone notifications](#phone-notifications). It never inserts a candidate profile. A new database contains one neutral owner workspace with onboarding incomplete and automation disabled.
 
 To apply later migrations without changing the login configuration, run
 `env -i PATH="$PATH" HOME="$HOME" npm run db:migrate -- --env-file .env.local`.
@@ -65,6 +65,17 @@ npm run start
 By default, the server listens on port 3000. Put a production process supervisor and an HTTPS reverse proxy in front of it. The [Next.js self-hosting guide](https://nextjs.org/docs/app/guides/self-hosting) recommends a reverse proxy rather than exposing `next start` directly.
 
 Open `/login`, sign in, and complete `/onboarding`. Candidate identity, display labels, locale, time zone, goals, and preferences belong to this deployment's workspace. Repeat the entire install with a separate database and secrets for another person.
+
+## Phone notifications
+
+Settings → Notifications lets each phone or browser turn notifications on for itself. Nothing is sent until a device does, and a new installation starts with every switch off. Delivery uses the browser's own push service (Google, Mozilla, Apple or Microsoft), so no notification account or worker is needed. The app sends every message itself after the event that caused it; workers never send notifications.
+
+- The app must be served over HTTPS (or `localhost` during development). On an iPhone, notifications work only after **Add to Home Screen** on iOS 16.4 or later; the card explains this.
+- Set `WEB_PUSH_CONTACT` to a `mailto:` address or the app's `https://` URL. Push services use it to reach the operator; Apple's may refuse messages without one. When it is unset, an `https` `JOB_SEEKER_APP_URL` is used.
+- Keep the generated keys stable. New keys make every device's registration stop working until it is turned on again.
+- Each device chooses **Everything switched on below** or **Only automation problems**. A device on problems only receives automation problems even if that switch is off, so an operator can watch for a stuck assistant without seeing the search itself.
+
+A finished search sends one message, after its roles are scored or an hour at the latest. Queued messages go out when the app next hears from a worker, the scheduler clock or the owner's assistant; workers poll continuously, so with automation running this is within about a minute. A message that cannot reach one device for the moment is retried for that device only. Answers, CV suggestions and watchlist news are sent as they arrive. A failed or waiting search or question and a paused worker are each sent once. Interview reminders, follow-ups and the weekly digest do not send anything yet. Turning a device off or signing out on it removes its registration; a device the push service no longer recognises is removed automatically.
 
 ## Verify
 

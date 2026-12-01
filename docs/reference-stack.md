@@ -43,6 +43,7 @@ no model call.
 | Attempt capability | Memory for one claimed attempt | That task's worker routes and `/api/worker/mcp` | Files, reusable configuration, or another attempt |
 | Model/provider authentication | Hermes' supported private authentication store | Hermes/model provider | Job Seeker or Vercel |
 | Optional Browser Use key and profile ID | Protected worker configuration | Browser Use API | Vercel or model prompt |
+| Phone-notification sender keys | Vercel production environment | The app, to sign and encrypt each notification | Worker, Hermes profile, or model prompt |
 
 Generate independent random owner, worker, scheduler, and session values. Earlier
 private deployments derived worker credentials from a shared seed for migration
@@ -169,6 +170,8 @@ for (const [name, file] of [
   ["AUTH_PASSWORD_HASH", "auth-password-hash"],
   ["SESSION_SECRET", "session-secret"],
   ["OWNER_MCP_TOKEN", "owner-mcp-token"],
+  ["WEB_PUSH_VAPID_PUBLIC_KEY", "web-push-public-key"],
+  ["WEB_PUSH_VAPID_PRIVATE_KEY", "web-push-private-key"],
 ]) {
   if (!values[name] || /[\r\n]/.test(values[name])) throw new Error(`invalid ${name}`);
   await writeFile(join(directory, file), values[name] + "\n", { mode: 0o600, flag: "wx" });

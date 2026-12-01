@@ -24,6 +24,7 @@ const pages = [
   { name: "search-preferences", route: "/settings?tab=search", text: "Search" },
   { name: "locations", route: "/settings?tab=locations", text: "Where" },
   { name: "schedule", route: "/settings?tab=schedule", text: "Schedule" },
+  { name: "notifications", route: "/settings?tab=notifications", text: "What to send" },
   { name: "mobile-dashboard", route: "/", text: "Review next", mobile: true },
 ];
 

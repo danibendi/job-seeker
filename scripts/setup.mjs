@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -22,7 +22,8 @@ Options:
   --help                Show this help
 
 Inputs may also be supplied as DATABASE_URL, DATABASE_URL_UNPOOLED, and
-JOB_SEEKER_LOGIN_PASSWORD environment variables. Secret values are never printed.`);
+JOB_SEEKER_LOGIN_PASSWORD environment variables. Secret values are never printed.
+Phone-notification sender keys are generated when both are missing.`);
 }
 
 function argumentsFor(argv) {
@@ -111,6 +112,16 @@ async function main() {
     throw new Error("Provide JOB_SEEKER_LOGIN_PASSWORD or --password-file on the first setup run");
   }
 
+  // Sender keys identify this installation to browser push services. Changing
+  // them later makes every device turn notifications on again.
+  if (!values.WEB_PUSH_VAPID_PUBLIC_KEY && !values.WEB_PUSH_VAPID_PRIVATE_KEY) {
+    const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" });
+    values.WEB_PUSH_VAPID_PUBLIC_KEY = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]).toString("base64url");
+    values.WEB_PUSH_VAPID_PRIVATE_KEY = jwk.d;
+    contents = setEnvLine(contents, "WEB_PUSH_VAPID_PUBLIC_KEY", values.WEB_PUSH_VAPID_PUBLIC_KEY);
+    contents = setEnvLine(contents, "WEB_PUSH_VAPID_PRIVATE_KEY", values.WEB_PUSH_VAPID_PRIVATE_KEY);
+  }
+
   if (options.ownerMcp && !values.OWNER_MCP_TOKEN) {
     values.OWNER_MCP_TOKEN = randomBytes(32).toString("hex");
     contents = setEnvLine(contents, "OWNER_MCP_TOKEN", values.OWNER_MCP_TOKEN);
@@ -125,6 +136,7 @@ async function main() {
   console.log(`Session secret: configured`);
   console.log(`Login password hash: configured`);
   console.log(`Owner MCP: ${values.OWNER_MCP_TOKEN || values.HERMES_API_TOKEN ? "configured" : "disabled"}`);
+  console.log(`Phone notifications: ${values.WEB_PUSH_VAPID_PUBLIC_KEY && values.WEB_PUSH_VAPID_PRIVATE_KEY ? "configured" : "incomplete"}`);
 
   if (!options.migrate) {
     console.log("Database migration: skipped");

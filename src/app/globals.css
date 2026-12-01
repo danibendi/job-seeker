@@ -230,6 +230,14 @@ p { margin: 0; }
 .settings-foot .status { font-size: 12.5px; color: var(--good-ink); }
 .settings-foot .status.bad { color: var(--bad-ink); }
 .settings-group { display: grid; gap: 8px; }
+/* Settings → Notifications: this device, then any detail under its row. */
+.dev-body { display: grid; gap: 10px; padding: 0 14px 14px 64px; margin-top: -4px; }
+.dev-body > p { margin: 0; }
+.dev-choice { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; }
+.dev-choice .check { font-size: 14px; font-weight: 600; min-height: 36px; }
+.dev-steps { gap: 8px; }
+.dev-steps .bullet { font-size: 13.5px; align-items: center; }
+svg.inl { display: inline-block; width: 16px; height: 16px; vertical-align: -3px; margin-left: 2px; color: var(--ink-2); }
 .settings-group + .settings-group { padding-top: 16px; border-top: 1px solid var(--line); }
 .day-picks { display: flex; gap: 6px; flex-wrap: wrap; }
 .day-picks .chip-toggle span { min-height: 36px; padding: 0 12px; }

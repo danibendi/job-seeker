@@ -33,6 +33,7 @@ import { hasRoleCopy, tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
+import { queueAnswerNotification, queueTailoringNotification, queueWatchlistNotification, scheduleNotificationDispatch } from "@/lib/notifications";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
 import { readWorkerJson, WorkerHttpError } from "@/lib/worker-auth";
 import { MAX_OWNER_MCP_BODY_BYTES, toolInputLimit } from "@/lib/mcp-limits";
@@ -312,8 +313,10 @@ const handler = createMcpHandler((server) => {
       const issue = tailoringChangesIssue(cv.contentMd, input.changes);
       if (issue) throw new Error(issue);
       const [created] = await tx.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
+      await queueTailoringNotification(tx, created.id);
       return created;
     });
+    scheduleNotificationDispatch();
     return result({ tailoring_id: tailoring.id, status: "proposed" });
   });
 
@@ -355,10 +358,18 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("record_watchlist_check", {
     title: "Record watchlist check",
-    description: "Record findings from a watchlist re-check.",
-    inputSchema: z.object({ id: z.string().uuid(), findings_md: z.string() }),
+    description: "Record findings from a watchlist re-check. Set has_news to false when the check found nothing new; otherwise changed, nonblank findings notify the owner's phone when Watchlist findings is switched on.",
+    inputSchema: z.object({ id: z.string().uuid(), findings_md: z.string(), has_news: z.boolean().optional() }),
   }, async (input) => {
-    await getDb().update(watchlistItems).set({ lastCheckedAt: new Date(), lastFindingsMd: input.findings_md }).where(eq(watchlistItems.id, input.id));
+    const notify = await getDb().transaction(async (tx) => {
+      const [previous] = await tx.select({ findings: watchlistItems.lastFindingsMd }).from(watchlistItems).where(eq(watchlistItems.id, input.id)).limit(1).for("update");
+      if (!previous) return false;
+      await tx.update(watchlistItems).set({ lastCheckedAt: new Date(), lastFindingsMd: input.findings_md }).where(eq(watchlistItems.id, input.id));
+      const news = input.has_news !== false && input.findings_md.trim() !== "" && input.findings_md.trim() !== (previous.findings ?? "").trim();
+      if (news) await queueWatchlistNotification(tx, input.id, input.findings_md);
+      return news;
+    });
+    if (notify) scheduleNotificationDispatch();
     return result({ id: input.id, checked: true });
   });
 
@@ -414,8 +425,13 @@ const handler = createMcpHandler((server) => {
     description: "Answer an open assistant request.",
     inputSchema: z.object({ request_id: z.string().uuid(), response_md: z.string() }),
   }, async (input) => {
-    const answered = await getDb().update(requests).set({ status: "answered", responseMd: input.response_md, errorMd: null, answeredAt: new Date(), updatedAt: new Date() }).where(and(eq(requests.id, input.request_id), ne(requests.status, "dismissed"), sql`not exists (select 1 from agent_tasks where request_id = ${requests.id})`));
-    if (!answered.count) throw new Error("Request not found, dismissed by the owner, or owned by a managed task; use the task worker contract");
+    const answered = await getDb().transaction(async (tx) => {
+      const rows = await tx.update(requests).set({ status: "answered", responseMd: input.response_md, errorMd: null, answeredAt: new Date(), updatedAt: new Date() }).where(and(eq(requests.id, input.request_id), ne(requests.status, "dismissed"), sql`not exists (select 1 from agent_tasks where request_id = ${requests.id})`)).returning({ id: requests.id });
+      if (rows.length) await queueAnswerNotification(tx, input.request_id);
+      return rows.length;
+    });
+    if (!answered) throw new Error("Request not found, dismissed by the owner, or owned by a managed task; use the task worker contract");
+    scheduleNotificationDispatch();
     return result({ request_id: input.request_id, status: "answered" });
   });
 

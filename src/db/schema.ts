@@ -341,6 +341,49 @@ export const notificationPreferences = pgTable("notification_preferences", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// One row per browser or installed app that turned phone notifications on.
+// The endpoint and keys come from the browser's push subscription; they are a
+// delivery capability, so diagnostics never print them.
+export const pushDevices = pgTable("push_devices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  endpoint: text("endpoint").notNull(),
+  p256dh: varchar("p256dh", { length: 200 }).notNull(),
+  auth: varchar("auth", { length: 64 }).notNull(),
+  /** "all": every kind switched on in What to send. "problems": only automation problems. */
+  scope: varchar("scope", { length: 20 }).notNull().default("all"),
+  lastDeliveredAt: timestamp("last_delivered_at", { withTimezone: true }),
+  ...timestamps,
+}, (table) => [uniqueIndex("push_devices_endpoint_unique").on(table.endpoint)]);
+
+// Notifications the app has decided to send. The unique key makes a retried
+// completion, failure or tool call queue the same message only once.
+export const pushMessages = pgTable("push_messages", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageKey: varchar("message_key", { length: 240 }).notNull(),
+  category: varchar("category", { length: 40 }).notNull(),
+  /** The search request whose summary waits for its role scores. */
+  requestId: uuid("request_id"),
+  /** Only this device receives the message (Send a test). */
+  deviceId: uuid("device_id"),
+  title: varchar("title", { length: 200 }),
+  body: text("body"),
+  url: varchar("url", { length: 500 }),
+  /** A search summary is sent once its roles are scored, or at this time at the latest. */
+  readyBy: timestamp("ready_by", { withTimezone: true }),
+  attempts: integer("attempts").notNull().default(0),
+  /** Not picked up again before this time: a search still being scored, or a retry. */
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  /** Devices that already received it, so a retry reaches only the others. */
+  deliveredTo: jsonb("delivered_to").$type<string[]>().notNull().default([]),
+  delivered: integer("delivered").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("push_messages_key_unique").on(table.messageKey),
+  index("push_messages_pending_idx").on(table.sentAt, table.createdAt),
+]);
+
 export const searchSettings = pgTable("search_settings", {
   id: varchar("id", { length: 40 }).primaryKey().default("owner"),
   minimumFitScore: integer("minimum_fit_score").notNull().default(60),

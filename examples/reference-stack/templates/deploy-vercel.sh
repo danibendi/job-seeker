@@ -87,7 +87,9 @@ if (body.accountId !== accountId || body.framework !== "nextjs" || body.nodeVers
 }
 NODE
 
-for name in DATABASE_URL DATABASE_URL_UNPOOLED AUTH_PASSWORD_HASH SESSION_SECRET OWNER_MCP_TOKEN COMPASS_WORKERS_JSON COMPASS_SCHEDULER_TOKEN JOB_SEEKER_SOURCE_REVISION; do
+for name in DATABASE_URL DATABASE_URL_UNPOOLED AUTH_PASSWORD_HASH SESSION_SECRET OWNER_MCP_TOKEN COMPASS_WORKERS_JSON COMPASS_SCHEDULER_TOKEN JOB_SEEKER_SOURCE_REVISION WEB_PUSH_VAPID_PUBLIC_KEY WEB_PUSH_VAPID_PRIVATE_KEY WEB_PUSH_CONTACT; do
+  # Phone-notification keys are optional.
+  [ -n "$(printenv "$name" || true)" ] || continue
   printenv "$name" | vercel env add "$name" production --project "$PROJECT" --scope "$SCOPE" --sensitive --force --yes >/dev/null
 done
 

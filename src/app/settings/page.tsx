@@ -7,11 +7,14 @@ import { ExecutionForm } from "@/components/settings/execution-form";
 import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { ScheduleForm } from "@/components/settings/schedule-form";
 import { TokenField } from "@/components/settings/token-field";
+import { NotificationsTab } from "@/components/settings/notifications-tab";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
 import { getSettingsData, isSearchQueued } from "@/lib/data";
 import { LIMITS } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
+import { vapidConfig } from "@/lib/web-push";
+import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
 
 export const metadata: Metadata = { title: "Settings" };
 export const dynamic = "force-dynamic";
@@ -25,7 +28,7 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-const TELEGRAM = [
+const NOTIFICATION_SWITCHES = [
   { name: "highFitJobs", label: "New high-fit roles" },
   { name: "dailySummary", label: "Search summary after each run" },
   { name: "weeklyDigest", label: "Weekly digest" },
@@ -74,14 +77,15 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "schedule" && <div className="stack"><ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} searchQueued={searchQueued} />{execution && <ExecutionForm settings={execution} />}</div>}
 
-    {tab === "notifications" && <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
-      <h2>Notifications</h2>
-      <p className="small muted">Delivery requires a separately configured notification integration. New installations start with every notification disabled.</p>
-      <div>{TELEGRAM.map((item) => <label className="switch-row" key={item.name}><span className="switch-text">{item.label}</span><span className="switch"><input type="checkbox" name={item.name} defaultChecked={preferences[item.name]} /><span /></span></label>)}</div>
+    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")}>
+      <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
+      <h2>What to send</h2>
+      <div>{NOTIFICATION_SWITCHES.map((item) => <label className="switch-row" key={item.name}><span className="switch-text">{item.label}</span><span className="switch"><input type="checkbox" name={item.name} defaultChecked={preferences[item.name]} /><span /></span></label>)}</div>
       <div className="field-grid">
         <div><label className="label" htmlFor="notify-min">High-fit means a score of at least</label><Input id="notify-min" type="number" name="minimumFitScore" min={0} max={100} inputMode="numeric" defaultValue={preferences.minimumFitScore} required /></div>
         <div><label className="label" htmlFor="remind">Remind me before an interview</label><Select id="remind" name="interviewReminderHours" defaultValue={String(preferences.interviewReminderHours)}>{[1, 2, 3, 6, 12, 24, 48].map((hours) => <option value={hours} key={hours}>{hours === 1 ? "1 hour" : hours < 24 ? `${hours} hours` : hours === 24 ? "1 day" : "2 days"} before</option>)}</Select></div>
       </div>
-    </SaveForm>}
+      </SaveForm>
+    </NotificationsTab>}
   </>;
 }
