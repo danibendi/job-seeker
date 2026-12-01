@@ -7,6 +7,7 @@ import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getTodayData } from "@/lib/data";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
+import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
 import { zonedDateParts } from "@/lib/time";
 import { redirect } from "next/navigation";
@@ -68,12 +69,19 @@ export default async function HomePage() {
           <Link href={`/jobs/${job.id}`} style={{ minWidth: 0 }}><span className="title truncate">Follow up with {company.name}</span><span className="meta truncate">{job.title}</span></Link>
           <form action={completeFollowUp}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Done</SubmitButton></form>
         </div>)}
-        {data.failedRequests.map((request) => <div className="row" key={request.id}>
+        {data.failedRequests.map((request) => <div className="row" key={request.id} style={{ alignItems: "flex-start" }}>
           <span className="menu-icon" style={{ background: "var(--bad-soft)", color: "var(--bad-ink)" }}><MessageCircleWarning aria-hidden /></span>
-          <span style={{ minWidth: 0 }}><span className="title truncate">{data.workspace.assistantLabel} could not answer</span><span className="meta truncate">{request.text}</span></span>
-          <span className="cluster" style={{ gap: 4, flexWrap: "nowrap" }}>
-            <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>
-            <form action={dismissRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
+          <span style={{ minWidth: 0 }}>
+            {request.purpose === CV_TAILORING_PURPOSE
+              ? (() => {
+                const text = <><span className="title truncate">{data.workspace.assistantLabel} could not prepare CV changes</span><span className="meta truncate">{[request.jobTitle, request.company].filter(Boolean).join(" · ") || "The role was removed"}</span></>;
+                return request.jobId ? <Link href={`/jobs/${request.jobId}`} style={{ display: "block", minWidth: 0 }}>{text}</Link> : text;
+              })()
+              : <><span className="title truncate">{data.workspace.assistantLabel} could not answer</span><span className="meta truncate">{request.text}</span></>}
+            <span className="cluster" style={{ gap: 4, marginTop: 8 }}>
+              <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>
+              <form action={dismissRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
+            </span>
           </span>
         </div>)}
         {data.recentFailure && <Link className="row interactive" href="/activity?tab=runs">

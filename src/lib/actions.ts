@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash } from "node:crypto";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
@@ -32,7 +32,7 @@ import {
   type TailoringChange,
   FEEDBACK_REASONS,
 } from "@/db/schema";
-import { cancelAgentTask, enqueueAgentTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
+import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { availableJobTransitions, canTransitionJob, isJobDestination, resolveJobDestination } from "@/lib/job-workflow";
 import {
@@ -41,6 +41,8 @@ import {
   parseZonedDateTime,
 } from "@/lib/interview-workflow";
 import { driveFileId } from "@/lib/cv-document";
+import { CV_TAILORING_PURPOSE, hasRoleCopy } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, normalizeSchedule, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
@@ -228,6 +230,7 @@ export async function decideTailoringChange(form: FormData) {
   const changeId = required(form, "changeId");
   const decision = required(form, "decision") as "accepted" | "rejected";
   if (!["accepted", "rejected"].includes(decision)) throw new Error("Invalid decision");
+  let jobId: string | null = null;
   await getDb().transaction(async (tx) => {
     const [row] = await tx.select().from(cvTailorings).where(eq(cvTailorings.id, tailoringId)).for("update").limit(1);
     if (!row) throw new Error("Tailoring not found");
@@ -240,9 +243,11 @@ export async function decideTailoringChange(form: FormData) {
     const complete = changes.every((change) => change.decision !== "pending");
     await tx.update(cvTailorings).set({ changes, ...(complete ? { status: "reviewed" as const, decidedAt: new Date() } : {}) }).where(eq(cvTailorings.id, tailoringId));
     await emitOwnerEvent(tx, "tailoring_decided", { tailoring_id: tailoringId, job_id: row.jobId, change_id: changeId, decision, complete, changes }, `${decision === "accepted" ? "Accepted" : "Rejected"} a CV tailoring change.`, row.jobId);
+    jobId = row.jobId;
   });
   revalidatePath("/");
   revalidatePath("/cv");
+  if (jobId) revalidatePath(`/jobs/${jobId}`);
 }
 
 export async function dismissTailoring(form: FormData) {
@@ -250,9 +255,12 @@ export async function dismissTailoring(form: FormData) {
   const tailoringId = required(form, "tailoringId");
   // The CV review asks to go back to CV; Home stays put. No caller-supplied URL is followed.
   const backToCv = form.get("returnTo") === "/cv";
+  let roleJobId: string | null = null;
   await getDb().transaction(async (tx) => {
     const [row] = await tx.select().from(cvTailorings).where(eq(cvTailorings.id, tailoringId)).for("update").limit(1);
     if (!row) throw new Error("Tailoring not found");
+    // A dismissed role copy leaves nothing to show, so its review returns to the role.
+    if (row.baseContentMd !== null) roleJobId = row.jobId;
     if (row.status !== "proposed") return;
     const pending = (row.changes as TailoringChange[]).filter((change) => change.decision === "pending").length;
     await tx.update(cvTailorings).set({ status: "dismissed", decidedAt: new Date() }).where(eq(cvTailorings.id, tailoringId));
@@ -261,7 +269,8 @@ export async function dismissTailoring(form: FormData) {
   revalidatePath("/");
   revalidatePath("/cv");
   revalidatePath("/activity");
-  if (backToCv) redirect("/cv");
+  if (roleJobId) revalidatePath(`/jobs/${roleJobId}`);
+  if (backToCv) redirect(roleJobId ? `/jobs/${roleJobId}` : "/cv");
 }
 
 export async function updateCvContent(form: FormData) {
@@ -292,6 +301,16 @@ export async function updateCvContent(form: FormData) {
 
 export async function markCvReady(form: FormData) {
   await requireAgentControlSession();
+  const tailoringId = form.get("tailoringId")?.toString();
+  if (tailoringId) {
+    await getDb().transaction(async (tx) => {
+      const [row] = await tx.select({ tailoring: cvTailorings, company: companies.name }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(cvTailorings.id, tailoringId)).limit(1);
+      if (!row || !hasRoleCopy(row.tailoring)) throw new Error("This role has no CV of its own");
+      await emitOwnerEvent(tx, "cv_ready", { tailoring_id: tailoringId, job_id: row.tailoring.jobId, source_variant_id: row.tailoring.cvVariantId, role_copy: true }, `Marked the CV for ${row.company} ready to send.`, row.tailoring.jobId);
+    });
+    revalidatePath("/cv");
+    return;
+  }
   const variantId = required(form, "variantId");
   const slug = required(form, "slug");
   await getDb().transaction(async (tx) => {
@@ -318,6 +337,34 @@ export async function createRequest(form: FormData) {
   if (jobId) revalidatePath(`/jobs/${jobId}`);
 }
 
+/** Tailor my CV: queues a background run that ends in a proposal to review on a copy of the CV. */
+export async function requestCvTailoring(form: FormData) {
+  await requireAgentControlSession();
+  const jobId = required(form, "jobId");
+  await getDb().transaction(async (tx) => {
+    await lockRoleTailoring(tx, jobId);
+    const [row] = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(jobs.id, jobId)).limit(1);
+    if (!row) throw new Error("Role not found");
+    // One round per role: a run, an open proposal or a kept role CV already answers the button.
+    if (await roleTailoringBlocker(tx, row.job.id)) return;
+    const cvVariantId = await tailoringSourceCv(tx, row.job.recommendedCvVariantId);
+    const [execution, workspace] = await Promise.all([getAgentExecutionSettings(tx), getWorkspace(tx)]);
+    await enqueueCvTailoringTask({ text: `Tailor my CV for ${row.job.title} at ${row.company}`, jobId, cvVariantId, executor: execution.searchExecutor, payload: { candidateId: workspace.candidateId, budgets: { maxDurationSeconds: execution.maxDurationSeconds } } }, tx);
+  });
+  revalidatePath("/"); revalidatePath("/activity"); revalidatePath(`/jobs/${jobId}`);
+}
+
+/** The role's Best CV, or the first CV when the role names none. */
+async function tailoringSourceCv(tx: Tx, recommended: string | null) {
+  if (recommended) {
+    const [best] = await tx.select({ id: cvVariants.id }).from(cvVariants).where(eq(cvVariants.id, recommended)).limit(1);
+    if (best) return best.id;
+  }
+  const [first] = await tx.select({ id: cvVariants.id }).from(cvVariants).orderBy(asc(cvVariants.name)).limit(1);
+  if (!first) throw new Error("Add a CV before tailoring it");
+  return first.id;
+}
+
 export async function completeFollowUp(form: FormData) {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
@@ -333,10 +380,37 @@ export async function completeFollowUp(form: FormData) {
 export async function retryRequest(form: FormData) {
   await requireAgentControlSession();
   const requestId = required(form, "requestId");
+  let jobId: string | null = null;
   await getDb().transaction(async (tx) => {
+    // Lock order matches the worker's save and task retries: task row, then role lock, then request row.
+    const [peek] = await tx.select({ purpose: requests.purpose, jobId: requests.jobId }).from(requests).where(eq(requests.id, requestId)).limit(1);
+    const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.requestId, requestId)).orderBy(desc(agentTasks.createdAt)).limit(1).for("update");
+    if (peek?.purpose === CV_TAILORING_PURPOSE && peek.jobId) await lockRoleTailoring(tx, peek.jobId);
     const [request] = await tx.select().from(requests).where(eq(requests.id, requestId)).for("update").limit(1);
     if (!request || request.status !== "failed") return;
-    const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.requestId, requestId)).orderBy(desc(agentTasks.createdAt)).limit(1);
+    if (request.purpose === CV_TAILORING_PURPOSE && request.jobId) {
+      // One round per role: a role that already has a proposal, its own CV or another run needs no retry.
+      if (await roleTailoringBlocker(tx, request.jobId, { requestId })) {
+        await tx.update(requests).set({ status: "dismissed", updatedAt: new Date() }).where(eq(requests.id, requestId));
+        await emitOwnerEvent(tx, "request_dismissed", { request_id: requestId, job_id: request.jobId, purpose: request.purpose, reason: "role_has_cv" }, "Cleared a failed CV tailoring request; the role already has CV changes or another run.", request.jobId);
+        jobId = request.jobId;
+        return;
+      }
+    }
+    if (request.purpose === CV_TAILORING_PURPOSE && task?.kind !== "cv_tailor") {
+      // A request from the old button ran as a question; start a tailoring run for it instead.
+      if (!request.jobId) throw new Error("This request has no role");
+      const [job] = await tx.select({ recommendedCvVariantId: jobs.recommendedCvVariantId }).from(jobs).where(eq(jobs.id, request.jobId)).limit(1);
+      if (!job) throw new Error("Role not found");
+      const cvVariantId = await tailoringSourceCv(tx, job.recommendedCvVariantId);
+      const [execution, workspace] = await Promise.all([getAgentExecutionSettings(tx), getWorkspace(tx)]);
+      const payload = { ...request.payload, candidateId: workspace.candidateId, jobId: request.jobId, cvVariantId, budgets: { maxDurationSeconds: execution.maxDurationSeconds } };
+      await enqueueAgentTask({ requestId, kind: "cv_tailor", executor: execution.searchExecutor, dedupeKey: `cv-tailor:${requestId}`, payload }, tx);
+      await tx.update(requests).set({ status: "open", errorMd: null, payload, updatedAt: new Date() }).where(eq(requests.id, requestId));
+      jobId = request.jobId;
+      return;
+    }
+    jobId = request.jobId;
     if (task) await retryAgentTask(task.id, undefined, tx);
     else {
       const execution = await getAgentExecutionSettings(tx);
@@ -346,6 +420,7 @@ export async function retryRequest(form: FormData) {
     }
   });
   revalidatePath("/"); revalidatePath("/activity");
+  if (jobId) revalidatePath(`/jobs/${jobId}`);
 }
 
 export async function dismissRequest(form: FormData) {

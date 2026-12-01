@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CalendarPlus, FileText, RotateCcw, Sparkles } from "lucide-react";
-import { addInterview, createRequest, moveJob, recordRejection, undoLastJobMove } from "@/lib/actions";
+import { addInterview, moveJob, recordRejection, requestCvTailoring, retryRequest, undoLastJobMove } from "@/lib/actions";
 import { availableJobTransitions, JOB_STATUS_LABELS, quickAdvanceStatus } from "@/lib/job-workflow";
 import { FeedbackSheet, type Verdict } from "@/components/feedback-sheet";
 import { InterviewFields } from "@/components/interview-fields";
@@ -20,14 +20,22 @@ type Props = {
   status: Status;
   untriaged: boolean;
   canUndo: boolean;
-  pendingTailoringId: string | null;
-  tailoringRequested: boolean;
-  tailoringRequestedLabel?: string;
+  tailoring: JobTailoring;
+  canTailor: boolean;
+  assistantLabel: string;
   rejection: { occurredAt: Date; stage: string | null; reasonCategory: string | null; reasonDetail: string | null; learningMd: string | null; responseNeeded: boolean } | null;
   timeZone?: string;
 };
 
 type SheetKind = "status" | "rejection" | "interview" | null;
+
+/** The role's CV tailoring state, from roleTailoringState plus the waiting label. */
+export type JobTailoring =
+  | { kind: "working"; requestId: string; label: string }
+  | { kind: "review"; tailoringId: string }
+  | { kind: "ready"; tailoringId: string }
+  | { kind: "failed"; requestId: string }
+  | { kind: "idle"; reason: string | null };
 
 export function JobActions(props: Props) {
   const [verdict, setVerdict] = useState<Verdict | null>(null);
@@ -36,6 +44,7 @@ export function JobActions(props: Props) {
   const transitions = availableJobTransitions(props.status);
   const closed = ["rejected", "withdrawn", "archived", "irrelevant"].includes(props.status);
   const close = () => setSheet(null);
+  const tailoring = props.tailoring;
 
   return <>
     {props.untriaged ? <div className="btn-row">
@@ -48,11 +57,15 @@ export function JobActions(props: Props) {
     </div>}
 
     <div className="cluster" style={{ marginTop: 10 }}>
-      {props.pendingTailoringId
-        ? <Link className="btn btn-ghost btn-sm" href={`/cv?tailoring=${props.pendingTailoringId}`}><FileText aria-hidden />Review CV changes</Link>
-        : !closed && <form action={createRequest}><input type="hidden" name="jobId" value={props.jobId} /><input type="hidden" name="text" value={`Tailor my CV for ${props.title} at ${props.company}`} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="Asking assistant…" disabled={props.tailoringRequested}><Sparkles aria-hidden />{props.tailoringRequested ? (props.tailoringRequestedLabel ?? "CV tailoring in progress") : "Tailor my CV"}</SubmitButton></form>}
+      {tailoring.kind === "review" && <Link className="btn btn-ghost btn-sm" href={`/cv?tailoring=${tailoring.tailoringId}`}><FileText aria-hidden />Review CV changes</Link>}
+      {tailoring.kind === "ready" && <Link className="btn btn-ghost btn-sm" href={`/cv?tailoring=${tailoring.tailoringId}`}><FileText aria-hidden />CV for this role</Link>}
+      {tailoring.kind === "working" && <Button className="btn-ghost btn-sm" type="button" disabled><Sparkles aria-hidden />{tailoring.label}</Button>}
+      {tailoring.kind === "failed" && !closed && <form action={retryRequest}><input type="hidden" name="requestId" value={tailoring.requestId} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="Retrying…"><RotateCcw aria-hidden />Retry</SubmitButton></form>}
+      {tailoring.kind === "idle" && !closed && props.canTailor && <form action={requestCvTailoring}><input type="hidden" name="jobId" value={props.jobId} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="Starting…"><Sparkles aria-hidden />Tailor my CV</SubmitButton></form>}
       {!closed && !props.untriaged && <Button className="btn-ghost btn-sm" type="button" onClick={() => setSheet("interview")}><CalendarPlus aria-hidden />Add interview</Button>}
     </div>
+    {tailoring.kind === "failed" && !closed && <p className="small" role="status" style={{ marginTop: 8, color: "var(--bad-ink)" }}>{props.assistantLabel} could not prepare CV changes.</p>}
+    {tailoring.kind === "idle" && tailoring.reason && !closed && props.canTailor && <p className="small muted" style={{ marginTop: 8 }}>{props.assistantLabel} found nothing to change: {tailoring.reason}</p>}
 
     <FeedbackSheet jobId={props.jobId} verdict={verdict} onClose={() => setVerdict(null)} />
 

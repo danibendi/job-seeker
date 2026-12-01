@@ -23,7 +23,7 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `search_review`. `search_review` is opt-in: a claim receives it only when `kinds` names it, so a worker package older than that kind never claims it. Omitting `kinds` claims every other kind. The app also filters by the executor bound to the worker credential.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, `cv_tailor`, and `search_review`. An app older than a kind rejects a whole claim that names it, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include `cv_tailor` (and, for Codex, `search_review`). The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does. `search_review` is opt-in: a claim receives it only when `kinds` names it, so a worker package older than that kind never claims it. Omitting `kinds` claims every other kind.
 
 Idle response:
 
@@ -127,7 +127,16 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 - `verify_public_source` then `save_job` for a direct public employer/ATS vacancy;
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
 - `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;
+- `save_cv_tailoring` for a `cv_tailor` task's proposal.
 - `submit_search_review_questions` and `submit_search_review_proposal` for a `search_review` task (see below).
+
+### CV tailoring
+
+**Tailor my CV** on a role queues a `cv_tailor` task with the executor assigned to searches and questions. Its request has purpose `cv_tailoring`; the role, Home's failed row and Retry read that request. The payload names `jobId` and `cvVariantId`: the role's Best CV, or the first CV by name when the role names none. Its context holds only that role (`related_jobs`) and that one CV (`cvs`); other CVs, strategy and feedback are left out.
+
+`save_cv_tailoring` takes `summary_md`, `changes` (each `id`, `section`, `current`, `proposed`, `rationale`; at most 20) and, when there are no changes, a `reason` that completes "found nothing to change: …". The server refuses a change whose `current` wording is not found exactly once in the CV, or that overlaps another change. On success it copies the CV into the proposal in the same transaction. Accepted wording is applied to that copy, never to the CV variant, and the copy stays out of CV tabs, `list_cv_variants`, Best CV and evaluation context. Once a request has a saved result, any later save (identical content, or a later attempt after the worker stopped) returns `already_saved` and keeps the first result; a `note` says when the content differed. The worker should then complete the task. The save also answers the request in the same transaction, and later task failures, cancellations or lease expiries leave that request answered. A completion without a saved result counts as a failed attempt and is retried; the request's `responseMd` and `payload.outcome` (`proposed` or `no_changes`) come from the server-recorded result, not the worker's summary.
+
+Requests from the earlier button ran as ordinary questions. Migration 0021 gives them purpose `cv_tailoring` and marks any still waiting or running as failed, so the owner can retry them as tailoring or dismiss them.
 
 Large contexts return a section manifest. A client must fetch every applicable JSON chunk with the same `context_version`; a version conflict requires reloading from the start.
 

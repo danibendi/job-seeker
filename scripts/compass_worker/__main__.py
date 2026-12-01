@@ -61,9 +61,9 @@ def _tool_allowlist(name: str) -> tuple[str, ...]:
 def _task_kinds(name: str, default: str) -> tuple[str, ...]:
     raw = os.environ.get(name, default)
     kinds = tuple(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
-    allowed = {"question", "search", "linkedin_evaluate", "search_review"}
+    allowed = {"question", "search", "linkedin_evaluate", "cv_tailor", "search_review"}
     if not kinds or any(kind not in allowed for kind in kinds):
-        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, and/or search_review")
+        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, cv_tailor, and/or search_review")
     return kinds
 
 
@@ -121,16 +121,16 @@ def main(argv: list[str] | None = None) -> int:
         executor = os.environ.get("COMPASS_WORKER_EXECUTOR", "api").strip().lower()
         configured_kinds: tuple[str, ...] | None = None
         if executor == "api":
-            configured_kinds = _task_kinds("COMPASS_API_TASK_KINDS", "question,linkedin_evaluate")
+            configured_kinds = _task_kinds("COMPASS_API_TASK_KINDS", "question,cv_tailor,linkedin_evaluate")
         elif executor == "hermes":
             configured_kinds = _task_kinds(
-                "COMPASS_HERMES_TASK_KINDS", "question,search,linkedin_evaluate"
+                "COMPASS_HERMES_TASK_KINDS", "question,cv_tailor,search,linkedin_evaluate"
             )
         elif executor == "codex":
             # Named explicitly: the app sends opt-in kinds such as search_review
             # only to workers that ask for them.
             configured_kinds = _task_kinds(
-                "COMPASS_CODEX_TASK_KINDS", "question,search,linkedin_evaluate,search_review"
+                "COMPASS_CODEX_TASK_KINDS", "question,search,cv_tailor,linkedin_evaluate,search_review"
             )
         client = CompassClient(
             app_url, token, timeout_seconds=timeout, task_kinds=configured_kinds,
@@ -252,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
                 if executor == "hermes" and not adapter.evaluation_configured:
                     print("Hermes compact evaluation is disabled (explicit model, provider, and reasoning are not configured)")
                 if executor == "codex":
-                    for kind in ("search", "question", "linkedin_evaluate", "search_review"):
+                    for kind in ("search", "question", "cv_tailor", "linkedin_evaluate", "search_review"):
                         profile = adapter.profile_for(kind)
                         print(f"Codex {kind}: model={profile.model or 'codex-default'} "
                               f"effort={profile.reasoning or 'codex-default'}")

@@ -3,7 +3,7 @@ import { Check, ChevronRight, ExternalLink, Minus } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
 import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
-import { JobActions } from "@/components/job-actions";
+import { JobActions, type JobTailoring } from "@/components/job-actions";
 import { Markdown } from "@/components/markdown";
 import { QaList } from "@/components/qa-list";
 import { Score } from "@/components/score";
@@ -11,6 +11,7 @@ import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { Textarea } from "@/components/ui/input";
 import { addNote } from "@/lib/actions";
+import { CV_TAILORING_PURPOSE, roleTailoringState } from "@/lib/cv-tailoring";
 import type { getJobDetail } from "@/lib/data";
 import { daysAgo, fitBand, formatDate, formatShortDate, formatTime, formatWeekday, humanize, initials, scoreTone, shortSource, workModeLabel } from "@/lib/format";
 import { JOB_STATUS_LABELS } from "@/lib/job-workflow";
@@ -24,17 +25,15 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const positives = factors.filter((factor) => factor.direction === "+").sort((a, b) => b.weight - a.weight);
   const concerns = factors.filter((factor) => factor.direction === "-").sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
   const stepIndex = steps.indexOf(job.status as (typeof steps)[number]);
-  const pendingTailoring = data.tailorings.find((item) => item.tailoring.status === "proposed");
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const tailoringRequest = data.requests.find((request) => ["open", "in_progress"].includes(request.status) && /tailor/i.test(request.text));
-  const tailoringRequested = Boolean(tailoringRequest);
-  const tailoringRequestedLabel = tailoringRequest
-    ? (tailoringRequest.status === "in_progress" && !interruptedRequests.has(tailoringRequest.id)
-      ? "CV tailoring in progress"
-      : data.assistantStatus.tailoringWaitLabel)
-    : undefined;
-  const hasActiveRequest = data.requests.some((request) => request.status === "open" || request.status === "in_progress");
-  const hasRunningRequest = data.requests.some((request) => request.status === "in_progress" && !interruptedRequests.has(request.id));
+  const tailoringState = roleTailoringState(data.tailoringRequests, data.tailorings.map((item) => item.tailoring));
+  const tailoringRequest = tailoringState.kind === "working" ? data.tailoringRequests.find((request) => request.id === tailoringState.requestId) : undefined;
+  const tailoring: JobTailoring = tailoringState.kind === "working"
+    ? { ...tailoringState, label: tailoringRequest?.status === "in_progress" && !interruptedRequests.has(tailoringRequest.id) ? "CV tailoring in progress" : data.assistantStatus.tailoringWaitLabel }
+    : tailoringState;
+  const watchedRequests = [...data.requests, ...data.tailoringRequests];
+  const hasActiveRequest = watchedRequests.some((request) => request.status === "open" || request.status === "in_progress");
+  const hasRunningRequest = watchedRequests.some((request) => request.status === "in_progress" && !interruptedRequests.has(request.id));
   const latestMove = data.history[0];
   const canUndo = Boolean(latestMove?.fromStatus && latestMove.toStatus === job.status);
   const tone = scoreTone(job.fitScore);
@@ -80,7 +79,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
       </div>
       {stepIndex >= 0 && <div className="status-steps" style={{ marginTop: 14 }} aria-label={`Stage ${stepIndex + 1} of ${steps.length}`}>{steps.map((step, index) => <i key={step} className={index < stepIndex ? "done" : index === stepIndex ? "current" : ""} />)}</div>}
       <div style={{ marginTop: 14 }}>
-        <JobActions jobId={job.id} title={job.title} company={company.name} status={job.status} untriaged={!job.triagedAt && job.status === "sourced"} canUndo={canUndo} pendingTailoringId={pendingTailoring?.tailoring.id ?? null} tailoringRequested={tailoringRequested} tailoringRequestedLabel={tailoringRequestedLabel} rejection={data.rejection} timeZone={timeZone} />
+        <JobActions jobId={job.id} title={job.title} company={company.name} status={job.status} untriaged={!job.triagedAt && job.status === "sourced"} canUndo={canUndo} tailoring={tailoring} canTailor={data.hasCv} assistantLabel={data.assistantStatus.assistantLabel} rejection={data.rejection} timeZone={timeZone} />
       </div>
     </section>
 
@@ -97,7 +96,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
       <div className="section-head"><h2>Ask assistant</h2></div>
       <div className="card card-pad stack" style={{ gap: 12 }}>
         <AskAssistant jobId={job.id} suggestions={suggestions} />
-        <QaList requests={data.requests.filter((request) => !/^Tailor my CV/i.test(request.text))} assistantStatus={data.assistantStatus} interruptedRequestIds={data.interruptedRequestIds} />
+        <QaList requests={data.requests.filter((request) => request.purpose !== CV_TAILORING_PURPOSE)} assistantStatus={data.assistantStatus} interruptedRequestIds={data.interruptedRequestIds} />
       </div>
     </section>
 

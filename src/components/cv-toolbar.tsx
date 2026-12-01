@@ -11,9 +11,11 @@ type Props = {
   mode: "edit" | "pdf";
   pdfUrl: string | null;
   originalUrl: string | null;
+  /** Set for a role's copy: Mark ready records that copy, not the CV variant. */
+  tailoringId?: string;
 };
 
-export function CvToolbar({ variant, mode, pdfUrl, originalUrl }: Props) {
+export function CvToolbar({ variant, mode, pdfUrl, originalUrl, tailoringId }: Props) {
   const [copied, setCopied] = useState(false);
   async function copy() {
     await navigator.clipboard.writeText(variant.contentMd);
@@ -27,6 +29,6 @@ export function CvToolbar({ variant, mode, pdfUrl, originalUrl }: Props) {
     </>}
     {mode === "pdf" && pdfUrl && <a className="btn btn-secondary btn-sm" href={`${pdfUrl}?download=1`}><Download aria-hidden />Download</a>}
     {mode === "pdf" && originalUrl && <a className="btn btn-secondary btn-sm" href={originalUrl} target="_blank" rel="noreferrer"><ExternalLink aria-hidden />Source file</a>}
-    <form action={markCvReady} style={{ marginLeft: "auto" }}><input type="hidden" name="variantId" value={variant.id} /><input type="hidden" name="slug" value={variant.slug} /><SubmitButton className="btn-night btn-sm" pendingLabel="Sending…"><Send aria-hidden />Mark ready</SubmitButton></form>
+    <form action={markCvReady} style={{ marginLeft: "auto" }}>{tailoringId ? <input type="hidden" name="tailoringId" value={tailoringId} /> : <><input type="hidden" name="variantId" value={variant.id} /><input type="hidden" name="slug" value={variant.slug} /></>}<SubmitButton className="btn-night btn-sm" pendingLabel="Sending…"><Send aria-hidden />Mark ready</SubmitButton></form>
   </div>;
 }

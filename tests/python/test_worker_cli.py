@@ -63,7 +63,7 @@ class WorkerCheckReportTest(unittest.TestCase):
 
         report = json.loads(output.getvalue())
         self.assertEqual(code, 0)
-        self.assertEqual(report["taskKinds"], ["question", "search", "linkedin_evaluate", "search_review"])
+        self.assertEqual(report["taskKinds"], ["question", "search", "cv_tailor", "linkedin_evaluate", "search_review"])
 
 
 if __name__ == "__main__":

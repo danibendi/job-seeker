@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SearchSchedule } from "./settings";
 
-export const AGENT_TASK_KINDS = ["search", "question", "linkedin_evaluate", "search_review"] as const;
+export const AGENT_TASK_KINDS = ["search", "question", "linkedin_evaluate", "cv_tailor", "search_review"] as const;
 /** Kinds a worker receives only when its claim names them, so an older worker never gets a kind it does not know. */
 export const OPT_IN_AGENT_TASK_KINDS = ["search_review"] as const;
 export const AGENT_TASK_EXECUTORS = ["hermes", "codex", "api", "unassigned"] as const;

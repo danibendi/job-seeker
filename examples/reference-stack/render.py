@@ -44,7 +44,7 @@ SECRET_FIELDS = {
     "workerTokenFile",
     "schedulerTokenFile",
 }
-TASK_KINDS = {"question", "search", "linkedin_evaluate"}
+TASK_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate"}
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:

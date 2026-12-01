@@ -1,8 +1,8 @@
 import { decideAgentTaskClaim } from "@/lib/agent-tasks";
+import { AGENT_TASK_KINDS } from "@/lib/agent-task-contract";
 import { unauthorized } from "@/lib/api-auth";
 import { authenticateWorker, readWorkerJson, workerError } from "@/lib/worker-auth";
 import { z } from "zod";
-import { AGENT_TASK_KINDS } from "@/lib/agent-task-contract";
 import { publicAgentTask } from "@/lib/worker-tasks";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

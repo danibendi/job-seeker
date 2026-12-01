@@ -2,7 +2,9 @@ import "server-only";
 import { and, desc, eq, gt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { activityLog, agentTasks, companies, cvVariants, feedback, jobs, linkedinSnapshots, requests, strategySections } from "@/db/schema";
+import { activityLog, agentTasks, companies, cvTailorings, cvVariants, eventsOutbox, feedback, jobs, linkedinSnapshots, requests, strategySections } from "@/db/schema";
+import { MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { sha256OpaqueToken, stableJsonHash } from "@/lib/agent-task-contract";
 import { buildLinkedinEvaluationContext, buildTaskContextInstructions, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
@@ -134,6 +136,7 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
       }),
     };
   }
+  if (task.kind === "cv_tailor") return loadCvTailoringContext(task, tx, policy, serverNowUtc);
   const allStrategy = await tx.select().from(strategySections).orderBy(strategySections.sort);
   const strategy = selectTaskContextStrategy(task.kind, allStrategy);
   const cvs = await tx.select({ id: cvVariants.id, name: cvVariants.name, contentMd: cvVariants.contentMd, version: cvVariants.version }).from(cvVariants);
@@ -154,6 +157,98 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     task: publicAgentTask(task), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
     instructions: buildTaskContextInstructions(task),
   };
+}
+
+// Tailoring sees the role and only the one CV it may change. Other CVs, the search
+// history and feedback are not needed to reword this CV and are left out.
+async function loadCvTailoringContext(task: TaskRow, tx: TaskTx, policy: Awaited<ReturnType<typeof linkedinPolicy>>, serverNowUtc: string) {
+  const [request] = task.requestId ? await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1) : [];
+  const jobId = request?.jobId ?? (typeof task.payload.jobId === "string" ? task.payload.jobId : null);
+  const cvVariantId = typeof task.payload.cvVariantId === "string" ? task.payload.cvVariantId : null;
+  const [relatedJobs, cvs] = await Promise.all([
+    jobId ? tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(jobs.id, jobId)).limit(1) : Promise.resolve([]),
+    cvVariantId ? tx.select({ id: cvVariants.id, name: cvVariants.name, contentMd: cvVariants.contentMd, version: cvVariants.version }).from(cvVariants).where(eq(cvVariants.id, cvVariantId)).limit(1) : Promise.resolve([]),
+  ]);
+  return {
+    task: publicAgentTask(task), request: request ?? null, snapshot: null, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash,
+    strategy: [], cvs, learning: [], relatedJobs, instructions: buildTaskContextInstructions(task),
+  };
+}
+
+export const cvTailoringChangeSchema = z.object({
+  id: z.string().min(1).max(80),
+  section: z.string().min(1).max(200),
+  current: z.string().min(1).max(5_000),
+  proposed: z.string().min(1).max(5_000),
+  rationale: z.string().min(1).max(1_000),
+});
+export const cvTailoringSaveSchema = z.object({
+  summary_md: z.string().max(5_000).default(""),
+  reason: z.string().max(500).optional(),
+  changes: z.array(cvTailoringChangeSchema).max(MAX_TAILORING_CHANGES),
+});
+
+/**
+ * Saves a tailoring attempt's proposal, fenced to the running attempt. The CV is
+ * copied in the same transaction, so later edits to the CV variant cannot move the
+ * wording the changes quote. Zero changes record the reason instead of a proposal.
+ */
+export async function saveCvTailoring(task: TaskRow, input: z.infer<typeof cvTailoringSaveSchema>, tx: TaskTx) {
+  requireTaskKind(task, ["cv_tailor"]);
+  const hash = stableJsonHash({ summary_md: input.summary_md, reason: input.reason ?? null, changes: input.changes });
+  const serverState = task.checkpoint._server && typeof task.checkpoint._server === "object" && !Array.isArray(task.checkpoint._server)
+    ? task.checkpoint._server as Record<string, unknown>
+    : {};
+  const saved = serverState.cvTailoring as Record<string, unknown> | undefined;
+  if (saved) {
+    // An earlier attempt already saved this request's result (perhaps before its
+    // worker stopped). One result per request: keep it and let this attempt complete.
+    const note = saved.hash === hash ? undefined : "An earlier attempt already saved a different result for this request; it was kept. Complete the task without saving again.";
+    return { outcome: "already_saved", ...(saved.outcome === "proposed" ? { tailoring_id: saved.tailoringId } : { no_changes: true }), ...(note ? { note } : {}) };
+  }
+  const [request] = task.requestId ? await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1) : [];
+  if (!request?.jobId) throw new WorkerHttpError("This task has no role to tailor for", 409);
+  // The same per-role lock as starting and retrying, so a role never gets two proposals.
+  await lockRoleTailoring(tx, request.jobId);
+  if (await roleTailoringBlocker(tx, request.jobId, { requestId: request.id, ignoreActiveRuns: true })) throw new WorkerHttpError("This role already has CV changes; it cannot get another proposal", 409);
+  const cvVariantId = typeof task.payload.cvVariantId === "string" ? task.payload.cvVariantId : null;
+  const [cv] = cvVariantId ? await tx.select().from(cvVariants).where(eq(cvVariants.id, cvVariantId)).for("update").limit(1) : [];
+  if (!cv) throw new WorkerHttpError("The CV to tailor no longer exists", 409);
+  let cvTailoring: Record<string, unknown>;
+  let response: Record<string, unknown>;
+  if (input.changes.length === 0) {
+    const reason = input.reason?.trim();
+    if (!reason) throw new WorkerHttpError("Explain in reason why nothing needs changing", 400);
+    cvTailoring = { outcome: "no_changes", reason, hash };
+    response = { outcome: "saved", no_changes: true };
+    await tx.insert(activityLog).values({ actor: "system", type: "cv_tailoring_unchanged", jobId: request.jobId, message: "Found nothing to change in the CV for this role.", payload: { task_id: task.id, request_id: request.id, cv_variant_id: cv.id, reason } });
+  } else {
+    const issue = tailoringChangesIssue(cv.contentMd, input.changes);
+    if (issue) throw new WorkerHttpError(issue, 400);
+    const summary = input.summary_md.trim() || "Prepared CV changes to review.";
+    const [tailoring] = await tx.insert(cvTailorings).values({
+      jobId: request.jobId, cvVariantId: cv.id, requestId: request.id, proposalMd: summary,
+      changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })),
+      baseContentMd: cv.contentMd, sourceVersion: cv.version,
+    }).returning({ id: cvTailorings.id });
+    cvTailoring = { outcome: "proposed", tailoringId: tailoring.id, summary, hash };
+    response = { outcome: "saved", tailoring_id: tailoring.id, changes: input.changes.length };
+    const payload = { task_id: task.id, request_id: request.id, tailoring_id: tailoring.id, job_id: request.jobId, cv_variant_id: cv.id, changes: input.changes.length };
+    await tx.insert(eventsOutbox).values({ type: "cv_tailoring_proposed", payload });
+    await tx.insert(activityLog).values({ actor: "system", type: "cv_tailoring_proposed", jobId: request.jobId, message: `Proposed ${input.changes.length} CV ${input.changes.length === 1 ? "change" : "changes"} for this role.`, payload });
+  }
+  await tx.update(agentTasks).set({ checkpoint: { ...task.checkpoint, _server: { ...serverState, cvTailoring } }, updatedAt: new Date() }).where(eq(agentTasks.id, task.id));
+  // The proposal and the request's outcome are published together: the role and
+  // Home see the result at once, and a later task failure cannot hide it.
+  await tx.update(requests).set({
+    status: "answered", errorMd: null, answeredAt: new Date(), updatedAt: new Date(),
+    responseMd: cvTailoring.outcome === "proposed" ? String(cvTailoring.summary) : String(cvTailoring.reason),
+    payload: { ...request.payload, ...(cvTailoring.outcome === "proposed" ? { outcome: "proposed", tailoringId: cvTailoring.tailoringId } : { outcome: "no_changes", reason: cvTailoring.reason }) },
+  }).where(eq(requests.id, request.id));
+  // Waiting on the locks above can outlast the lease; never commit for an expired attempt.
+  const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, task.id));
+  if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
+  return response;
 }
 
 export async function getTaskContext(task: TaskRow, tx: TaskTx) {
