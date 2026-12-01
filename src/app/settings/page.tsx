@@ -15,6 +15,7 @@ import { timeZoneOptions } from "@/lib/time";
 import { SearchReviewCard } from "@/components/search-review/settings-card";
 import { getSettingsReviewState } from "@/lib/search-review-store";
 import { getWorkspace } from "@/lib/workspace";
+import { hasDatabase } from "@/db";
 import { stableJsonHash } from "@/lib/agent-task-contract";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -48,8 +49,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     getSettingsData(),
     tab === "schedule" ? isSearchQueued() : Promise.resolve(false),
     tab === "schedule" ? getAgentExecutionSettings() : Promise.resolve(null),
-    tab === "search" ? getSettingsReviewState() : Promise.resolve(null),
-    tab === "search" ? getWorkspace() : Promise.resolve(null),
+    tab === "search" && hasDatabase() ? getSettingsReviewState() : Promise.resolve(null),
+    tab === "search" && hasDatabase() ? getWorkspace() : Promise.resolve(null),
   ]);
 
   return <>

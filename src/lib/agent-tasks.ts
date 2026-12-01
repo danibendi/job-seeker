@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, asc, eq, gt, inArray, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   activityLog,
@@ -23,6 +23,7 @@ import { settingsFromRow } from "@/lib/data";
 import {
   getDueScheduleOccurrence,
   isFreshTerminalLinkedInDecision,
+  OPT_IN_AGENT_TASK_KINDS,
   isSupersededAgentTaskCheckpoint,
   mergeWorkerCheckpoint,
   searchScopeKey,
@@ -451,7 +452,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         eq(agentTasks.status, "queued"),
         lte(agentTasks.availableAt, now),
         eq(agentTasks.executor, input.executor),
-        input.kinds ? inArray(agentTasks.kind, input.kinds) : undefined,
+        input.kinds ? inArray(agentTasks.kind, input.kinds) : notInArray(agentTasks.kind, [...OPT_IN_AGENT_TASK_KINDS]),
       )).orderBy(asc(agentTasks.availableAt), asc(agentTasks.createdAt)).limit(1).for("update", { skipLocked: true });
       if (!candidate) return { claim: null, pause: null };
       try {

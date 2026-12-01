@@ -16,13 +16,14 @@ import { getAppTimeZone, isSearchQueued } from "@/lib/data";
 import { appliedLabel } from "@/lib/search-review";
 import { getSearchReviewView } from "@/lib/search-review-store";
 import { getWorkspace } from "@/lib/workspace";
+import { hasDatabase } from "@/db";
 
 export const metadata: Metadata = { title: "Search review" };
 export const dynamic = "force-dynamic";
 
 export default async function SearchReviewPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const view = await getSearchReviewView(id);
+  const view = hasDatabase() ? await getSearchReviewView(id) : null;
   if (!view) notFound();
   const [workspace, timeZone, searchQueued] = await Promise.all([getWorkspace(), getAppTimeZone(), view.display === "applied" ? isSearchQueued() : Promise.resolve(false)]);
   const label = workspace.assistantLabel.trim() || "Assistant";

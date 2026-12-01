@@ -126,8 +126,12 @@ def main(argv: list[str] | None = None) -> int:
             configured_kinds = _task_kinds(
                 "COMPASS_HERMES_TASK_KINDS", "question,search,linkedin_evaluate"
             )
-        elif executor == "codex" and os.environ.get("COMPASS_CODEX_TASK_KINDS"):
-            configured_kinds = _task_kinds("COMPASS_CODEX_TASK_KINDS", "")
+        elif executor == "codex":
+            # Named explicitly: the app sends opt-in kinds such as search_review
+            # only to workers that ask for them.
+            configured_kinds = _task_kinds(
+                "COMPASS_CODEX_TASK_KINDS", "question,search,linkedin_evaluate,search_review"
+            )
         client = CompassClient(
             app_url, token, timeout_seconds=timeout, task_kinds=configured_kinds,
         )

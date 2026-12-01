@@ -142,6 +142,14 @@ export function withReviewField(settings: ReviewableSettings, field: ReviewField
 
 export class ReviewValidationError extends Error {}
 
+/** PostgreSQL text and jsonb cannot store U+0000; refuse it before any write. */
+const hasNul = (value: string) => value.includes("\u0000");
+const storableText = (schema: z.ZodString) => schema.refine((value) => !hasNul(value), "Text must not contain a NUL character");
+
+function assertStorable(value: unknown, label: string) {
+  if (JSON.stringify(value)?.includes("\\u0000")) throw new ReviewValidationError(`${label} must not contain a NUL character`);
+}
+
 function strictList(raw: unknown, limit: number, label: string) {
   if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string")) throw new ReviewValidationError(`${label} must be a list of text values`);
   const values = uniqueTokens(raw, Number.MAX_SAFE_INTEGER);
@@ -161,6 +169,7 @@ function strictBoolean(raw: unknown, label: string) {
  */
 export function normalizeReviewValue(field: ReviewField, raw: unknown): ReviewFieldValue {
   const label = REVIEW_FIELD_LABELS[field];
+  assertStorable(raw, label);
   switch (field) {
     case "targetRoles": return strictList(raw, LIMITS.roles, label);
     case "languages": return strictList(raw, LIMITS.languages, label);
@@ -224,9 +233,9 @@ export function whereSettingsIssue(settings: ReviewableSettings) {
 
 export const reviewQuestionSchema = z.object({
   id: z.string().regex(/^[a-z0-9_-]{1,40}$/).refine((id) => !["__proto__", "constructor", "prototype"].includes(id), "Choose another question ID"),
-  text: z.string().trim().min(5).max(300),
+  text: storableText(z.string().trim().min(5).max(300)),
   choice: z.enum(["one", "many"]),
-  options: z.array(z.string().trim().min(1).max(80)).min(2).max(REVIEW_LIMITS.maxOptions),
+  options: z.array(storableText(z.string().trim().min(1).max(80))).min(2).max(REVIEW_LIMITS.maxOptions),
 }).refine((question) => new Set(question.options.map((option) => option.toLowerCase())).size === question.options.length, "Options within a question must differ");
 
 export const reviewQuestionsSchema = z.array(reviewQuestionSchema)
@@ -238,7 +247,7 @@ export type ReviewQuestion = z.infer<typeof reviewQuestionSchema>;
 export const reviewProposedChangeSchema = z.object({
   field: z.enum(REVIEW_FIELDS),
   value: z.unknown(),
-  reason: z.string().trim().min(3).max(300),
+  reason: storableText(z.string().trim().min(3).max(300)),
 });
 
 export const reviewProposalSchema = z.array(reviewProposedChangeSchema).max(REVIEW_LIMITS.maxChanges)
@@ -343,13 +352,15 @@ export function describeReviewChange(change: Pick<ReviewChange, "field" | "curre
   }
   const before = listText(field, change.current);
   const after = listText(field, change.proposed);
-  const key = (text: string) => text.toLowerCase();
-  const afterKeys = new Set(after.map(key));
-  const beforeKeys = new Set(before.map(key));
+  // Exact text, so a casing-only edit shows as a removal and an addition.
+  const afterSet = new Set(after);
+  const beforeSet = new Set(before);
   const chips: ReviewChip[] = [
-    ...before.map((text): ReviewChip => ({ text, tone: afterKeys.has(key(text)) ? "keep" : "drop" })),
-    ...after.filter((text) => !beforeKeys.has(key(text))).map((text): ReviewChip => ({ text, tone: "add" })),
+    ...before.map((text): ReviewChip => ({ text, tone: afterSet.has(text) ? "keep" : "drop" })),
+    ...after.filter((text) => !beforeSet.has(text)).map((text): ReviewChip => ({ text, tone: "add" })),
   ];
+  // Same values in a new order: chips alone would look unchanged, so show both orders.
+  if (chips.every((chip) => chip.tone === "keep")) return { kind: "text", from: before.join(", "), to: after.join(", ") };
   return { kind: "list", chips };
 }
 

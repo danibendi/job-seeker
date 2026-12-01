@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import { ArrowRight, Check, Minus, Plus } from "lucide-react";
-import { SubmitButton } from "@/components/submit-button";
 import { applySearchReview, dismissSearchReview } from "@/lib/actions";
 import { REVIEW_FIELD_LABELS, describeReviewChange, type ReviewChange } from "@/lib/search-review";
-import { ReviewError, useReviewRunner } from "./review-form";
+import { ReviewError, ReviewSubmit, useReviewSubmit } from "./review-form";
+
+const ACTIONS = { apply: applySearchReview, dismiss: dismissSearchReview };
 
 type Decision = "accept" | "skip" | undefined;
 
@@ -27,14 +28,14 @@ function ChangeValues({ change }: { change: ReviewChange }) {
 }
 
 export function ProposalForm({ reviewId, changes }: { reviewId: string; changes: ReviewChange[] }) {
-  const { run, error, clearError } = useReviewRunner();
+  const { onSubmit, pending, error, clearError } = useReviewSubmit(ACTIONS);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const accepted = changes.filter((change) => decisions[change.id] === "accept").length;
   const decide = (id: string, decision: Exclude<Decision, undefined>) => {
     clearError();
     setDecisions((current) => ({ ...current, [id]: current[id] === decision ? undefined : decision }));
   };
-  return <form className="card card-pad stack proposal" aria-label="Proposed changes" action={(form) => run(applySearchReview, form)}>
+  return <form className="card card-pad stack proposal" aria-label="Proposed changes" onSubmit={onSubmit}>
     <h2>Proposed changes</h2>
     <input type="hidden" name="reviewId" value={reviewId} />
     {changes.map((change) => {
@@ -53,8 +54,8 @@ export function ProposalForm({ reviewId, changes }: { reviewId: string; changes:
       </div>;
     })}
     <div className="between apply-row">
-      <SubmitButton className="btn-primary" pendingLabel="Applying…" disabled={accepted === 0}>{accepted === 0 ? "Apply changes" : `Apply ${accepted} ${accepted === 1 ? "change" : "changes"}`}</SubmitButton>
-      <button type="submit" className="btn btn-ghost btn-sm" formNoValidate formAction={(form) => run(dismissSearchReview, form)}>Dismiss review</button>
+      <ReviewSubmit action="apply" pending={pending} pendingLabel="Applying…" className="btn-primary" disabled={accepted === 0}>{accepted === 0 ? "Apply changes" : `Apply ${accepted} ${accepted === 1 ? "change" : "changes"}`}</ReviewSubmit>
+      <ReviewSubmit action="dismiss" pending={pending} pendingLabel="Dismissing…" className="btn-ghost btn-sm">Dismiss review</ReviewSubmit>
     </div>
     <ReviewError error={error} />
   </form>;

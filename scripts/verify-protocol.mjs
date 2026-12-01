@@ -144,6 +144,7 @@ try {
  const [review]=await db`insert into search_reviews(status) values('questions_pending') returning id`;
  const reviewTask=async(phase)=>(await db`insert into agent_tasks(kind,executor,dedupe_key,payload) values('search_review',${executor},${`search-review:${review.id}:${phase}`},${JSON.stringify({candidateId:workspace.candidate_id,reviewId:review.id,phase})}::jsonb) returning id`)[0];
  const askTask=await reviewTask('questions');
+ check((await http('/api/worker/tasks/claim',worker,{})).data.task===null,'claim without kinds never receives a search review');
  const ask=(await claim(['search_review'])).data;
  check(ask.task?.id===askTask.id,'search review task claimed by kind');
  check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'No questions saved'}})).status===409,'search review cannot complete before its questions are saved');

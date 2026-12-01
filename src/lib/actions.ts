@@ -49,7 +49,7 @@ import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations,
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { lockSearchSettings } from "@/lib/search-settings-store";
 import { REVIEW_FIELD_LABELS, REVIEW_LIMITS, ReviewValidationError, applyReviewChanges, isActiveReviewStatus, parseReviewAnswers, reviewableSettings, reviewableToPatch, type ReviewableSettings } from "@/lib/search-review";
-import { getActiveSearchReview, reviewTaskDedupeKey, reviewableHash, storedChanges, storedQuestions } from "@/lib/search-review-store";
+import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, reviewableHash, storedChanges, storedQuestions } from "@/lib/search-review-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
@@ -828,13 +828,13 @@ async function lockReviewActions(tx: Tx, id: string) {
 }
 
 async function lockReviewTasks(tx: Tx, id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return [];
+  if (!UUID_PATTERN.test(id)) return [];
   return tx.select().from(agentTasks).where(and(eq(agentTasks.kind, "search_review"),
     inArray(agentTasks.dedupeKey, [reviewTaskDedupeKey(id, "questions"), reviewTaskDedupeKey(id, "proposal")]))).for("update");
 }
 
 async function lockReview(tx: Tx, id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ReviewValidationError("This review no longer exists");
+  if (!UUID_PATTERN.test(id)) throw new ReviewValidationError("This review no longer exists");
   const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, id)).for("update").limit(1);
   if (!review) throw new ReviewValidationError("This review no longer exists");
   return review;

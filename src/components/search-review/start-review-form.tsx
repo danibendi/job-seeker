@@ -1,19 +1,20 @@
 "use client";
 
-import { SubmitButton } from "@/components/submit-button";
 import { startSearchReview } from "@/lib/actions";
 import { REVIEW_LIMITS } from "@/lib/search-review";
-import { ReviewError, useReviewRunner } from "./review-form";
+import { ReviewError, ReviewSubmit, useReviewSubmit } from "./review-form";
+
+const ACTIONS = { start: startSearchReview };
 
 export function StartReviewForm({ flash, withNote = true, label = "Start review", className = "btn-primary" }: { flash?: string; withNote?: boolean; label?: string; className?: string }) {
-  const { run, error, clearError } = useReviewRunner();
-  return <form className={withNote ? "settings-card-inner" : "review-button-form"} onChange={clearError} action={(form) => run(startSearchReview, form)}>
+  const { onSubmit, pending, error, clearError } = useReviewSubmit(ACTIONS);
+  return <form className={withNote ? "settings-card-inner" : "review-button-form"} onChange={clearError} onSubmit={onSubmit}>
     {withNote && <div>
       <label className="label" htmlFor="review-note">What has changed? <span className="opt">optional</span></label>
       <textarea id="review-note" name="note" className="field" rows={2} maxLength={REVIEW_LIMITS.note} style={{ minHeight: 64 }} />
     </div>}
     <div className="settings-foot">
-      <SubmitButton className={className} pendingLabel="Starting…">{label}</SubmitButton>
+      <ReviewSubmit action="start" pending={pending} pendingLabel="Starting…" className={className}>{label}</ReviewSubmit>
       {flash && <span role="status" className="status">{flash}</span>}
     </div>
     <ReviewError error={error} />

@@ -38,6 +38,7 @@ describe("search review proposals", () => {
     expect(() => normalizeReviewValue("locations", [{ city: "London", country: "gb", radiusKm: 55 }, { city: "", country: "NL" }])).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("workModes", ["remote"])).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("minimumFitScore", 73)).toThrow(/multiple of 5/);
+    expect(() => normalizeReviewValue("targetRoles", ["Hybrid\u0000only"])).toThrow(/NUL/);
     expect(normalizeReviewValue("locations", [{ city: "Leeds", country: "gb", radiusKm: 999 }])).toEqual([{ city: "Leeds", country: "GB", radiusKm: 500 }]);
   });
 
@@ -68,6 +69,11 @@ describe("search review proposals", () => {
     expect(applied.issue).toBeNull();
     expect(applied.settings).toEqual({ ...settings, targetRoles: ["Product Operations Lead"] });
     expect(applyReviewChanges(settings, changes, ["c2"]).issue).toMatch(/office location or allow remote/);
+  });
+
+  it("shows a reordered list as before and after instead of unchanged chips", () => {
+    const [change] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Principal Service Designer", "Design Program Manager"], reason: "Order of priority." }]);
+    expect(describeReviewChange(change)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager" });
   });
 
   it("shows list changes as kept, removed and added values", () => {

@@ -32,6 +32,8 @@ type TaskRow = typeof agentTasks.$inferSelect;
 export type SearchReviewRow = typeof searchReviews.$inferSelect;
 
 /** Fingerprint of only the settings a review can change; other edits never make a proposal stale. */
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function reviewableHash(settings: SearchSettingsValues | ReviewableSettings) {
   return stableJsonHash("schedule" in settings ? reviewableSettings(settings) : settings);
 }
@@ -320,7 +322,7 @@ async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<Search
 }
 
 export async function getSearchReviewView(id: string, store: Store = getDb()) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  if (!UUID_PATTERN.test(id)) return null;
   const [row] = await store.select().from(searchReviews).where(eq(searchReviews.id, id)).limit(1);
   if (!row) return null;
   return (await buildViews(store, [row]))[0];

@@ -1,31 +1,60 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { SubmitButton } from "@/components/submit-button";
+import { Button } from "@/components/ui/button";
 import type { SearchReviewActionResult } from "@/lib/actions";
 
 export type ReviewAction = (form: FormData) => Promise<SearchReviewActionResult>;
 
 /**
- * Runs a search-review action, then navigates or refreshes. Actions return
- * their own error text, which production builds would otherwise hide.
+ * Submits a search-review form to one of its actions, then navigates or
+ * refreshes. It handles submit itself instead of using a form action, because
+ * React resets a form after its action even when it failed, which would clear
+ * the owner's picked answers. Actions return their own error text, which
+ * production builds would otherwise hide.
+ *
+ * Each submit button names its action with `value`; the first action is the default.
  */
-export function useReviewRunner() {
+export function useReviewSubmit(actions: Record<string, ReviewAction>) {
   const router = useRouter();
   const [error, setError] = useState("");
-  const run = useCallback(async (action: ReviewAction, form: FormData) => {
+  const [pending, setPending] = useState<string | null>(null);
+  const onSubmit = useCallback(async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (pending) return;
+    const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+    const name = submitter?.value && actions[submitter.value] ? submitter.value : Object.keys(actions)[0];
+    const form = new FormData(event.currentTarget);
     setError("");
+    setPending(name);
     try {
-      const result = await action(form);
+      const result = await actions[name](form);
       if (!result.ok) { setError(result.error); return; }
       if (result.href) router.push(result.href);
       else router.refresh();
     } catch {
       setError("That did not work. Please retry.");
+    } finally {
+      setPending(null);
     }
-  }, [router]);
-  return { run, error, clearError: () => setError("") };
+  }, [actions, pending, router]);
+  return { onSubmit, pending, error, clearError: () => setError("") };
+}
+
+/** A submit button for one named action of a review form. */
+export function ReviewSubmit({ action, pending, pendingLabel, className, disabled, children }: {
+  action: string;
+  pending: string | null;
+  pendingLabel: string;
+  className: string;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
+  const busy = pending !== null;
+  return <Button type="submit" name="_action" value={action} className={className} disabled={busy || disabled} aria-disabled={busy || disabled}>
+    {pending === action ? pendingLabel : children}
+  </Button>;
 }
 
 /** Inline action error, scrolled into view so it is seen below a long form on a phone. */
@@ -43,10 +72,10 @@ export function ReviewButtonForm({ action, reviewId, children, className = "btn-
   className?: string;
   pendingLabel?: string;
 }) {
-  const { run, error } = useReviewRunner();
-  return <form className="review-button-form" action={(form) => run(action, form)}>
+  const { onSubmit, pending, error } = useReviewSubmit({ run: action });
+  return <form className="review-button-form" onSubmit={onSubmit}>
     <input type="hidden" name="reviewId" value={reviewId} />
-    <SubmitButton className={className} pendingLabel={pendingLabel}>{children}</SubmitButton>
+    <ReviewSubmit action="run" pending={pending} pendingLabel={pendingLabel} className={className}>{children}</ReviewSubmit>
     <ReviewError error={error} />
   </form>;
 }

@@ -24,7 +24,7 @@ export function ReviewLinkRow({ view, assistantLabel, timeZone, context }: { vie
   if (!content) return null;
   return <Link className={context === "home" ? "row interactive" : "rv-row"} href={`/search-review/${view.id}`}>
     <span className={`menu-icon ${content.tone} ${content.spin ? "spin" : ""}`}>{content.icon}</span>
-    <span style={{ minWidth: 0 }}><span className="title truncate">{content.title}</span><span className="meta truncate">{content.meta}</span></span>
+    <span style={{ minWidth: 0 }} aria-live="polite"><span className="title truncate">{content.title}</span><span className="meta truncate">{content.meta}</span></span>
     <ChevronRight className="chev" aria-hidden />
   </Link>;
 }

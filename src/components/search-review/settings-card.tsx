@@ -29,7 +29,7 @@ export function SearchReviewCard({ active, lastApplied, assistantLabel, timeZone
     </div>}
     {active ? <ReviewLinkRow view={active} assistantLabel={assistantLabel} timeZone={timeZone} context="settings" /> : <>
       <p className="small muted">{assistantLabel} asks a few questions, then suggests changes for you to accept.</p>
-      <StartReviewForm flash={flash ? FLASH[flash] : undefined} />
+      <StartReviewForm flash={flash && Object.hasOwn(FLASH, flash) ? FLASH[flash] : undefined} />
     </>}
   </section>;
 }

@@ -96,11 +96,13 @@ Each of the ticket's acceptance flows ran in Chromium at 390 × 844 through the 
 | Assistant stops | With `tests/fixtures/codex-usage-limit.py` standing in for the CLI while drafting, the review showed the paused state and Home the paused assistant. After **Resume worker** and **Retry**, one proposal was delivered on the second attempt with one completion event. |
 | Hand edit on Where | A work-mode change saved and showed after reload. |
 
-`npm run verify:protocol` passed 69 checks on a fresh database, 19 of them new: claiming by kind, refusal to complete before output is saved, question and proposal validation, phase separation, the settings fingerprint and its refusal when stale, unchanged settings after a proposal, a recovered attempt that completes without redrafting, replay of identical and refusal of changed completions, progress that keeps no worker-supplied text, and a server-written task summary with no model text in Activity. Applying the migration twice to the demo database was a no-op the second time. Type checking, lint (no errors), 153 TypeScript and 187 Python tests, the build and the privacy scan passed.
+`npm run verify:protocol` passed 70 checks on a fresh database, 20 of them new: claiming by kind and never receiving a review without asking for it, refusal to complete before output is saved, question and proposal validation, phase separation, the settings fingerprint and its refusal when stale, unchanged settings after a proposal, a recovered attempt that completes without redrafting, replay of identical and refusal of changed completions, progress that keeps no worker-supplied text, and a server-written task summary with no model text in Activity. Applying the migration twice to the demo database was a no-op the second time. Type checking, lint (no errors), 154 TypeScript and 188 Python tests, the build and the privacy scan passed.
 
 An independent browser pass on the tailnet owner preview (production build, Chrome 151, phone and 1280 × 900 desktop) repeated starting, answering, applying two of five changes, Undo, the stale-proposal refusal, Dismiss and the empty-answer error with the real Codex worker. All passed; it found that the empty-answer error sat below the phone viewport, so action errors now scroll into view, and that a pick-several question mixed an all-or-none option with individual ones, so the question instructions now forbid that. One unidentified 404 appeared once on desktop and did not recur.
 
-Not tested: Hermes and direct-API workers (the app starts reviews only on Codex), a real provider usage-limit response, unattended operation, and a browser recheck of the error scrolling.
+Not tested: Hermes and direct-API workers (the app starts reviews only on Codex), a real provider usage-limit response, unattended operation, and the paused review on Home with a second Codex worker online.
+
+After CodeRabbit's review, a browser recheck on the preview confirmed that the empty-answer error lands inside the phone viewport and that a failed submission (the browser taken offline) keeps the picked answers and typed text.
 
 ## Boundaries of the evidence
 

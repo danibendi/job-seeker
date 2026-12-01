@@ -68,7 +68,7 @@ Set `COMPASS_CODEX_BIN` and sign the Codex CLI in with the account that should p
 | `COMPASS_CODEX_HOME` | inherited `CODEX_HOME` | A dedicated Codex home holding only the worker's sign-in |
 | `COMPASS_CODEX_SANDBOX` | `read-only` | Codex sandbox mode |
 | `COMPASS_WORKSPACE` | a new empty directory per task | Working directory given to Codex. A relative `COMPASS_CODEX_BIN`, `PATH` entry or inherited `CODEX_HOME` resolves against it when set, otherwise against the directory the worker started in |
-| `COMPASS_CODEX_TASK_KINDS` | all kinds the registration allows | Claim filter, as for the other executors |
+| `COMPASS_CODEX_TASK_KINDS` | `question,search,linkedin_evaluate,search_review` | Claim filter, as for the other executors. A Codex worker installed before `search_review` existed omits it and never receives reviews until it is updated |
 
 The [24 November 2026 proof](verification-results.md#codex-on-a-chatgpt-subscription-24-november-2026) used `COMPASS_CODEX_MODEL=gpt-6.2-sol` with `COMPASS_CODEX_REASONING_EFFORT=medium` for every kind. GPT-6 Luna at low effort was faster on evaluations but misjudged one of the four fictional cases, so it is not the tested evaluation setting.
 

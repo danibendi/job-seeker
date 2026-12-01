@@ -23,7 +23,7 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `search_review`. The app also filters by the executor bound to the worker credential.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `search_review`. `search_review` is opt-in: a claim receives it only when `kinds` names it, so a worker package older than that kind never claims it. Omitting `kinds` claims every other kind. The app also filters by the executor bound to the worker credential.
 
 Idle response:
 
