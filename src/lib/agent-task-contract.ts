@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SearchSchedule } from "./settings";
 
-export const AGENT_TASK_KINDS = ["search", "question", "linkedin_evaluate"] as const;
+export const AGENT_TASK_KINDS = ["search", "question", "linkedin_evaluate", "cv_tailor"] as const;
 export const AGENT_TASK_EXECUTORS = ["hermes", "codex", "api", "unassigned"] as const;
 export const AGENT_TASK_STATUSES = ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"] as const;
 

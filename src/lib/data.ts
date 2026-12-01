@@ -1,3 +1,4 @@
+import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import "server-only";
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, notInArray, or, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
@@ -39,6 +40,7 @@ import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { DEFAULT_WORKSPACE, WORKSPACE_ID } from "@/lib/workspace-values";
 import { workerRegistry } from "@/lib/worker-auth";
+import { supportedExecutor } from "@/lib/executor-options";
 import { executorsWithOfflineUnpausedSibling, heldExecutors } from "@/lib/worker-pauses";
 
 export const DEFAULT_NOTIFICATION_PREFERENCES = {
@@ -205,8 +207,8 @@ async function loadAssistantStatus(
     latestLegacySearch[0]?.completedAt ?? latestLegacySearch[0]?.startedAt ?? null,
   ].filter((date): date is Date => Boolean(date));
   const lastSuccessfulSearchAt = searchDates.sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
-  const searchExecutor = executionRow?.searchExecutor ?? "unassigned";
-  const evaluationExecutor = executionRow?.evaluationExecutor ?? "unassigned";
+  const searchExecutor = supportedExecutor(executionRow?.searchExecutor);
+  const evaluationExecutor = supportedExecutor(executionRow?.evaluationExecutor);
 
   const status = computeAssistantStatus({
     assistantLabel,
@@ -246,7 +248,7 @@ export async function getTodayData() {
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inboxFilter),
     db.select({ tailoring: cvTailorings, job: jobs, company: companies }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(cvTailorings.status, "proposed")).orderBy(desc(cvTailorings.createdAt)).limit(10),
     db.select({ interview: interviews, job: jobs, company: companies }).from(interviews).innerJoin(jobs, eq(interviews.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(and(gte(interviews.scheduledAt, now), eq(interviews.outcome, "pending"))).orderBy(asc(interviews.scheduledAt)).limit(3),
-    db.select().from(requests).where(eq(requests.status, "failed")).orderBy(asc(requests.createdAt)).limit(5),
+    db.select({ request: requests, jobTitle: jobs.title, company: companies.name }).from(requests).leftJoin(jobs, eq(requests.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).where(eq(requests.status, "failed")).orderBy(asc(requests.createdAt)).limit(5),
     db.select({ count: sql<number>`count(*)::int` }).from(requests).where(inArray(requests.status, ["open", "in_progress"])),
     db.select({ count: sql<number>`count(distinct ${jobStatusHistory.jobId})::int` }).from(jobStatusHistory).where(and(eq(jobStatusHistory.toStatus, "applied"), gte(jobStatusHistory.createdAt, sql`(${weekStart}::date::timestamp at time zone ${timeZone})`))),
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inArray(jobs.status, ["screening", "interviewing", "offer"])),
@@ -267,7 +269,7 @@ export async function getTodayData() {
     tailorings: pendingTailorings,
     interviews: upcoming,
     followUps,
-    failedRequests,
+    failedRequests: failedRequests.map(({ request, jobTitle, company }) => ({ ...request, jobTitle, company })),
     pendingRequests: waitingRequests,
     recentFailure: recentFailure[0] ?? null,
     timeZone,
@@ -294,7 +296,7 @@ export async function getJobDetail(id: string) {
   const now = new Date();
   const rows = await db.select({ job: jobs, company: companies, cv: cvVariants }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).leftJoin(cvVariants, eq(jobs.recommendedCvVariantId, cvVariants.id)).where(eq(jobs.id, id)).limit(1);
   if (!rows[0]) return null;
-  const [history, notes, tailorings, jobFeedback, jobInterviews, rejection, jobRequests, settings, timeZone, workspace] = await Promise.all([
+  const [history, notes, tailorings, jobFeedback, jobInterviews, rejection, jobRequests, settings, timeZone, workspace, cvCount, tailoringRequests] = await Promise.all([
     db.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, id)).orderBy(desc(jobStatusHistory.createdAt)),
     db.select().from(activityLog).where(eq(activityLog.jobId, id)).orderBy(desc(activityLog.createdAt)).limit(50),
     db.select({ tailoring: cvTailorings, cv: cvVariants }).from(cvTailorings).innerJoin(cvVariants, eq(cvTailorings.cvVariantId, cvVariants.id)).where(eq(cvTailorings.jobId, id)).orderBy(desc(cvTailorings.createdAt)),
@@ -305,8 +307,12 @@ export async function getJobDetail(id: string) {
     getSearchSettings(),
     getAppTimeZone(),
     getWorkspace(),
+    db.select({ count: sql<number>`count(*)::int` }).from(cvVariants),
+    // Read separately so ordinary questions never push the role's tailoring state out of view.
+    db.select().from(requests).where(and(eq(requests.jobId, id), eq(requests.purpose, CV_TAILORING_PURPOSE))).orderBy(desc(requests.updatedAt)).limit(20),
   ]);
-  const inProgressRequestIds = jobRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
+  const watchedRequests = [...jobRequests, ...tailoringRequests.filter((request) => !jobRequests.some((item) => item.id === request.id))];
+  const inProgressRequestIds = watchedRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
   const [requestTasks, { status: assistantStatus }] = await Promise.all([
     inProgressRequestIds.length
       ? db.select({ requestId: agentTasks.requestId, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt })
@@ -315,8 +321,8 @@ export async function getJobDetail(id: string) {
       : Promise.resolve([]),
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
-  const interruptedRequestIds = interruptedRequestIdsFor(jobRequests, requestTasks, now);
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds };
+  const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
 }
 
 export async function getInterviewCandidateJobs() {
@@ -356,6 +362,16 @@ export async function getInterviewDetail(id: string) {
   return { ...rows[0], interviewers: people, briefs, requests: interviewRequests, assistantStatus, interruptedRequestIds };
 }
 
+/** A role's CV: the copy saved with a proposal, for the review and the finished CV. */
+export async function getRoleCvData(tailoringId: string) {
+  if (!hasDatabase() || !/^[0-9a-f-]{36}$/i.test(tailoringId)) return null;
+  const [row] = await getDb().select({ tailoring: cvTailorings, job: jobs, company: companies, sourceName: cvVariants.name }).from(cvTailorings)
+    .innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).innerJoin(cvVariants, eq(cvTailorings.cvVariantId, cvVariants.id))
+    .where(eq(cvTailorings.id, tailoringId)).limit(1);
+  if (!row || row.tailoring.baseContentMd === null) return null;
+  return { ...row, baseContentMd: row.tailoring.baseContentMd };
+}
+
 export async function getCvData(slug?: string, tailoringId?: string) {
   if (!hasDatabase()) return { variants: [], selected: null, tailoring: null, pending: [], document: null };
   const db = getDb();
@@ -365,10 +381,10 @@ export async function getCvData(slug?: string, tailoringId?: string) {
     const [requested] = await db.select({ cvVariantId: cvTailorings.cvVariantId }).from(cvTailorings).where(eq(cvTailorings.id, tailoringId)).limit(1);
     selected = variants.find((item) => item.id === requested?.cvVariantId) ?? selected;
   }
-  const pending = await db.select({ id: cvTailorings.id, cvVariantId: cvTailorings.cvVariantId, changes: cvTailorings.changes, jobTitle: jobs.title, company: companies.name }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(cvTailorings.status, "proposed")).orderBy(desc(cvTailorings.createdAt));
+  const pending = await db.select({ id: cvTailorings.id, cvVariantId: cvTailorings.cvVariantId, roleCopy: sql<boolean>`${cvTailorings.baseContentMd} is not null`, changes: cvTailorings.changes, jobTitle: jobs.title, company: companies.name }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(cvTailorings.status, "proposed")).orderBy(desc(cvTailorings.createdAt));
   if (!selected) return { variants, selected: null, tailoring: null, pending, document: null };
   const [tailorings, documents] = await Promise.all([
-    db.select({ tailoring: cvTailorings, job: jobs, company: companies }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(tailoringId ? and(eq(cvTailorings.cvVariantId, selected.id), eq(cvTailorings.id, tailoringId)) : and(eq(cvTailorings.cvVariantId, selected.id), eq(cvTailorings.status, "proposed"))).orderBy(desc(cvTailorings.createdAt)).limit(1),
+    db.select({ tailoring: cvTailorings, job: jobs, company: companies }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(tailoringId ? and(eq(cvTailorings.cvVariantId, selected.id), eq(cvTailorings.id, tailoringId)) : and(eq(cvTailorings.cvVariantId, selected.id), eq(cvTailorings.status, "proposed"), isNull(cvTailorings.baseContentMd))).orderBy(desc(cvTailorings.createdAt)).limit(1),
     db.select({ variantId: cvDocuments.variantId, fileName: cvDocuments.fileName, updatedAt: cvDocuments.updatedAt }).from(cvDocuments).where(eq(cvDocuments.variantId, selected.id)).limit(1),
   ]);
   return { variants, selected, tailoring: tailorings[0] ?? null, pending, document: documents[0] ?? null };

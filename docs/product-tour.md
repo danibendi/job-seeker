@@ -26,7 +26,7 @@ A role has a fit score, supporting factors, concerns, practical details, and a s
 
 ## Tailor a CV while keeping control of the wording
 
-Maintain several factual CV variants, edit their sections, and keep an original PDF alongside the text. A tailoring proposal shows the current wording, suggested replacement, and rationale. Accept or reject individual changes before incorporating them into the selected CV.
+Maintain several factual CV variants, edit their sections, and keep an original PDF alongside the text. **Tailor my CV** on a role asks the assistant for a proposal against that role's Best CV. The proposal shows the current wording, suggested replacement, and rationale, on a copy of the CV made for that role. Accepted wording goes into the copy, so the original stays general; once every change is decided, the role offers **CV for this role** with Copy text and Print / PDF. If the assistant cannot finish, the role and Home offer Retry; if nothing needs changing, the role shows why.
 
 ![CV: factual document alongside proposed changes with individual accept and reject controls](screenshots/cv.png)
 
@@ -80,7 +80,7 @@ Settings separates factual CV content from search preferences. Set target roles,
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
 
-Schedule settings control when searches are due and whether CV suggestions are prepared. **Operator → Setup** chooses which configured executor handles each kind of work, the sources, and the search limits. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
+Schedule settings control when searches are due and whether CV suggestions are prepared. **Operator → Setup** shows which executor handles each kind of work (Codex on a ChatGPT subscription by default; an installation can offer Hermes or the direct API with `COMPASS_SELECTABLE_EXECUTORS`), the sources, and the search limits. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
 
 ![Schedule: paused automation and CV suggestions](screenshots/schedule.png)
 

@@ -29,6 +29,8 @@ import {
   watchlistItems,
   weeklyTargets,
 } from "@/db/schema";
+import { hasRoleCopy, tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
@@ -121,7 +123,9 @@ async function fullJob(jobId?: string, url?: string) {
     db.select().from(activityLog).where(eq(activityLog.jobId, id)).orderBy(desc(activityLog.createdAt)).limit(50),
     db.select().from(rejections).where(eq(rejections.jobId, id)).limit(1),
   ]);
-  return { ...rows[0], history, feedback: jobFeedback, tailorings, interviews: jobInterviews, activity, rejection: rejection[0] ?? null };
+  // A copy whose changes were all rejected or dismissed was not kept for the role.
+  const visibleTailorings = tailorings.map((tailoring) => hasRoleCopy(tailoring) ? tailoring : { ...tailoring, baseContentMd: null });
+  return { ...rows[0], history, feedback: jobFeedback, tailorings: visibleTailorings, interviews: jobInterviews, activity, rejection: rejection[0] ?? null };
 }
 
 const handler = createMcpHandler((server) => {
@@ -293,13 +297,23 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("propose_cv_tailoring", {
     title: "Propose CV tailoring",
-    description: "Propose reviewable changes to a CV variant for one job.",
+    description: "Propose reviewable changes to a CV variant for one job. The CV is copied with the proposal; accepted wording goes into that role's copy, never into the CV variant. Each change quotes current wording found exactly once in the CV and not overlapping another change.",
     inputSchema: z.object({ job_id: z.string().uuid(), cv_variant_slug: z.string(), proposal_md: z.string(), changes: z.array(tailoringChangeSchema) }),
   }, async (input) => {
-    const db = getDb();
-    const [cv] = await db.select().from(cvVariants).where(eq(cvVariants.slug, input.cv_variant_slug)).limit(1);
-    if (!cv) throw new Error("CV variant not found");
-    const [tailoring] = await db.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })) }).returning({ id: cvTailorings.id });
+    // A proposal needs something to decide; there is no "nothing to change" record on this path.
+    if (input.changes.length === 0) throw new Error("Propose at least one change");
+    const tailoring = await getDb().transaction(async (tx) => {
+      await lockRoleTailoring(tx, input.job_id);
+      const blocker = await roleTailoringBlocker(tx, input.job_id.toLowerCase());
+      if (blocker) throw new Error(`${blocker}; dismiss or finish them before proposing new ones`);
+      // Read and lock the CV inside the transaction so the copy is the text at save time.
+      const [cv] = await tx.select().from(cvVariants).where(eq(cvVariants.slug, input.cv_variant_slug)).for("update").limit(1);
+      if (!cv) throw new Error("CV variant not found");
+      const issue = tailoringChangesIssue(cv.contentMd, input.changes);
+      if (issue) throw new Error(issue);
+      const [created] = await tx.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
+      return created;
+    });
     return result({ tailoring_id: tailoring.id, status: "proposed" });
   });
 

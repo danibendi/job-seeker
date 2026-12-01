@@ -23,6 +23,6 @@ export function ScheduleForm({ schedule: initial, tailorCvSuggestions, timeZone,
         <div className="day-picks">{WEEKDAYS.map((day) => <label className="chip-toggle" key={day.id}><input type={schedule.frequency === "weekly" ? "radio" : "checkbox"} name="days" value={day.id} checked={schedule.days.includes(day.id)} onChange={() => setSchedule({ ...schedule, days: schedule.frequency === "weekly" ? [day.id] : schedule.days.includes(day.id) ? schedule.days.filter((item) => item !== day.id) : [...schedule.days, day.id] })} /><span>{day.label}</span></label>)}</div>
       </div>}
     </div>
-    <label className="switch-row" style={{ borderTop: 0 }}><span className="switch-text">Prepare CV suggestions for shortlisted roles</span><span className="switch"><input type="checkbox" name="tailorCvSuggestions" defaultChecked={tailorCvSuggestions} /><span /></span></label>
+    <label className="switch-row" style={{ borderTop: 0 }}><span className="switch-text">Suggest the best CV for each role</span><span className="switch"><input type="checkbox" name="tailorCvSuggestions" defaultChecked={tailorCvSuggestions} /><span /></span></label>
   </SaveForm>;
 }

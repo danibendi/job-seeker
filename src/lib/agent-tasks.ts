@@ -38,6 +38,8 @@ import {
   type SearchExecutionSnapshot,
 } from "@/lib/agent-task-contract";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
+import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
@@ -46,6 +48,7 @@ import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
+import { supportedExecutor } from "@/lib/executor-options";
 
 type Database = ReturnType<typeof getDb>;
 export type AgentTaskTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -84,6 +87,21 @@ export type SearchTaskInput = {
 };
 
 const ACTIVE_TASK_STATUSES = ["queued", "running", "waiting_for_user"] as const;
+
+// A CV tailoring request whose proposal (or no-change reason) is already saved
+// stays answered whatever later happens to the task, so the role and Home never
+// show a proposal and a failure for the same run.
+const SAVED_OUTCOME = sql`(${requests.payload}->>'outcome') is not null`;
+function requestStatusUnlessSaved(status: "open" | "in_progress" | "failed") {
+  return sql`case when ${SAVED_OUTCOME} then 'answered'::request_status else ${status}::request_status end`;
+}
+function requestErrorUnlessSaved(error: string | null) {
+  return sql`case when ${SAVED_OUTCOME} then null else ${error}::text end`;
+}
+/** Leaves a published outcome's timestamp alone, so a late lifecycle write cannot make an old result look newest. */
+function requestUpdatedUnlessSaved(now: Date) {
+  return sql`case when ${SAVED_OUTCOME} then ${requests.updatedAt} else ${now.toISOString()}::timestamptz end`;
+}
 const DEFAULT_EXECUTION_SETTINGS = {
   id: WORKSPACE_ID,
   searchExecutor: "unassigned",
@@ -133,7 +151,9 @@ async function emitTaskEvent(
 
 async function readExecutionSettings(tx: AgentTaskTransaction): Promise<AgentExecutionSettingsRecord> {
   const [row] = await tx.select().from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1);
-  return row ?? { ...DEFAULT_EXECUTION_SETTINGS, searchSources: [...DEFAULT_EXECUTION_SETTINGS.searchSources], updatedAt: new Date(0) };
+  if (!row) return { ...DEFAULT_EXECUTION_SETTINGS, searchSources: [...DEFAULT_EXECUTION_SETTINGS.searchSources], updatedAt: new Date(0) };
+  // A stored executor this installation no longer offers runs on the default one.
+  return { ...row, searchExecutor: supportedExecutor(row.searchExecutor), evaluationExecutor: supportedExecutor(row.evaluationExecutor) };
 }
 
 export async function getAgentExecutionSettings(tx?: AgentTaskTransaction) {
@@ -287,6 +307,34 @@ export async function enqueueQuestionTask(input: {
   });
 }
 
+/**
+ * Queues one CV tailoring run for a role. The request row carries the role and the
+ * waiting, failed and retry states; the task's payload names the CV to copy.
+ */
+export async function enqueueCvTailoringTask(input: {
+  text: string;
+  jobId: string;
+  cvVariantId: string;
+  payload?: AgentTaskPayload;
+  executor?: AgentTaskExecutor;
+}, tx?: AgentTaskTransaction) {
+  return inTransaction(tx, async (store) => {
+    const payload = { ...(input.payload ?? {}), jobId: input.jobId, cvVariantId: input.cvVariantId };
+    const [request] = await store.insert(requests).values({ text: input.text, jobId: input.jobId, purpose: CV_TAILORING_PURPOSE, payload }).returning();
+    const enqueued = await enqueueAgentTaskInTransaction(store, { requestId: request.id, kind: "cv_tailor", executor: input.executor ?? "unassigned", dedupeKey: `cv-tailor:${request.id}`, payload });
+    await emitTaskEvent(store, "owner", "request_created", { request_id: request.id, task_id: enqueued.task.id, text: input.text, job_id: input.jobId, purpose: CV_TAILORING_PURPOSE }, "Asked for CV changes for this role.");
+    return { ...enqueued, request };
+  });
+}
+
+/** The outcome the task tool recorded for a CV tailoring attempt, if any. */
+export function cvTailoringOutcome(checkpoint: AgentTaskCheckpoint) {
+  const value = jsonRecord(jsonRecord(checkpoint._server).cvTailoring);
+  if (value.outcome === "proposed" && typeof value.tailoringId === "string") return { outcome: "proposed" as const, tailoringId: value.tailoringId, summary: typeof value.summary === "string" ? value.summary : "" };
+  if (value.outcome === "no_changes" && typeof value.reason === "string") return { outcome: "no_changes" as const, reason: value.reason };
+  return null;
+}
+
 export async function enqueueLinkedInEvaluationTask(input: {
   snapshotId: string;
   parentTaskId?: string | null;
@@ -326,8 +374,8 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     }).where(and(eq(agentTasks.id, task.id), eq(agentTasks.status, "running")));
     if (task.requestId) {
       await tx.update(requests).set(failed
-        ? { status: "failed", errorMd: "Worker lease expired", updatedAt: now }
-        : { status: "open", errorMd: null, updatedAt: now }
+        ? { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved("Worker lease expired"), updatedAt: requestUpdatedUnlessSaved(now) }
+        : { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
@@ -460,7 +508,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         const message = error instanceof Error ? error.message : "LinkedIn browser accounting needs verification";
         await store.update(agentTasks).set({ status: "waiting_for_user", lastError: message, updatedAt: now })
           .where(eq(agentTasks.id, candidate.id));
-        if (candidate.requestId) await store.update(requests).set({ status: "open", errorMd: message, updatedAt: now })
+        if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
           .where(eq(requests.id, candidate.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
       }
@@ -482,7 +530,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
       updatedAt: grantedAt,
     }).where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued"))).returning();
     if (!claimed) return { claim: null, pause: null };
-    if (claimed.requestId) await store.update(requests).set({ status: "in_progress", errorMd: null, updatedAt: grantedAt }).where(eq(requests.id, claimed.requestId));
+    if (claimed.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("in_progress"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(grantedAt) }).where(eq(requests.id, claimed.requestId));
     await emitTaskEvent(store, input.executor === "hermes" ? "assistant" : "system", "agent_task_started", { task_id: claimed.id, kind: claimed.kind, executor: claimed.executor, attempt: claimed.attemptCount }, `Started ${claimed.kind.replaceAll("_", " ")} task.`);
     return { claim: { task: publicTask(claimed), claimToken }, pause: null };
   });
@@ -552,7 +600,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_continuation") ? { linkedin_continuation: existing.result.linkedin_continuation } : {}),
           }
-        : result;
+        : existing.kind === "cv_tailor" ? { ...result, cv_tailoring: existing.result?.cv_tailoring } : result;
       if (existing.resultHash !== stableJsonHash(replayResult)) throw new Error("Task was already completed with a different result");
       return { task: publicTask(existing), replayed: true };
     }
@@ -567,6 +615,14 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     }
 
     let storedResult = result;
+    let tailoring: ReturnType<typeof cvTailoringOutcome> = null;
+    if (current.kind === "cv_tailor") {
+      tailoring = cvTailoringOutcome(current.checkpoint);
+      // A run that ends without saving has produced nothing the owner can review.
+      // Record it as a failed attempt now rather than leaving the lease to expire.
+      if (!tailoring) return { task: await failAgentTask(taskId, grant, "The assistant finished without saving CV changes.", { retryable: true, now }, store), replayed: false };
+      storedResult = { ...result, cv_tailoring: tailoring };
+    }
     if (current.kind === "search") {
       const [[counts], coverage] = await Promise.all([
         store.select({
@@ -608,7 +664,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     const continuing = (storedResult.linkedin_continuation as { resume?: boolean } | undefined)?.resume === true;
-    if (updated.requestId) await store.update(requests).set({ status: continuing ? "in_progress" : "answered", responseMd: requestResponse(storedResult), errorMd: null, answeredAt: continuing ? null : now, updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId && tailoring) {
+      // save_cv_tailoring already published the outcome to the request; leave its timestamps alone.
+    } else if (updated.requestId) await store.update(requests).set({ status: continuing ? "in_progress" : "answered", responseMd: requestResponse(storedResult), errorMd: null, answeredAt: continuing ? null : now, updatedAt: now }).where(eq(requests.id, updated.requestId));
     const partialSearch = updated.kind === "search" && isPartialSearchResult(storedResult);
     await emitTaskEvent(
       store,
@@ -800,8 +858,8 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     if (updated.requestId) await store.update(requests).set(retry
-      ? { status: "open", errorMd: null, updatedAt: now }
-      : { status: "failed", errorMd: error, updatedAt: now }
+      ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
+      : { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(error), updatedAt: requestUpdatedUnlessSaved(now) }
     ).where(eq(requests.id, updated.requestId));
     const recovery = jsonRecord(jsonRecord(checkpoint._server).linkedinFailureRecovery);
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", retry ? "agent_task_retry_queued" : "agent_task_failed", {
@@ -835,7 +893,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
-    if (updated.requestId) await store.update(requests).set({ status: "open", updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", "agent_task_waiting_for_user", { task_id: updated.id, kind: updated.kind }, `${updated.kind.replaceAll("_", " ")} task needs input.`);
     if (options.pauseWorker) {
       // Same transaction as the held task: the worker's next claim already sees it.
@@ -936,7 +994,7 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
   return inTransaction(tx, async (store) => {
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
-    if (updated.requestId) await store.update(requests).set({ status: "failed", errorMd: reason, updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);
   });
@@ -950,8 +1008,21 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
       inArray(agentTasks.status, [...retryableStatuses]),
     )).limit(1).for("update");
     if (!current) throw new Error("Only a failed, cancelled or waiting task can be retried");
+    // CV tailoring obeys one run per role whichever screen retries it. Lock order
+    // matches the worker's save: task row, then role lock, then request row.
+    if (current.kind === "cv_tailor" && typeof current.payload.jobId === "string") {
+      await lockRoleTailoring(store, current.payload.jobId);
+      const blocker = await roleTailoringBlocker(store, current.payload.jobId, { requestId: current.requestId });
+      if (blocker) throw new Error(`${blocker}; this run cannot be retried`);
+    }
     if (isSupersededAgentTaskCheckpoint(current.checkpoint, current.id)) {
       throw new Error("This task was superseded and cannot be retried; start a new search under the current settings");
+    }
+    if (current.kind !== "cv_tailor" && current.requestId) {
+      // An old "Tailor my CV" request ran as a question. Retrying that question
+      // would bypass tailoring; the request's own Retry starts a tailoring run.
+      const [request] = await store.select({ purpose: requests.purpose }).from(requests).where(eq(requests.id, current.requestId)).limit(1);
+      if (request?.purpose === CV_TAILORING_PURPOSE) throw new Error("This task was superseded by CV tailoring; retry the request from the role or Home");
     }
     const retainedBrowserUsage = retainLinkedinBrowserAttempts(current);
     // The previous attempt's status line (for example why it waited) no longer
@@ -978,7 +1049,7 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
     if (!updated) throw new Error("Task changed before it could be retried");
     if (updated.requestId) {
       // A dismissed request closes the retry route; the guarded update also loses a race with dismissal.
-      const [reopened] = await store.update(requests).set({ status: "open", errorMd: null, updatedAt: now })
+      const [reopened] = await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) })
         .where(and(eq(requests.id, updated.requestId), ne(requests.status, "dismissed"))).returning({ id: requests.id });
       if (!reopened) throw new Error("This request was dismissed, so its task cannot be retried");
     }
