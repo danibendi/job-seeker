@@ -102,7 +102,7 @@ An independent browser pass on the tailnet owner preview (production build, Chro
 
 Not tested: Hermes and direct-API workers (the app starts reviews only on Codex), a real provider usage-limit response, unattended operation, and the paused review on Home with a second Codex worker online.
 
-`tests/search-review-concurrency.test.ts` forces both orders of Apply and a Search save, the same with an older applied review (the former deadlock), and Undo on either side of a save, against PostgreSQL. It runs only when `JOB_SEEKER_DISPOSABLE_DATABASE=true` and `JOB_SEEKER_TEST_DATABASE_URL` name a migrated disposable database, and passed there; the normal suite skips it.
+`tests/search-review-concurrency.test.ts` forces both orders of Apply and a Search save, the same with an older applied review (the former deadlock), Undo on either side of a save, and Schedule and General saves that keep Undo, against PostgreSQL. It runs only when `JOB_SEEKER_DISPOSABLE_DATABASE=true` and `JOB_SEEKER_TEST_DATABASE_URL` name a migrated disposable database, and passed there; the normal suite skips it.
 
 After CodeRabbit's review, a browser recheck on the preview confirmed that the empty-answer error lands inside the phone viewport and that a failed submission (the browser taken offline) keeps the picked answers and typed text.
 

@@ -144,6 +144,20 @@ describe.skipIf(!enabled)("search review settings writers on PostgreSQL", () => 
     }
   });
 
+  it("Schedule and General saves keep a review's Undo", async () => {
+    const id = await insertWhereProposal();
+    await apply(id);
+    await db.getDb().transaction((tx) => writer.persistSettings(tx, { schedule: { enabled: true, frequency: "daily", time: "08:30", days: [], maxJobs: 10 }, tailorCvSuggestions: false }, undefined, "Synthetic Schedule save."));
+    await db.getDb().transaction((tx) => writer.persistSettings(tx, { followUpDays: 21 }, { applicationsTarget: 3, conversationsTarget: 2 }, "Synthetic General save."));
+    const state = await appliedHash(id);
+    expect(state.status).toBe("applied");
+    expect(state.applied_hash).toMatch(/^[a-f0-9]{64}$/);
+    await undo(id);
+    expect((await appliedHash(id)).status).toBe("undone");
+    const [row] = await sql`select work_modes from search_settings where id = 'owner'`;
+    expect(row.work_modes).toEqual(["hybrid"]);
+  });
+
   it("Undo queued behind a Search save is refused; Undo first restores the earlier values", async () => {
     const first = await insertWhereProposal();
     await apply(first);
