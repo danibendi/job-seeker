@@ -765,7 +765,7 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_metrics", {
     title: "Get metrics",
-    description: "Return funnel, applications and the applications target in force for a week (yyyy-mm-dd Monday in the workspace time zone) or the current week, as Insights shows them.",
+    description: "Return funnel, applications and targets for a week (any yyyy-mm-dd date, normalised to its Monday in the workspace time zone) or the current week, as Insights shows them. applications_target is the applications goal in force (null when none or 0). target is the stored weekly target row in force, including conversationsTarget; its applicationsTarget may be 0, which means no applications goal.",
     inputSchema: z.object({ week: z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2999-12-31", "Week must fall between 2000 and 2999.").optional() }),
   }, async (input) => {
     const timeZone = await getAppTimeZone();
@@ -778,7 +778,7 @@ const handler = createMcpHandler((server) => {
       countApplicationsByWeek(db, week, end, timeZone),
       db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(and(gte(feedback.createdAt, sql`(${week}::date::timestamp at time zone ${timeZone})`), lt(feedback.createdAt, sql`(${end}::date::timestamp at time zone ${timeZone})`))).groupBy(feedback.verdict),
     ]);
-    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] && targets[0].applicationsTarget > 0 ? targets[0] : null, funnel, feedback: feedbackMix });
+    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] ?? null, funnel, feedback: feedbackMix });
   });
 }, { serverInfo: { name: "jobhunt", version: "1.0.0" }, ...toolInputLimit });
 
