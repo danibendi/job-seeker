@@ -3,7 +3,7 @@ import { and, desc, eq, gt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { activityLog, agentTasks, companies, cvTailorings, cvVariants, eventsOutbox, feedback, jobs, linkedinSnapshots, requests, strategySections } from "@/db/schema";
-import { MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { hasRoleCopy, MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { sha256OpaqueToken, stableJsonHash } from "@/lib/agent-task-contract";
 import { buildLinkedinEvaluationContext, buildTaskContextInstructions, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
@@ -191,18 +191,23 @@ export const cvTailoringSaveSchema = z.object({
  */
 export async function saveCvTailoring(task: TaskRow, input: z.infer<typeof cvTailoringSaveSchema>, tx: TaskTx) {
   requireTaskKind(task, ["cv_tailor"]);
-  const hash = stableJsonHash(input);
+  const hash = stableJsonHash({ summary_md: input.summary_md, reason: input.reason ?? null, changes: input.changes });
   const serverState = task.checkpoint._server && typeof task.checkpoint._server === "object" && !Array.isArray(task.checkpoint._server)
     ? task.checkpoint._server as Record<string, unknown>
     : {};
   const saved = serverState.cvTailoring as Record<string, unknown> | undefined;
   if (saved) {
-    // A retried attempt may resend the same proposal; anything else would leave two proposals for one request.
-    if (saved.hash !== hash) throw new WorkerHttpError("This request already has a saved result; complete the task", 409);
-    return saved.outcome === "proposed" ? { outcome: "already_saved", tailoring_id: saved.tailoringId } : { outcome: "already_saved", no_changes: true };
+    // An earlier attempt already saved this request's result (perhaps before its
+    // worker stopped). One result per request: keep it and let this attempt complete.
+    const note = saved.hash === hash ? undefined : "An earlier attempt already saved a different result for this request; it was kept. Complete the task without saving again.";
+    return { outcome: "already_saved", ...(saved.outcome === "proposed" ? { tailoring_id: saved.tailoringId } : { no_changes: true }), ...(note ? { note } : {}) };
   }
   const [request] = task.requestId ? await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1) : [];
   if (!request?.jobId) throw new WorkerHttpError("This task has no role to tailor for", 409);
+  // The same per-role lock as starting and retrying, so a role never gets two proposals.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${request.jobId}`}))`);
+  const others = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, request.jobId));
+  if (others.some((tailoring) => tailoring.status === "proposed" || hasRoleCopy(tailoring))) throw new WorkerHttpError("This role already has CV changes; it cannot get another proposal", 409);
   const cvVariantId = typeof task.payload.cvVariantId === "string" ? task.payload.cvVariantId : null;
   const [cv] = cvVariantId ? await tx.select().from(cvVariants).where(eq(cvVariants.id, cvVariantId)).for("update").limit(1) : [];
   if (!cv) throw new WorkerHttpError("The CV to tailor no longer exists", 409);
@@ -230,6 +235,16 @@ export async function saveCvTailoring(task: TaskRow, input: z.infer<typeof cvTai
     await tx.insert(activityLog).values({ actor: "system", type: "cv_tailoring_proposed", jobId: request.jobId, message: `Proposed ${input.changes.length} CV ${input.changes.length === 1 ? "change" : "changes"} for this role.`, payload });
   }
   await tx.update(agentTasks).set({ checkpoint: { ...task.checkpoint, _server: { ...serverState, cvTailoring } }, updatedAt: new Date() }).where(eq(agentTasks.id, task.id));
+  // The proposal and the request's outcome are published together: the role and
+  // Home see the result at once, and a later task failure cannot hide it.
+  await tx.update(requests).set({
+    status: "answered", errorMd: null, answeredAt: new Date(), updatedAt: new Date(),
+    responseMd: cvTailoring.outcome === "proposed" ? String(cvTailoring.summary) : String(cvTailoring.reason),
+    payload: { ...request.payload, ...(cvTailoring.outcome === "proposed" ? { outcome: "proposed", tailoringId: cvTailoring.tailoringId } : { outcome: "no_changes", reason: cvTailoring.reason }) },
+  }).where(eq(requests.id, request.id));
+  // Waiting on the locks above can outlast the lease; never commit for an expired attempt.
+  const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, task.id));
+  if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
   return response;
 }
 

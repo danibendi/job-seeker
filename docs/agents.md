@@ -35,6 +35,8 @@ Record the digest and install that wheel on the worker host with `python -m pip 
 | `codex` | `question`, `cv_tailor`, `search`, `linkedin_evaluate` according to the worker registration | Codex CLI | Browser work requires a separately configured browser MCP URL and explicit tool allowlist. Validation of the local CLI is not proof that a provider task completed. |
 | `hermes` | `question`, `cv_tailor`, `search`, `linkedin_evaluate` according to the worker registration | Hermes native Kanban CLI | Requires an operator-owned profile, reserved board, absent staging profile, and disabled gateway dispatch. The example is not a live deployment recipe for every Hermes version. |
 
+An explicit kind list (`COMPASS_API_TASK_KINDS`, `COMPASS_CODEX_TASK_KINDS`, `COMPASS_HERMES_TASK_KINDS`, or the reference stack's `taskKinds`) must include `cv_tailor` for **Tailor my CV** to run; otherwise those requests wait. A worker that sends no list receives every kind; the tailoring instructions and the `save_cv_tailoring` tool come from the app's task context, so an older worker without a list can run it too.
+
 The app worker registration fixes the executor identity. Each worker requests only the task kinds it can execute; task kinds are a client capability filter, not a separate server-side permission boundary. For `api`, `COMPASS_API_TASK_KINDS` is also sent with claims so unsupported kinds are never requested. Configure API search tasks with `sources: ["public"]`; the API adapter refuses mixed public/LinkedIn tasks.
 
 ## Direct API executor

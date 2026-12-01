@@ -85,6 +85,17 @@ export type SearchTaskInput = {
 };
 
 const ACTIVE_TASK_STATUSES = ["queued", "running", "waiting_for_user"] as const;
+
+// A CV tailoring request whose proposal (or no-change reason) is already saved
+// stays answered whatever later happens to the task, so the role and Home never
+// show a proposal and a failure for the same run.
+const SAVED_OUTCOME = sql`(${requests.payload}->>'outcome') is not null`;
+function requestStatusUnlessSaved(status: "open" | "in_progress" | "failed") {
+  return sql`case when ${SAVED_OUTCOME} then 'answered'::request_status else ${status}::request_status end`;
+}
+function requestErrorUnlessSaved(error: string | null) {
+  return sql`case when ${SAVED_OUTCOME} then null else ${error}::text end`;
+}
 const DEFAULT_EXECUTION_SETTINGS = {
   id: WORKSPACE_ID,
   searchExecutor: "unassigned",
@@ -355,8 +366,8 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     }).where(and(eq(agentTasks.id, task.id), eq(agentTasks.status, "running")));
     if (task.requestId) {
       await tx.update(requests).set(failed
-        ? { status: "failed", errorMd: "Worker lease expired", updatedAt: now }
-        : { status: "open", errorMd: null, updatedAt: now }
+        ? { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved("Worker lease expired"), updatedAt: now }
+        : { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: now }
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
@@ -489,7 +500,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         const message = error instanceof Error ? error.message : "LinkedIn browser accounting needs verification";
         await store.update(agentTasks).set({ status: "waiting_for_user", lastError: message, updatedAt: now })
           .where(eq(agentTasks.id, candidate.id));
-        if (candidate.requestId) await store.update(requests).set({ status: "open", errorMd: message, updatedAt: now })
+        if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: now })
           .where(eq(requests.id, candidate.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
       }
@@ -511,7 +522,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
       updatedAt: grantedAt,
     }).where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued"))).returning();
     if (!claimed) return { claim: null, pause: null };
-    if (claimed.requestId) await store.update(requests).set({ status: "in_progress", errorMd: null, updatedAt: grantedAt }).where(eq(requests.id, claimed.requestId));
+    if (claimed.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("in_progress"), errorMd: null, updatedAt: grantedAt }).where(eq(requests.id, claimed.requestId));
     await emitTaskEvent(store, input.executor === "hermes" ? "assistant" : "system", "agent_task_started", { task_id: claimed.id, kind: claimed.kind, executor: claimed.executor, attempt: claimed.attemptCount }, `Started ${claimed.kind.replaceAll("_", " ")} task.`);
     return { claim: { task: publicTask(claimed), claimToken }, pause: null };
   });
@@ -845,8 +856,8 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     if (updated.requestId) await store.update(requests).set(retry
-      ? { status: "open", errorMd: null, updatedAt: now }
-      : { status: "failed", errorMd: error, updatedAt: now }
+      ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: now }
+      : { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(error), updatedAt: now }
     ).where(eq(requests.id, updated.requestId));
     const recovery = jsonRecord(jsonRecord(checkpoint._server).linkedinFailureRecovery);
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", retry ? "agent_task_retry_queued" : "agent_task_failed", {
@@ -880,7 +891,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
-    if (updated.requestId) await store.update(requests).set({ status: "open", updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: now }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", "agent_task_waiting_for_user", { task_id: updated.id, kind: updated.kind }, `${updated.kind.replaceAll("_", " ")} task needs input.`);
     if (options.pauseWorker) {
       // Same transaction as the held task: the worker's next claim already sees it.
@@ -922,7 +933,7 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
   return inTransaction(tx, async (store) => {
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
-    if (updated.requestId) await store.update(requests).set({ status: "failed", errorMd: reason, updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: now }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);
   });
@@ -938,6 +949,12 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
     if (!current) throw new Error("Only a failed, cancelled or waiting task can be retried");
     if (isSupersededAgentTaskCheckpoint(current.checkpoint, current.id)) {
       throw new Error("This task was superseded and cannot be retried; start a new search under the current settings");
+    }
+    if (current.kind !== "cv_tailor" && current.requestId) {
+      // An old "Tailor my CV" request ran as a question. Retrying that question
+      // would bypass tailoring; the request's own Retry starts a tailoring run.
+      const [request] = await store.select({ purpose: requests.purpose }).from(requests).where(eq(requests.id, current.requestId)).limit(1);
+      if (request?.purpose === CV_TAILORING_PURPOSE) throw new Error("This task was superseded by CV tailoring; retry the request from the role or Home");
     }
     const retainedBrowserUsage = retainLinkedinBrowserAttempts(current);
     // The previous attempt's status line (for example why it waited) no longer
@@ -964,7 +981,7 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
     if (!updated) throw new Error("Task changed before it could be retried");
     if (updated.requestId) {
       // A dismissed request closes the retry route; the guarded update also loses a race with dismissal.
-      const [reopened] = await store.update(requests).set({ status: "open", errorMd: null, updatedAt: now })
+      const [reopened] = await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: now })
         .where(and(eq(requests.id, updated.requestId), ne(requests.status, "dismissed"))).returning({ id: requests.id });
       if (!reopened) throw new Error("This request was dismissed, so its task cannot be retried");
     }

@@ -26,8 +26,8 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const concerns = factors.filter((factor) => factor.direction === "-").sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
   const stepIndex = steps.indexOf(job.status as (typeof steps)[number]);
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const tailoringState = roleTailoringState(data.requests, data.tailorings.map((item) => item.tailoring));
-  const tailoringRequest = tailoringState.kind === "working" ? data.requests.find((request) => request.id === tailoringState.requestId) : undefined;
+  const tailoringState = roleTailoringState(data.tailoringRequests, data.tailorings.map((item) => item.tailoring));
+  const tailoringRequest = tailoringState.kind === "working" ? data.tailoringRequests.find((request) => request.id === tailoringState.requestId) : undefined;
   const tailoring: JobTailoring = tailoringState.kind === "working"
     ? { ...tailoringState, label: tailoringRequest?.status === "in_progress" && !interruptedRequests.has(tailoringRequest.id) ? "CV tailoring in progress" : data.assistantStatus.tailoringWaitLabel }
     : tailoringState;

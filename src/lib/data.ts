@@ -1,3 +1,4 @@
+import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import "server-only";
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, notInArray, or, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
@@ -293,7 +294,7 @@ export async function getJobDetail(id: string) {
   const now = new Date();
   const rows = await db.select({ job: jobs, company: companies, cv: cvVariants }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).leftJoin(cvVariants, eq(jobs.recommendedCvVariantId, cvVariants.id)).where(eq(jobs.id, id)).limit(1);
   if (!rows[0]) return null;
-  const [history, notes, tailorings, jobFeedback, jobInterviews, rejection, jobRequests, settings, timeZone, workspace, cvCount] = await Promise.all([
+  const [history, notes, tailorings, jobFeedback, jobInterviews, rejection, jobRequests, settings, timeZone, workspace, cvCount, tailoringRequests] = await Promise.all([
     db.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, id)).orderBy(desc(jobStatusHistory.createdAt)),
     db.select().from(activityLog).where(eq(activityLog.jobId, id)).orderBy(desc(activityLog.createdAt)).limit(50),
     db.select({ tailoring: cvTailorings, cv: cvVariants }).from(cvTailorings).innerJoin(cvVariants, eq(cvTailorings.cvVariantId, cvVariants.id)).where(eq(cvTailorings.jobId, id)).orderBy(desc(cvTailorings.createdAt)),
@@ -305,6 +306,8 @@ export async function getJobDetail(id: string) {
     getAppTimeZone(),
     getWorkspace(),
     db.select({ count: sql<number>`count(*)::int` }).from(cvVariants),
+    // Read separately so ordinary questions never push the role's tailoring state out of view.
+    db.select().from(requests).where(and(eq(requests.jobId, id), eq(requests.purpose, CV_TAILORING_PURPOSE))).orderBy(desc(requests.updatedAt)).limit(20),
   ]);
   const inProgressRequestIds = jobRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
   const [requestTasks, { status: assistantStatus }] = await Promise.all([
@@ -316,7 +319,7 @@ export async function getJobDetail(id: string) {
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(jobRequests, requestTasks, now);
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, hasCv: (cvCount[0]?.count ?? 0) > 0 };
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
 }
 
 export async function getInterviewCandidateJobs() {

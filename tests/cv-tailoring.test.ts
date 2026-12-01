@@ -58,6 +58,16 @@ describe("applyTailoring", () => {
     expect(touched("b")).toEqual(["Cut decision lead time by 32%."]);
   });
 
+  it("locates a heading change so its block can be highlighted", () => {
+    const heading = [{ ...change("h", "## Profile", "## Summary"), decision: "accepted" as const }];
+    const { contentMd, spans } = applyTailoring(cv, heading);
+    const blocks = parseCvDocument(contentMd);
+    const ranges = blockRanges(contentMd, blocks.map((block) => block.raw));
+    const index = blocks.findIndex((block) => block.kind === "section" && block.text === "Summary");
+    expect(index).toBeGreaterThan(0);
+    expect(spans[0].start).toBe(ranges[index]!.start);
+  });
+
   it("leaves the copy untouched when nothing is accepted", () => {
     expect(applyTailoring(cv, changes.map((item) => ({ ...item, decision: "rejected" as const }))).contentMd).toBe(cv);
   });
@@ -65,7 +75,7 @@ describe("applyTailoring", () => {
 
 describe("roleTailoringState", () => {
   const at = (minutes: number) => new Date(Date.UTC(2026, 10, 30, 9, minutes));
-  const request = (id: string, status: string, minutes: number, payload: Record<string, unknown> = {}) => ({ id, status, purpose: "cv_tailoring", createdAt: at(minutes), payload, responseMd: null });
+  const request = (id: string, status: string, minutes: number, payload: Record<string, unknown> = {}, updatedMinutes = minutes) => ({ id, status, purpose: "cv_tailoring", createdAt: at(minutes), updatedAt: at(updatedMinutes), payload, responseMd: null });
   const tailoring = (id: string, status: string, decisions: Array<"pending" | "accepted" | "rejected">) => ({ id, status, baseContentMd: cv, createdAt: at(5), changes: decisions.map((decision) => ({ decision })) });
 
   it("ignores ordinary questions, even ones that mention tailoring", () => {
@@ -82,6 +92,13 @@ describe("roleTailoringState", () => {
     expect(roleTailoringState([request("r", "answered", 1)], [tailoring("t", "reviewed", ["rejected", "rejected"])])).toEqual({ kind: "idle", reason: null });
     expect(roleTailoringState([request("r", "answered", 1)], [tailoring("t", "dismissed", ["accepted", "pending"])])).toEqual({ kind: "idle", reason: null });
     expect(hasRoleCopy(tailoring("t", "dismissed", ["accepted"]))).toBe(false);
+  });
+
+  it("follows the latest activity, not the newest request, and ignores dismissed ones", () => {
+    // An older request retried from Home finishes after a newer one was dismissed.
+    expect(roleTailoringState([request("old", "answered", 1, { outcome: "no_changes", reason: "already fits" }, 9), request("new", "dismissed", 5)], []))
+      .toEqual({ kind: "idle", reason: "already fits" });
+    expect(roleTailoringState([request("old", "failed", 1), request("new", "dismissed", 5)], [])).toEqual({ kind: "failed", requestId: "old" });
   });
 
   it("shows a failure and the reason when nothing needed changing", () => {

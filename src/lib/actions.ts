@@ -413,11 +413,14 @@ export async function retryRequest(form: FormData) {
     if (!request || request.status !== "failed") return;
     const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.requestId, requestId)).orderBy(desc(agentTasks.createdAt)).limit(1);
     if (request.purpose === CV_TAILORING_PURPOSE && request.jobId) {
-      // One round per role: a role that already has a proposal or its own CV needs no retry.
+      // One round per role, under the same lock as Tailor my CV and the proposal save:
+      // a role that already has a proposal, its own CV or another run needs no retry.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${request.jobId}`}))`);
       const existing = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, request.jobId));
-      if (existing.some((tailoring) => tailoring.requestId !== requestId && (tailoring.status === "proposed" || hasRoleCopy(tailoring)))) {
+      const [otherRun] = await tx.select({ id: requests.id }).from(requests).where(and(eq(requests.jobId, request.jobId), eq(requests.purpose, CV_TAILORING_PURPOSE), inArray(requests.status, ["open", "in_progress"]))).limit(1);
+      if (otherRun || existing.some((tailoring) => tailoring.requestId !== requestId && (tailoring.status === "proposed" || hasRoleCopy(tailoring)))) {
         await tx.update(requests).set({ status: "dismissed", updatedAt: new Date() }).where(eq(requests.id, requestId));
-        await emitOwnerEvent(tx, "request_dismissed", { request_id: requestId, job_id: request.jobId, purpose: request.purpose, reason: "role_has_cv" }, "Cleared a failed CV tailoring request; the role already has its CV changes.", request.jobId);
+        await emitOwnerEvent(tx, "request_dismissed", { request_id: requestId, job_id: request.jobId, purpose: request.purpose, reason: "role_has_cv" }, "Cleared a failed CV tailoring request; the role already has CV changes or another run.", request.jobId);
         jobId = request.jobId;
         return;
       }

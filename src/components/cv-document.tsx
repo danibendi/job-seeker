@@ -57,7 +57,7 @@ export function CvDocument({ variant, blocks, changes, highlights }: { variant: 
       case "name": flush(); elements.push(editable(index, block, "cv-name", block.text)); break;
       case "headline": elements.push(editable(index, block, "cv-headline", block.text)); break;
       case "contact": elements.push(editable(index, block, "cv-contact", block.text)); break;
-      case "section": flush(); sectionOpen = true; sectionChildren.push(<div className="cv-section-title" key={`title-${index}`}>{block.text}</div>); break;
+      case "section": flush(); sectionOpen = true; sectionChildren.push(<div className={`cv-section-title ${highlight(block.raw, index)}`} key={`title-${index}`}>{block.text}</div>); break;
       case "entry-title": sectionChildren.push(<div className="cv-entry" key={`entry-${index}`}>{editable(index, block, "cv-entry-title", block.text)}</div>); break;
       case "entry-sub": sectionChildren.push(editable(index, block, "cv-entry-sub", block.text)); break;
       case "competency": sectionChildren.push(editable(index, block, "cv-competency", <><b>{block.label}:</b> {block.text}</>)); break;

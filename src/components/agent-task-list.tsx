@@ -95,7 +95,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
   return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
     const interrupted = interruptedIds ? interruptedIds.has(task.id) : isInterruptedTask(task);
-    const superseded = isSupersededAgentTaskCheckpoint(task.checkpoint, task.id);
+    const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";
+    const superseded = isSupersededAgentTaskCheckpoint(task.checkpoint, task.id) || replacedByTailoring;
     const requestDismissed = task.requestId !== null && dismissed.has(task.requestId);
     const message = typeof task.checkpoint.message === "string" ? task.checkpoint.message : null;
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
@@ -115,6 +116,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? "Choose an executor below to let its worker pick this up." : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${executorName(task.executor)} worker is resumed or another ${executorName(task.executor)} worker comes back online.` : `Waiting until the paused ${executorName(task.executor)} worker is resumed.`) : `Waiting for the ${executorName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
       {requestDismissed && <p className="small muted">Request dismissed</p>}
+      {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}
       {message && <p className="small">{message}</p>}
       {task.lastError && <p className="error small">{task.lastError}</p>}
       {children.length > 0 && <div className="small">{children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length} evaluations pending · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}

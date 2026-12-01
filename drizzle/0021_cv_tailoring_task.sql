@@ -14,7 +14,7 @@ CREATE INDEX IF NOT EXISTS "cv_tailorings_request_idx" ON "cv_tailorings" USING 
 -- belong to CV tailoring. Any still waiting or running would only produce a text
 -- answer, so they stop here and the owner can retry or dismiss them.
 UPDATE "requests" SET "purpose" = 'cv_tailoring'
-  WHERE "purpose" = 'question' AND "text" LIKE 'Tailor my CV for %';--> statement-breakpoint
+  WHERE "purpose" = 'question' AND "job_id" IS NOT NULL AND "text" LIKE 'Tailor my CV for % at %';--> statement-breakpoint
 UPDATE "agent_tasks" SET
     "status" = 'cancelled',
     "claimed_by" = NULL,
@@ -25,6 +25,11 @@ UPDATE "agent_tasks" SET
     "updated_at" = now()
   WHERE "kind" = 'question'
     AND "status" IN ('queued', 'running', 'waiting_for_user')
+    AND "request_id" IN (SELECT "id" FROM "requests" WHERE "purpose" = 'cv_tailoring');--> statement-breakpoint
+-- Mark every question task of those requests as replaced, so Activity offers no Retry
+-- that would run the old question again (the request's own Retry starts tailoring).
+UPDATE "agent_tasks" SET "checkpoint" = "checkpoint" || '{"supersededBy":"cv_tailor"}'::jsonb
+  WHERE "kind" = 'question'
     AND "request_id" IN (SELECT "id" FROM "requests" WHERE "purpose" = 'cv_tailoring');--> statement-breakpoint
 UPDATE "requests" SET
     "status" = 'failed',

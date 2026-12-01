@@ -166,8 +166,18 @@ try {
  check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'',changes:[]},tailorGrant.claim_token,'/api/worker/mcp')).error,'no changes without a reason is refused');
  check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Synthetic proposal.',changes:[tailorChange]},tailorGrant.claim_token,'/api/worker/mcp')).outcome==='saved','proposal saved for the running attempt');
  check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Synthetic proposal.',changes:[tailorChange]},tailorGrant.claim_token,'/api/worker/mcp')).outcome==='already_saved','identical proposal save replays safely');
- check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Another proposal.',changes:[]},tailorGrant.claim_token,'/api/worker/mcp')).error,'a second, different result is refused');
- check((await operation(tailorTask.id,'complete',tailorGrant.claim_token,{result:{summary:'Saved'}})).status===200,'tailoring completes after its save');
+ const secondSave=await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Another proposal.',changes:[],reason:'different'},tailorGrant.claim_token,'/api/worker/mcp');
+ check(secondSave.outcome==='already_saved'&&Boolean(secondSave.note),'a second, different result keeps the first and says so');
+ const [{status:publishedStatus}]=await db`select status from requests where id=${tailorRequest.id}`;
+ check(publishedStatus==='answered','the request is answered as soon as the proposal is saved');
+ // The worker stops after saving: the next attempt completes from the saved result.
+ await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${tailorTask.id}`;
+ const recoveredGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['cv_tailor']})).data;
+ check(recoveredGrant.task?.id===tailorTask.id,'the attempt after a lost worker is claimed');
+ const [{status:afterReclaim}]=await db`select status from requests where id=${tailorRequest.id}`;
+ check(afterReclaim==='answered','a saved result stays answered while the task runs again');
+ check((await mcp('save_cv_tailoring',{task_id:tailorTask.id,attempt:recoveredGrant.task.attemptCount,summary_md:'Regenerated.',changes:[],reason:'regenerated'},recoveredGrant.claim_token,'/api/worker/mcp')).outcome==='already_saved','the next attempt is told the result is already saved');
+ check((await operation(tailorTask.id,'complete',recoveredGrant.claim_token,{result:{summary:'Saved'}})).status===200,'tailoring completes after its save');
  const [tailored]=await db`select t.status,t.base_content_md,r.status request_status,r.payload->>'outcome' outcome,v.content_md,v.version from cv_tailorings t join requests r on r.id=t.request_id join cv_variants v on v.id=t.cv_variant_id where t.request_id=${tailorRequest.id}`;
  check(tailored?.status==='proposed'&&tailored.base_content_md===cvText&&tailored.request_status==='answered'&&tailored.outcome==='proposed','proposal, CV copy and request outcome recorded together');
  check(tailored.content_md===cvText&&tailored.version===cv.version,'the CV variant itself is unchanged');

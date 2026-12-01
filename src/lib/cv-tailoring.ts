@@ -93,7 +93,7 @@ export function hasRoleCopy(tailoring: { baseContentMd: string | null; status: s
   return tailoring.status === "proposed" || tailoring.changes.some((change) => change.decision === "accepted");
 }
 
-type RoleRequest = { id: string; status: string; purpose: string; createdAt: Date; payload: Record<string, unknown>; responseMd: string | null };
+type RoleRequest = { id: string; status: string; purpose: string; createdAt: Date; updatedAt: Date; payload: Record<string, unknown>; responseMd: string | null };
 type RoleTailoring = { id: string; status: string; baseContentMd: string | null; createdAt: Date; changes: readonly { decision: TailoringDecision }[] };
 
 export type RoleTailoringState =
@@ -105,8 +105,9 @@ export type RoleTailoringState =
 
 /** What the role offers for its CV, keyed on the tailoring request rather than the request's wording. */
 export function roleTailoringState(requests: readonly RoleRequest[], tailorings: readonly RoleTailoring[]): RoleTailoringState {
-  const tailoringRequests = requests.filter((request) => request.purpose === CV_TAILORING_PURPOSE)
-    .sort((left, right) => +right.createdAt - +left.createdAt);
+  // Latest activity first: a retried older request that just finished outranks a newer one dismissed earlier.
+  const tailoringRequests = requests.filter((request) => request.purpose === CV_TAILORING_PURPOSE && request.status !== "dismissed")
+    .sort((left, right) => +right.updatedAt - +left.updatedAt);
   const active = tailoringRequests.find((request) => request.status === "open" || request.status === "in_progress");
   if (active) return { kind: "working", requestId: active.id };
   const proposed = [...tailorings].sort((left, right) => +right.createdAt - +left.createdAt)

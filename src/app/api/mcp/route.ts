@@ -29,7 +29,7 @@ import {
   watchlistItems,
   weeklyTargets,
 } from "@/db/schema";
-import { tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { hasRoleCopy, tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
@@ -122,7 +122,9 @@ async function fullJob(jobId?: string, url?: string) {
     db.select().from(activityLog).where(eq(activityLog.jobId, id)).orderBy(desc(activityLog.createdAt)).limit(50),
     db.select().from(rejections).where(eq(rejections.jobId, id)).limit(1),
   ]);
-  return { ...rows[0], history, feedback: jobFeedback, tailorings, interviews: jobInterviews, activity, rejection: rejection[0] ?? null };
+  // A copy whose changes were all rejected or dismissed was not kept for the role.
+  const visibleTailorings = tailorings.map((tailoring) => hasRoleCopy(tailoring) ? tailoring : { ...tailoring, baseContentMd: null });
+  return { ...rows[0], history, feedback: jobFeedback, tailorings: visibleTailorings, interviews: jobInterviews, activity, rejection: rejection[0] ?? null };
 }
 
 const handler = createMcpHandler((server) => {
@@ -302,7 +304,13 @@ const handler = createMcpHandler((server) => {
     if (!cv) throw new Error("CV variant not found");
     const issue = tailoringChangesIssue(cv.contentMd, input.changes);
     if (issue) throw new Error(issue);
-    const [tailoring] = await db.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
+    const tailoring = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${input.job_id}`}))`);
+      const existing = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, input.job_id));
+      if (existing.some((item) => item.status === "proposed" || hasRoleCopy(item))) throw new Error("This role already has CV changes; dismiss them before proposing new ones");
+      const [created] = await tx.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
+      return created;
+    });
     return result({ tailoring_id: tailoring.id, status: "proposed" });
   });
 
