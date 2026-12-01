@@ -395,7 +395,9 @@ class HermesKanbanAdapter:
                 "is greater than zero, before deciding or writing. For a question, load core, task "
                 "and request first, then use the strategy, CV, learning and related-job indexes to "
                 "retrieve every item relevant to the request; counts and hashes are navigation, not "
-                "evidence. Never act on partial chunks. If a context-version conflict occurs, reload "
+                "evidence. For CV tailoring (cv_tailor), load core, task, request, the complete "
+                "cvs section and related_jobs, then save the proposal with save_cv_tailoring before "
+                "kanban_complete. Never act on partial chunks. If a context-version conflict occurs, reload "
                 "get_task_context and do not combine content from different versions."
             )
         if task_kind == "search" and linkedin_collected:

@@ -30,7 +30,9 @@ _PROCESS_TERMINATE_GRACE_SECONDS = 5.0
 _VERSION_PROBE_SECONDS = 10.0
 _RESULT_KEYS = {"status", "summary", "details", "artifacts", "checkpoint", "retryable"}
 _ARTIFACT_KEYS = {"kind", "id", "url", "label"}
-TASK_KINDS = ("search", "question", "linkedin_evaluate")
+TASK_KINDS = ("search", "question", "linkedin_evaluate", "cv_tailor")
+# Kinds that run on another kind's model setting: CV tailoring uses the question model.
+PROFILE_KIND = {"cv_tailor": "question"}
 
 # Codex features that give a task more reach than its task MCP capability and,
 # for public search, live web search. The worker never needs a shell, ChatGPT
@@ -282,7 +284,7 @@ class CodexAdapter:
         self.default_profile = ModelEffortProfile(model=model, reasoning=reasoning_effort)
         self.kind_profiles = dict(kind_profiles or {})
         if any(kind not in TASK_KINDS for kind in self.kind_profiles):
-            raise ValueError("Codex model profiles must name question, search, or linkedin_evaluate")
+            raise ValueError("Codex model profiles must name question, search, linkedin_evaluate, or cv_tailor")
         self.codex_home = Path(codex_home).expanduser().resolve() if codex_home else None
         self.browser_mcp_url = self._validate_browser_mcp(
             browser_mcp_url, browser_mcp_enabled_tools
@@ -383,7 +385,9 @@ class CodexAdapter:
         return self.cli_version
 
     def profile_for(self, kind: object) -> ModelEffortProfile:
-        selected = self.kind_profiles.get(kind) if isinstance(kind, str) else None
+        selected = None
+        if isinstance(kind, str):
+            selected = self.kind_profiles.get(kind) or self.kind_profiles.get(PROFILE_KIND.get(kind, kind))
         if selected is None:
             return self.default_profile
         return ModelEffortProfile(

@@ -61,9 +61,9 @@ def _tool_allowlist(name: str) -> tuple[str, ...]:
 def _task_kinds(name: str, default: str) -> tuple[str, ...]:
     raw = os.environ.get(name, default)
     kinds = tuple(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
-    allowed = {"question", "search", "linkedin_evaluate"}
+    allowed = {"question", "search", "linkedin_evaluate", "cv_tailor"}
     if not kinds or any(kind not in allowed for kind in kinds):
-        raise ValueError(f"{name} must contain question, search, and/or linkedin_evaluate")
+        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, and/or cv_tailor")
     return kinds
 
 
@@ -121,10 +121,10 @@ def main(argv: list[str] | None = None) -> int:
         executor = os.environ.get("COMPASS_WORKER_EXECUTOR", "api").strip().lower()
         configured_kinds: tuple[str, ...] | None = None
         if executor == "api":
-            configured_kinds = _task_kinds("COMPASS_API_TASK_KINDS", "question,linkedin_evaluate")
+            configured_kinds = _task_kinds("COMPASS_API_TASK_KINDS", "question,cv_tailor,linkedin_evaluate")
         elif executor == "hermes":
             configured_kinds = _task_kinds(
-                "COMPASS_HERMES_TASK_KINDS", "question,search,linkedin_evaluate"
+                "COMPASS_HERMES_TASK_KINDS", "question,cv_tailor,search,linkedin_evaluate"
             )
         elif executor == "codex" and os.environ.get("COMPASS_CODEX_TASK_KINDS"):
             configured_kinds = _task_kinds("COMPASS_CODEX_TASK_KINDS", "")
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                 if executor == "hermes" and not adapter.evaluation_configured:
                     print("Hermes compact evaluation is disabled (explicit model, provider, and reasoning are not configured)")
                 if executor == "codex":
-                    for kind in ("search", "question", "linkedin_evaluate"):
+                    for kind in ("search", "question", "cv_tailor", "linkedin_evaluate"):
                         profile = adapter.profile_for(kind)
                         print(f"Codex {kind}: model={profile.model or 'codex-default'} "
                               f"effort={profile.reasoning or 'codex-default'}")
