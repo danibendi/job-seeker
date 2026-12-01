@@ -148,6 +148,13 @@
       "when": 1795734119330,
       "tag": "0020_worker_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796082872620,
+      "tag": "0021_cv_tailoring_task",
+      "breakpoints": true
     }
   ]
 }

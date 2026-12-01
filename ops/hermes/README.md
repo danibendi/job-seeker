@@ -21,7 +21,7 @@ COMPASS_HERMES_REASONING=your-supported-reasoning-effort
 COMPASS_HERMES_EVALUATION_MODEL=your-evaluation-model-id
 COMPASS_HERMES_EVALUATION_PROVIDER=your-provider-id
 COMPASS_HERMES_EVALUATION_REASONING=your-supported-reasoning-effort
-COMPASS_HERMES_TASK_KINDS=question,search,linkedin_evaluate
+COMPASS_HERMES_TASK_KINDS=question,cv_tailor,search,linkedin_evaluate
 ```
 
 Compact evaluation never selects a built-in provider, model, or reasoning effort. Set all three `COMPASS_HERMES_EVALUATION_*` values together. If none are set, the adapter reuses the general Hermes override only when `COMPASS_HERMES_MODEL`, `COMPASS_HERMES_PROVIDER`, and `COMPASS_HERMES_REASONING` are all explicit. Otherwise compact evaluation is disabled, removed from the claim-kind filter, and reported as disabled by `job-seeker-worker --check --json`; ordinary question and search cards can still use the runtime profile. A partial evaluation triple is a configuration error.

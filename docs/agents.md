@@ -31,9 +31,11 @@ Record the digest and install that wheel on the worker host with `python -m pip 
 
 | Executor | Task kinds | External runtime | Current limitations |
 | --- | --- | --- | --- |
-| `api` | `question`, `linkedin_evaluate`; optional `search` | OpenAI-compatible `/chat/completions` HTTP API | Public search requires the provider's `web_search_options` extension. It is exploratory and does not establish source-registry completeness. It does not support LinkedIn collection. |
-| `codex` | `question`, `search`, `linkedin_evaluate` according to the worker registration | Codex CLI | Browser work requires a separately configured browser MCP URL and explicit tool allowlist. Validation of the local CLI is not proof that a provider task completed. |
-| `hermes` | `question`, `search`, `linkedin_evaluate` according to the worker registration | Hermes native Kanban CLI | Requires an operator-owned profile, reserved board, absent staging profile, and disabled gateway dispatch. The example is not a live deployment recipe for every Hermes version. |
+| `api` | `question`, `cv_tailor`, `linkedin_evaluate`; optional `search` | OpenAI-compatible `/chat/completions` HTTP API | Public search requires the provider's `web_search_options` extension. It is exploratory and does not establish source-registry completeness. It does not support LinkedIn collection. |
+| `codex` | `question`, `cv_tailor`, `search`, `linkedin_evaluate` according to the worker registration | Codex CLI | Browser work requires a separately configured browser MCP URL and explicit tool allowlist. Validation of the local CLI is not proof that a provider task completed. |
+| `hermes` | `question`, `cv_tailor`, `search`, `linkedin_evaluate` according to the worker registration | Hermes native Kanban CLI | Requires an operator-owned profile, reserved board, absent staging profile, and disabled gateway dispatch. The example is not a live deployment recipe for every Hermes version. |
+
+Upgrade the app and run its migrations before upgrading workers: an older app rejects a claim that names `cv_tailor`, and the new default API and Hermes kind lists include it. An explicit kind list (`COMPASS_API_TASK_KINDS`, `COMPASS_CODEX_TASK_KINDS`, `COMPASS_HERMES_TASK_KINDS`, or the reference stack's `taskKinds`) must include `cv_tailor` for **Tailor my CV** to run; otherwise those requests wait. A worker that sends no list receives every kind; the tailoring instructions and the `save_cv_tailoring` tool come from the app's task context, so an older worker without a list can run it too.
 
 The app worker registration fixes the executor identity. Each worker requests only the task kinds it can execute; task kinds are a client capability filter, not a separate server-side permission boundary. For `api`, `COMPASS_API_TASK_KINDS` is also sent with claims so unsupported kinds are never requested. Configure API search tasks with `sources: ["public"]`; the API adapter refuses mixed public/LinkedIn tasks.
 
@@ -48,7 +50,7 @@ COMPASS_WORKER_EXECUTOR=api
 COMPASS_API_BASE_URL=https://api.example.net/v1
 COMPASS_API_KEY_FILE=/run/secrets/model-api-key
 COMPASS_API_MODEL=provider-model-id
-COMPASS_API_TASK_KINDS=question,linkedin_evaluate
+COMPASS_API_TASK_KINDS=question,cv_tailor,linkedin_evaluate
 ```
 
 Optional settings are `COMPASS_API_REASONING_EFFORT`, `COMPASS_API_TIMEOUT_SECONDS`, and `COMPASS_API_STRUCTURED_OUTPUT=json_schema|json_object`. Set both `COMPASS_API_WEB_SEARCH=true` and add `search` to `COMPASS_API_TASK_KINDS` only when the selected endpoint implements the OpenAI `web_search_options` extension. A compatible JSON endpoint without that extension supports questions and evaluation, but not discovery.
@@ -63,7 +65,7 @@ Set `COMPASS_CODEX_BIN` and sign the Codex CLI in with the account that should p
 | --- | --- | --- |
 | `COMPASS_CODEX_MODEL`, `COMPASS_CODEX_REASONING_EFFORT` | Codex's own default | Model and effort for every task kind |
 | `COMPASS_CODEX_SEARCH_MODEL`, `COMPASS_CODEX_SEARCH_REASONING_EFFORT` | the general setting | Override for `search` |
-| `COMPASS_CODEX_QUESTION_MODEL`, `COMPASS_CODEX_QUESTION_REASONING_EFFORT` | the general setting | Override for `question` |
+| `COMPASS_CODEX_QUESTION_MODEL`, `COMPASS_CODEX_QUESTION_REASONING_EFFORT` | the general setting | Override for `question` and `cv_tailor` |
 | `COMPASS_CODEX_EVALUATION_MODEL`, `COMPASS_CODEX_EVALUATION_REASONING_EFFORT` | the general setting | Override for `linkedin_evaluate` |
 | `COMPASS_CODEX_HOME` | inherited `CODEX_HOME` | A dedicated Codex home holding only the worker's sign-in |
 | `COMPASS_CODEX_SANDBOX` | `read-only` | Codex sandbox mode |
