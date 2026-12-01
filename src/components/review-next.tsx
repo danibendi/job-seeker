@@ -127,7 +127,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
           return <div className="rv" key={id} role="group" aria-label={`${row.title}, ${row.company}`}>
             <div className="rv-done">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
-              <span className="rv-status truncate" aria-live="polite">{status}</span>
+              <span className="rv-status truncate" aria-live="polite">{status}{verdict === "relevant" && <> · <Link className="link rv-where" href="/pipeline?stage=to_apply">in Pipeline</Link></>}</span>
               <span className="rv-dacts">
                 {verdict === "irrelevant" && !decision.explained && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
                 <Button id={`undo-${id}`} className="btn-ghost btn-sm" type="button" disabled={busy[id]} aria-label={`Undo: ${row.title}`} onClick={() => undo(decision)}>Undo</Button>

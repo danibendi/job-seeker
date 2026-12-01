@@ -531,6 +531,7 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
 .dya-ask .dya-err { grid-column: 2; margin-top: 0; }
 .dya > .dya-err { margin: 0 14px 10px 64px; }
+.rv-where { font-weight: 600; }
 
 /* Last in the file so the wide-screen layout above (sidebar column, review rail)
    cannot narrow the CV in a landscape print. */
