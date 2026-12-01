@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   outputFileTracingRoot: process.cwd(),
+  // A shared development preview can hide Next's development badge, which
+  // otherwise sits over the tab bar in screenshots.
+  ...(process.env.JOB_SEEKER_HIDE_DEV_INDICATOR === "1" ? { devIndicators: false as const } : {}),
   experimental: {
     cpus: 2,
     serverActions: { bodySizeLimit: "2mb" },
