@@ -72,5 +72,18 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run db:migrate
-      # A second run must find nothing left to apply.
+      # A second run must find nothing left to apply: a reapplied migration
+      # would add a ledger row, so the ledger must match the journal exactly.
       - run: npm run db:migrate
+      - name: Check every migration is recorded once
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import postgres from "postgres";
+            const expected = JSON.parse(readFileSync("drizzle/meta/_journal.json", "utf8")).entries.length;
+            const sql = postgres(process.env.DATABASE_URL, { max: 1 });
+            const [row] = await sql`select count(*)::int as applied, count(distinct created_at)::int as distinct_applied from drizzle.__drizzle_migrations`;
+            await sql.end();
+            console.log(`expected ${expected}, applied ${row.applied}, distinct ${row.distinct_applied}`);
+            if (row.applied !== expected || row.distinct_applied !== expected) process.exit(1);
+          '
