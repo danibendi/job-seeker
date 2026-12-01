@@ -95,15 +95,19 @@ describe.skipIf(!enabled)("search review settings writers on PostgreSQL", () => 
     });
     await holding;
     const running: Array<Promise<T>> = [];
-    for (const [index, operation] of operations.entries()) {
-      running.push(operation());
-      for (let tries = 0; await waitingForSettingsLock() < index + 1; tries += 1) {
-        if (tries > 200) throw new Error("operation did not queue on the settings writer lock");
-        await new Promise((resolve) => setTimeout(resolve, 10));
+    try {
+      for (const [index, operation] of operations.entries()) {
+        running.push(operation());
+        for (let tries = 0; await waitingForSettingsLock() < index + 1; tries += 1) {
+          if (tries > 200) throw new Error("operation did not queue on the settings writer lock");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
       }
+    } finally {
+      // Always release, so a queueing failure reports its error instead of hanging.
+      release();
+      await holder;
     }
-    release();
-    await holder;
     return Promise.allSettled(running);
   }
 
