@@ -52,7 +52,8 @@ jobs:
         image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_USER: ci
-          POSTGRES_PASSWORD: ci-only-password
+          # A throwaway container: trust keeps a password out of the URL below.
+          POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: job_seeker
         ports:
           - 5432:5432
@@ -62,7 +63,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://ci:ci-only-password@127.0.0.1:5432/job_seeker
+      DATABASE_URL: postgresql://ci@127.0.0.1:5432/job_seeker
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
