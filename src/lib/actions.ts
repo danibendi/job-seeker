@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
@@ -90,8 +90,17 @@ async function currentTimeZone(tx: Tx) {
 }
 
 /** Writes the typed settings row used directly by discovery and evaluation. */
+/** Settings a search review can change; a later write to any of them ends that review's Undo. */
+const REVIEWABLE_SETTING_KEYS = ["minimumFitScore", "targetRoles", "languages", "excludedCompanies", "excludedKeywords", "notesMd", "locations", "workModes", "remote"] as const;
+
 async function persistSettings(tx: Tx, patch: Partial<SearchSettingsValues>, pace?: { applicationsTarget: number; conversationsTarget: number }, message = "Updated search settings.") {
   const merged = { ...(await lockSearchSettings(tx)), ...patch };
+  // Undo restores the values from before a review only until the next Search or
+  // Where save, even one that ends on the applied values again. Apply and Undo
+  // record their own state after this write.
+  if (REVIEWABLE_SETTING_KEYS.some((key) => key in patch)) {
+    await tx.update(searchReviews).set({ appliedHash: null, updatedAt: new Date() }).where(and(eq(searchReviews.status, "applied"), isNotNull(searchReviews.appliedHash)));
+  }
   const now = new Date();
   const timeZone = await currentTimeZone(tx);
   await tx.insert(searchSettings).values({ id: WORKSPACE_ID, ...merged, updatedAt: now }).onConflictDoUpdate({ target: searchSettings.id, set: { ...merged, updatedAt: now } });
