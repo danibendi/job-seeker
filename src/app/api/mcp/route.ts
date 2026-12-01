@@ -778,7 +778,7 @@ const handler = createMcpHandler((server) => {
       countApplicationsByWeek(db, week, end, timeZone),
       db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(and(gte(feedback.createdAt, sql`(${week}::date::timestamp at time zone ${timeZone})`), lt(feedback.createdAt, sql`(${end}::date::timestamp at time zone ${timeZone})`))).groupBy(feedback.verdict),
     ]);
-    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] ?? null, funnel, feedback: feedbackMix });
+    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] && targets[0].applicationsTarget > 0 ? targets[0] : null, funnel, feedback: feedbackMix });
   });
 }, { serverInfo: { name: "jobhunt", version: "1.0.0" }, ...toolInputLimit });
 
