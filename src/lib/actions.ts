@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
@@ -9,14 +9,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import {
-  activityLog,
   agentTasks,
   agencies,
   companies,
   cvDocuments,
   cvTailorings,
   cvVariants,
-  eventsOutbox,
   feedback,
   interviewers,
   interviews,
@@ -28,7 +26,6 @@ import {
   searchReviews,
   searchSettings,
   watchlistItems,
-  weeklyTargets,
   workspaces,
   type InterviewOutcome,
   type InterviewStage,
@@ -46,10 +43,10 @@ import {
 import { driveFileId } from "@/lib/cv-document";
 import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, normalizeSchedule, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
-import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
-import { lockSearchSettings } from "@/lib/search-settings-store";
-import { REVIEW_FIELD_LABELS, REVIEW_LIMITS, ReviewValidationError, applyReviewChanges, isActiveReviewStatus, parseReviewAnswers, reviewableSettings, reviewableToPatch, type ReviewableSettings } from "@/lib/search-review";
-import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, reviewableHash, storedChanges, storedQuestions } from "@/lib/search-review-store";
+import { isValidTimeZone } from "@/lib/time";
+import { applySearchReviewInTransaction, emitOwnerEvent, lockSearchReviewRow as lockReview, persistSettings, undoSearchReviewInTransaction } from "@/lib/settings-writer";
+import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers } from "@/lib/search-review";
+import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, storedQuestions } from "@/lib/search-review-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
@@ -60,11 +57,6 @@ async function requireAgentControlSession() {
 }
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
-
-async function emitOwnerEvent(tx: Tx, type: string, payload: Record<string, unknown>, message: string, jobId?: string) {
-  await tx.insert(eventsOutbox).values({ type, payload });
-  await tx.insert(activityLog).values({ actor: "owner", type, payload, message, jobId });
-}
 
 function required(form: FormData, key: string) {
   const value = form.get(key)?.toString().trim();
@@ -81,37 +73,6 @@ function boundedInt(form: FormData, key: string, min: number, max: number) {
 async function currentSettings(tx: Tx): Promise<SearchSettingsValues> {
   const [row] = await tx.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1);
   return settingsFromRow(row);
-}
-
-async function currentTimeZone(tx: Tx) {
-  const workspace = await getWorkspace(tx);
-  const [row] = await tx.select({ timeZone: notificationPreferences.timeZone }).from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
-  return row?.timeZone && isValidTimeZone(row.timeZone) ? row.timeZone : workspace.timeZone || DEFAULT_TIME_ZONE;
-}
-
-/** Writes the typed settings row used directly by discovery and evaluation. */
-/** Settings a search review can change; a later write to any of them ends that review's Undo. */
-const REVIEWABLE_SETTING_KEYS = ["minimumFitScore", "targetRoles", "languages", "excludedCompanies", "excludedKeywords", "notesMd", "locations", "workModes", "remote"] as const;
-
-async function persistSettings(tx: Tx, patch: Partial<SearchSettingsValues>, pace?: { applicationsTarget: number; conversationsTarget: number }, message = "Updated search settings.") {
-  // Undo restores the values from before a review only until the next Search or
-  // Where save, even one that ends on the applied values again. Apply and Undo
-  // record their own state after this write. Lock order everywhere: review rows
-  // before the settings row (Apply and Undo lock their review first), so this
-  // update runs before the settings lock.
-  if (REVIEWABLE_SETTING_KEYS.some((key) => key in patch)) {
-    await tx.update(searchReviews).set({ appliedHash: null, updatedAt: new Date() }).where(and(eq(searchReviews.status, "applied"), isNotNull(searchReviews.appliedHash)));
-  }
-  const merged = { ...(await lockSearchSettings(tx)), ...patch };
-  const now = new Date();
-  const timeZone = await currentTimeZone(tx);
-  await tx.insert(searchSettings).values({ id: WORKSPACE_ID, ...merged, updatedAt: now }).onConflictDoUpdate({ target: searchSettings.id, set: { ...merged, updatedAt: now } });
-  const weekStart = startOfWeek(now, timeZone);
-  if (pace) {
-    await tx.insert(weeklyTargets).values({ weekStart, ...pace }).onConflictDoUpdate({ target: weeklyTargets.weekStart, set: pace });
-    await tx.update(weeklyTargets).set(pace).where(gte(weeklyTargets.weekStart, weekStart));
-  }
-  await emitOwnerEvent(tx, "settings_updated", { settings: merged, time_zone: timeZone, weekly_pace: pace ?? null }, message);
 }
 
 function revalidateSettings() {
@@ -844,12 +805,6 @@ async function lockReviewTasks(tx: Tx, id: string) {
     inArray(agentTasks.dedupeKey, [reviewTaskDedupeKey(id, "questions"), reviewTaskDedupeKey(id, "proposal")]))).for("update");
 }
 
-async function lockReview(tx: Tx, id: string) {
-  if (!UUID_PATTERN.test(id)) throw new ReviewValidationError("This review no longer exists");
-  const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, id)).for("update").limit(1);
-  if (!review) throw new ReviewValidationError("This review no longer exists");
-  return review;
-}
 
 export async function startSearchReview(form: FormData): Promise<SearchReviewActionResult> {
   await requireAgentControlSession();
@@ -916,28 +871,7 @@ export async function applySearchReview(form: FormData): Promise<SearchReviewAct
   const id = required(form, "reviewId");
   const acceptedIds = form.getAll("accept").map(String);
   return reviewAction(async () => {
-    const outcome = await getDb().transaction(async (tx) => {
-      const review = await lockReview(tx, id);
-      if (review.status !== "proposal") throw new ReviewValidationError("This proposal is no longer open");
-      const changes = storedChanges(review);
-      if (!changes.some((change) => acceptedIds.includes(change.id))) throw new ReviewValidationError("Accept at least one change to apply");
-      const current = await lockSearchSettings(tx);
-      const subset = reviewableSettings(current);
-      if (reviewableHash(subset) !== review.basedOnHash) {
-        await tx.update(searchReviews).set({ status: "stale", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
-        await emitOwnerEvent(tx, "search_review_stale", { review_id: id }, "A search review proposal was not applied because the settings changed after it was made.");
-        return "stale" as const;
-      }
-      const { settings, accepted, issue } = applyReviewChanges(subset, changes, acceptedIds);
-      if (issue) throw new ReviewValidationError(`Nothing was applied: ${issue}. Accept the related changes together.`);
-      const count = accepted.length;
-      await persistSettings(tx, reviewableToPatch(settings), undefined, `Applied ${count} ${count === 1 ? "change" : "changes"} from a search review: ${accepted.map((change) => REVIEW_FIELD_LABELS[change.field]).join(", ")}.`);
-      await tx.update(searchReviews).set({
-        status: "applied", previousSettings: subset, appliedHash: reviewableHash(settings), appliedChangeIds: accepted.map((change) => change.id),
-        appliedAt: new Date(), closedAt: new Date(), updatedAt: new Date(),
-      }).where(eq(searchReviews.id, id));
-      return "applied" as const;
-    });
+    const outcome = await getDb().transaction((tx) => applySearchReviewInTransaction(tx, id, acceptedIds));
     revalidateSettings(); revalidateReview(id);
     return { ok: true, message: outcome };
   });
@@ -947,15 +881,7 @@ export async function undoSearchReview(form: FormData): Promise<SearchReviewActi
   await requireAgentControlSession();
   const id = required(form, "reviewId");
   return reviewAction(async () => {
-    await getDb().transaction(async (tx) => {
-      const review = await lockReview(tx, id);
-      if (review.status !== "applied" || !review.previousSettings) throw new ReviewValidationError("These changes can no longer be undone");
-      const current = await lockSearchSettings(tx);
-      if (reviewableHash(current) !== review.appliedHash) throw new ReviewValidationError("Your search settings changed since these changes were applied, so they can no longer be undone");
-      const previous = review.previousSettings as unknown as ReviewableSettings;
-      await persistSettings(tx, reviewableToPatch(previous), undefined, "Undid the changes from a search review.");
-      await tx.update(searchReviews).set({ status: "undone", updatedAt: new Date() }).where(eq(searchReviews.id, id));
-    });
+    await getDb().transaction((tx) => undoSearchReviewInTransaction(tx, id));
     revalidateSettings(); revalidateReview(id);
     return { ok: true, href: "/settings?tab=search&review=undone" };
   });
