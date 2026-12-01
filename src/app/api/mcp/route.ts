@@ -65,6 +65,18 @@ const scheduledInstantSchema = z.string().refine(
 const fitFactorSchema = z.object({ factor: z.string().min(1), weight: z.number(), direction: z.enum(["+", "-"]), note: z.string() });
 const tailoringChangeSchema = z.object({ id: z.string().min(1), section: z.string().min(1), current: z.string(), proposed: z.string(), rationale: z.string() });
 
+/**
+ * A posting check of another title or URL says nothing about the one being written. Decided inside the
+ * UPDATE against the row's stored values, so a concurrent correction and check cannot leave a stale result.
+ */
+function resetPostingCheckIfChanged(title: string, url: string) {
+  const changed = sql`(${jobs.title} is distinct from ${title} or ${jobs.url} is distinct from ${url})`;
+  return {
+    postingCheckedAt: sql`case when ${changed} then null else ${jobs.postingCheckedAt} end`,
+    postingCheckResult: sql`case when ${changed} then null else ${jobs.postingCheckResult} end`,
+    postingCheckClaimedAt: sql`case when ${changed} then null else ${jobs.postingCheckClaimedAt} end`,
+  };
+}
 async function ownerSettings() {
   const [row] = await getDb().select().from(searchSettings).where(eq(searchSettings.id, "owner")).limit(1);
   return row ?? null;
@@ -175,11 +187,7 @@ const handler = createMcpHandler((server) => {
           fitScore: null, fitAnalysisMd: null, fitFactors: [], analysisStatus: "pending" as const,
           analysisError: null, recommendedCvVariantId: null,
         } : {}),
-        // A posting check of the old title says nothing about the new one. Compared with the title stored at
-        // update time, so a concurrent rename and check cannot leave a stale result behind.
-        postingCheckedAt: sql`case when ${jobs.title} is distinct from ${input.title} then null else ${jobs.postingCheckedAt} end`,
-        postingCheckResult: sql`case when ${jobs.title} is distinct from ${input.title} then null else ${jobs.postingCheckResult} end`,
-        postingCheckClaimedAt: sql`case when ${jobs.title} is distinct from ${input.title} then null else ${jobs.postingCheckClaimedAt} end`,
+        ...resetPostingCheckIfChanged(input.title, input.url),
       }).where(eq(jobs.id, sameUrl.id));
       return result({ job_id: sameUrl.id, outcome: "updated", analysis_reset: identityChanged });
     }
@@ -189,6 +197,7 @@ const handler = createMcpHandler((server) => {
       await db.update(jobs).set({
         url: input.url, source: input.source, location: input.location, workMode: input.work_mode,
         salaryText: input.salary_text, descriptionMd: input.description_md, postedAt: optionalDate(input.posted_at) ?? existing.postedAt,
+        ...resetPostingCheckIfChanged(input.title, input.url),
       }).where(eq(jobs.id, existing.id));
       return result({ job_id: existing.id, outcome: "updated" });
     }
