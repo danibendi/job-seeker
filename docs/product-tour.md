@@ -12,7 +12,7 @@ Home brings together your weekly application target, roles to review, upcoming i
 
 ## Keep the whole pipeline in view
 
-Add a vacancy manually, find a role by title or company, filter by fit score, and move between review, shortlist, application, screening, interview, and offer stages. Closed roles retain their history. A board view is also available.
+Add a vacancy manually, find a role by title or company, filter by fit score, and move between review, shortlist, application, screening, interview, and offer stages. Closed roles retain their history. Before each search the assistant re-checks the postings of roles still waiting for a decision: a role whose posting has closed, or that has not been seen open for 30 days, moves to Closed with its reason, and **Bring back** on its page returns it. LinkedIn postings are not fetched, so LinkedIn roles move only after 30 days unseen; roles you added yourself move only when their posting is confirmed closed. Role pages say when the posting was last seen open, and rows warn after 7 days. A board view is also available.
 
 ![Pipeline: active roles with fit scores, companies, locations, and current stages](screenshots/pipeline.png)
 

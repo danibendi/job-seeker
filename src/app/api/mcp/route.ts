@@ -31,6 +31,7 @@ import {
 } from "@/db/schema";
 import { hasRoleCopy, tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
+import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
@@ -129,7 +130,11 @@ async function fullJob(jobId?: string, url?: string) {
 }
 
 const handler = createMcpHandler((server) => {
-  server.registerTool("request_search", { description: "Queue a search using current app settings; the assigned worker executes it. Repeated active searches coalesce.", inputSchema: z.object({}) }, async () => result(await enqueueSearchTask({ purpose: "search_now" })));
+  server.registerTool("request_search", { description: "Queue a search using current app settings; the assigned worker executes it. Repeated active searches coalesce.", inputSchema: z.object({}) }, async () => {
+    const queued = await enqueueSearchTask({ purpose: "search_now" });
+    if (queued.created) schedulePostingRecheck(queued.task.id);
+    return result(queued);
+  });
   server.registerTool("get_agent_task", { description: "Read durable task status, checkpoint and result. Does not launch work.", inputSchema: z.object({ task_id: z.uuid() }) }, async ({ task_id }) => {
     const [task] = await getDb().select().from(agentTasks).where(eq(agentTasks.id, task_id)).limit(1);
     return result({ task: task ? publicAgentTask(task) : null });
@@ -231,6 +236,8 @@ const handler = createMcpHandler((server) => {
         analysisStatus: "pending",
         analysisError: null,
         recommendedCvVariantId: null,
+        // A check of the old posting says nothing about the corrected one; an in-flight check is discarded.
+        ...(current.url !== input.canonical_url || current.title !== input.title ? { postingCheckedAt: null, postingCheckResult: null, postingCheckClaimedAt: null } : {}),
       }).where(eq(jobs.id, input.job_id));
       await tx.insert(activityLog).values({
         actor: "assistant",
@@ -272,7 +279,7 @@ const handler = createMcpHandler((server) => {
   }, async (input) => {
     const db = getDb();
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).for("no key update").limit(1);
       if (!current) throw new Error("Job not found");
       if (!canTransitionJob(current.status, input.status)) {
         if (current.status === input.status) return;
@@ -541,7 +548,8 @@ const handler = createMcpHandler((server) => {
     const filters = [];
     if (input.status) filters.push(eq(jobs.status, input.status));
     if (input.since) filters.push(gte(jobs.discoveredAt, optionalDate(input.since)!));
-    if (input.untriaged_only) filters.push(isNull(jobs.triagedAt));
+    // Waiting for review only: roles a posting check moved to Closed keep a null triage time.
+    if (input.untriaged_only) filters.push(isNull(jobs.triagedAt), eq(jobs.status, "sourced"));
     if (input.query) filters.push(or(ilike(jobs.title, `%${input.query}%`), ilike(companies.name, `%${input.query}%`), ilike(jobs.location, `%${input.query}%`))!);
     const rows = await getDb().select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(filters.length ? and(...filters) : undefined).orderBy(desc(jobs.discoveredAt)).limit(input.limit);
     return result({ jobs: rows });
@@ -614,7 +622,7 @@ const handler = createMcpHandler((server) => {
     const db = getDb();
     const occurredAt = new Date(input.occurred_at);
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).for("no key update").limit(1);
       if (!current) throw new Error("Job not found");
       await tx.insert(rejections).values({ jobId: input.job_id, occurredAt, stage: input.stage, reasonCategory: input.reason_category, reasonDetail: input.reason_detail, learningMd: input.learning_md, responseNeeded: input.response_needed }).onConflictDoUpdate({
         target: rejections.jobId,

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Check, ChevronRight, ExternalLink, Minus } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Minus, RotateCcw } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
 import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
@@ -10,11 +10,13 @@ import { Score } from "@/components/score";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { Textarea } from "@/components/ui/input";
-import { addNote } from "@/lib/actions";
+import { addNote, bringBackJob } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE, roleTailoringState } from "@/lib/cv-tailoring";
 import type { getJobDetail } from "@/lib/data";
 import { daysAgo, fitBand, formatDate, formatShortDate, formatTime, formatWeekday, humanize, initials, scoreTone, shortSource, workModeLabel } from "@/lib/format";
 import { JOB_STATUS_LABELS } from "@/lib/job-workflow";
+import { DEFAULT_TIME_ZONE } from "@/lib/time";
+import { inPostingCheckScope, isPostingMoved, postingDayLabel, postingMoveExplanation, postingNotice } from "@/lib/posting-status";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getJobDetail>>>;
 const steps = ["sourced", "to_apply", "applied", "screening", "interviewing", "offer"] as const;
@@ -35,18 +37,26 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const hasActiveRequest = watchedRequests.some((request) => request.status === "open" || request.status === "in_progress");
   const hasRunningRequest = watchedRequests.some((request) => request.status === "in_progress" && !interruptedRequests.has(request.id));
   const latestMove = data.history[0];
-  const canUndo = Boolean(latestMove?.fromStatus && latestMove.toStatus === job.status);
+  const canUndo = Boolean(latestMove?.fromStatus && latestMove.fromStatus !== "archived" && latestMove.toStatus === job.status);
   const tone = scoreTone(job.fitScore);
-  const facts = [
+  const now = new Date();
+  const zone = timeZone ?? DEFAULT_TIME_ZONE;
+  const assistant = data.workspace.assistantLabel;
+  const moved = isPostingMoved(job);
+  const moveExplanation = postingMoveExplanation(job, now, zone, assistant);
+  const posting = postingNotice(job, now, zone);
+  const broughtBack = job.postingBroughtBackAt && inPostingCheckScope(job) ? `Brought back ${postingDayLabel(job.postingBroughtBackAt, now, zone)}. ${assistant} will not move it again.` : null;
+  const facts: { k: string; v: string | null; warn?: boolean }[] = [
     { k: "Location", v: job.location },
     { k: "Work mode", v: workModeLabel(job.workMode) },
     { k: "Salary", v: job.salaryText },
     { k: "Posted", v: job.postedAt ? formatDate(job.postedAt) : null },
     { k: "Found", v: `${formatDate(job.discoveredAt)} · ${shortSource(job.source)}` },
+    { k: "Posting", v: posting?.text ?? null, warn: posting?.warn },
     { k: "Best CV", v: data.cv?.name ?? null },
   ].filter((fact) => fact.v);
   const timeline = [
-    ...data.history.map((item) => ({ id: item.id, date: item.createdAt, text: `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${JOB_STATUS_LABELS[item.toStatus]}${item.note ? ` · ${item.note}` : ""}` })),
+    ...data.history.map((item) => ({ id: item.id, date: item.createdAt, text: item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${JOB_STATUS_LABELS[item.toStatus]}${item.note ? ` · ${item.note}` : ""}` })),
     ...data.activity.filter((item) => item.type !== "status_changed" && item.type !== "request_created").map((item) => ({ id: item.id, date: item.createdAt, text: item.type === "note_added" ? String(item.payload?.note ?? item.message) : item.message })),
   ].sort((a, b) => +new Date(b.date) - +new Date(a.date));
   const suggestions = [
@@ -71,16 +81,23 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
         <Score value={job.fitScore} size="lg" />
       </div>
       <div className="cluster" style={{ marginTop: 12 }}>
-        <span className={`pill ${["rejected", "withdrawn", "archived", "irrelevant"].includes(job.status) ? "" : job.status === "offer" ? "good" : "brand"}`}>{JOB_STATUS_LABELS[job.status]}</span>
+        <span className={`pill ${["rejected", "withdrawn", "archived", "irrelevant"].includes(job.status) ? "" : job.status === "offer" ? "good" : "brand"}`}>{moved ? "Closed" : JOB_STATUS_LABELS[job.status]}</span>
         {job.fitScore != null && <span className={`pill ${tone === "low" ? "" : tone}`}>{fitBand(job.fitScore)}</span>}
         {job.workMode && <span className="pill outline">{workModeLabel(job.workMode)}</span>}
         {company.tier === "a" && <span className="pill night">Priority</span>}
         {job.analysisStatus !== "complete" && <span className="pill warn">{job.analysisStatus === "failed" ? "Analysis failed" : "Analysis pending"}</span>}
       </div>
       {stepIndex >= 0 && <div className="status-steps" style={{ marginTop: 14 }} aria-label={`Stage ${stepIndex + 1} of ${steps.length}`}>{steps.map((step, index) => <i key={step} className={index < stepIndex ? "done" : index === stepIndex ? "current" : ""} />)}</div>}
-      <div style={{ marginTop: 14 }}>
+      {moved ? <div style={{ marginTop: 14 }}>
+        <p className="muted small">{moveExplanation}</p>
+        <div className="btn-row" style={{ marginTop: 12 }}>
+          <form action={bringBackJob}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-secondary" pendingLabel="Bringing back…"><RotateCcw aria-hidden />Bring back</SubmitButton></form>
+          {job.postingMovedReason === "not_seen_open" && <a className="btn btn-ghost" href={job.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden />Open posting</a>}
+        </div>
+      </div> : <div style={{ marginTop: 14 }}>
+        {broughtBack && <p className="muted small" style={{ marginBottom: 12 }}>{broughtBack}</p>}
         <JobActions jobId={job.id} title={job.title} company={company.name} status={job.status} untriaged={!job.triagedAt && job.status === "sourced"} canUndo={canUndo} tailoring={tailoring} canTailor={data.hasCv} assistantLabel={data.assistantStatus.assistantLabel} rejection={data.rejection} timeZone={timeZone} />
-      </div>
+      </div>}
     </section>
 
     {(positives.length > 0 || concerns.length > 0) && <section className="section">
@@ -90,7 +107,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
       </div>
     </section>}
 
-    {facts.length > 0 && <section className="section card card-pad"><div className="facts">{facts.map((fact) => <div className="fact" key={fact.k}><div className="k">{fact.k}</div><div className="v">{fact.v}</div></div>)}</div></section>}
+    {facts.length > 0 && <section className="section card card-pad"><div className="facts">{facts.map((fact) => <div className="fact" key={fact.k}><div className="k">{fact.k}</div><div className={`v ${fact.warn ? "warn" : ""}`}>{fact.v}</div></div>)}</div></section>}
 
     <section className="section">
       <div className="section-head"><h2>Ask assistant</h2></div>

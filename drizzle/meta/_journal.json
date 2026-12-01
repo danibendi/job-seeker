@@ -155,6 +155,13 @@
       "when": 1796082872620,
       "tag": "0021_cv_tailoring_task",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796155755440,
+      "tag": "0022_posting_checks",
+      "breakpoints": true
     }
   ]
 }

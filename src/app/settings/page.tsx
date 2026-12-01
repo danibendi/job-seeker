@@ -15,6 +15,8 @@ import { timeZoneOptions } from "@/lib/time";
 
 export const metadata: Metadata = { title: "Settings" };
 export const dynamic = "force-dynamic";
+// Search now runs the posting re-check after responding, inside this limit.
+export const maxDuration = 60;
 
 const TABS = [
   { id: "general", label: "General" },
