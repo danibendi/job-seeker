@@ -765,7 +765,7 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_metrics", {
     title: "Get metrics",
-    description: "Return funnel, applications and targets for a week (any yyyy-mm-dd date, normalised to its Monday in the workspace time zone) or the current week, as Insights shows them. applications_target is the applications goal in force (null when none or 0). target is the stored weekly target row in force, including conversationsTarget; its applicationsTarget may be 0, which means no applications goal.",
+    description: "Return applications, targets and feedback for a week (any yyyy-mm-dd date, normalised to its Monday in the workspace time zone) or the current week, as Insights shows them, plus the funnel. funnel counts all jobs by their current status now; it is not historical for the requested week. applications_target is the applications goal in force (null when none or 0). target is the stored weekly target row in force, including conversationsTarget; its applicationsTarget may be 0, which means no applications goal.",
     inputSchema: z.object({ week: z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2999-12-31", "Week must fall between 2000 and 2999.").optional() }),
   }, async (input) => {
     const timeZone = await getAppTimeZone();
