@@ -61,7 +61,13 @@ request = urllib.request.Request(
 )
 with urllib.request.urlopen(request, timeout=30) as response:
     raw = response.read().decode()
-saved = "isError" not in raw or '"isError":false' in raw.replace(" ", "")
+# The stateless MCP server answers in JSON or a server-sent-event envelope.
+if raw.lstrip().startswith("{"):
+    envelope = json.loads(raw)
+else:
+    envelope = next(json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: "))
+result = envelope.get("result")
+saved = "error" not in envelope and isinstance(result, dict) and not result.get("isError")
 emit({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": "save_cv_tailoring", "status": "completed" if saved else "failed"}})
 emit({"type": "turn.completed", "usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}})
 output = sys.argv[sys.argv.index("--output-last-message") + 1]

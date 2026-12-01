@@ -63,8 +63,11 @@ export default async function HomePage() {
         {data.failedRequests.map((request) => <div className="row" key={request.id} style={{ alignItems: "flex-start" }}>
           <span className="menu-icon" style={{ background: "var(--bad-soft)", color: "var(--bad-ink)" }}><MessageCircleWarning aria-hidden /></span>
           <span style={{ minWidth: 0 }}>
-            {request.purpose === CV_TAILORING_PURPOSE && request.jobId
-              ? <Link href={`/jobs/${request.jobId}`} style={{ display: "block", minWidth: 0 }}><span className="title truncate">{data.workspace.assistantLabel} could not prepare CV changes</span><span className="meta truncate">{[request.jobTitle, request.company].filter(Boolean).join(" · ")}</span></Link>
+            {request.purpose === CV_TAILORING_PURPOSE
+              ? (() => {
+                const text = <><span className="title truncate">{data.workspace.assistantLabel} could not prepare CV changes</span><span className="meta truncate">{[request.jobTitle, request.company].filter(Boolean).join(" · ") || "The role was removed"}</span></>;
+                return request.jobId ? <Link href={`/jobs/${request.jobId}`} style={{ display: "block", minWidth: 0 }}>{text}</Link> : text;
+              })()
               : <><span className="title truncate">{data.workspace.assistantLabel} could not answer</span><span className="meta truncate">{request.text}</span></>}
             <span className="cluster" style={{ gap: 4, marginTop: 8 }}>
               <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>

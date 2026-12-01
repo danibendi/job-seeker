@@ -941,20 +941,18 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
 export async function retryAgentTask(taskId: string, now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const retryableStatuses = ["failed", "waiting_for_user", "cancelled"] as const;
-    // CV tailoring obeys one run per role whichever screen retries it. The role
-    // lock comes before the task row, as in every other tailoring path.
-    const [peek] = await store.select({ kind: agentTasks.kind, payload: agentTasks.payload, requestId: agentTasks.requestId }).from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1);
-    const tailoringJobId = peek?.kind === "cv_tailor" && typeof peek.payload.jobId === "string" ? peek.payload.jobId : null;
-    if (tailoringJobId) {
-      await lockRoleTailoring(store, tailoringJobId);
-      const blocker = await roleTailoringBlocker(store, tailoringJobId, { requestId: peek?.requestId });
-      if (blocker) throw new Error(`${blocker}; this run cannot be retried`);
-    }
     const [current] = await store.select().from(agentTasks).where(and(
       eq(agentTasks.id, taskId),
       inArray(agentTasks.status, [...retryableStatuses]),
     )).limit(1).for("update");
     if (!current) throw new Error("Only a failed, cancelled or waiting task can be retried");
+    // CV tailoring obeys one run per role whichever screen retries it. Lock order
+    // matches the worker's save: task row, then role lock, then request row.
+    if (current.kind === "cv_tailor" && typeof current.payload.jobId === "string") {
+      await lockRoleTailoring(store, current.payload.jobId);
+      const blocker = await roleTailoringBlocker(store, current.payload.jobId, { requestId: current.requestId });
+      if (blocker) throw new Error(`${blocker}; this run cannot be retried`);
+    }
     if (isSupersededAgentTaskCheckpoint(current.checkpoint, current.id)) {
       throw new Error("This task was superseded and cannot be retried; start a new search under the current settings");
     }

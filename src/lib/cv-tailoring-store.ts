@@ -10,11 +10,12 @@ type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 /**
  * Serializes everything that can start or publish CV tailoring for one role:
  * Tailor my CV, request and task retries, the worker's save and owner MCP
- * proposals. Take it before any row lock. The id is canonicalized so differently
- * spelled UUIDs share one lock.
+ * proposals. Take it after the task row (when there is one) and before the
+ * request and CV rows. Differently spelled UUIDs share one lock.
  */
 export async function lockRoleTailoring(tx: Tx, jobId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${jobId.toLowerCase()}`}))`);
+  // Postgres normalizes every accepted UUID spelling (case, hyphens, braces) to one text form.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('cv-tailoring:' || ${jobId}::uuid::text))`);
 }
 
 /**

@@ -407,10 +407,10 @@ export async function retryRequest(form: FormData) {
   const requestId = required(form, "requestId");
   let jobId: string | null = null;
   await getDb().transaction(async (tx) => {
-    // Lock order matches task retries and workers: role lock, then task row, then request row.
+    // Lock order matches the worker's save and task retries: task row, then role lock, then request row.
     const [peek] = await tx.select({ purpose: requests.purpose, jobId: requests.jobId }).from(requests).where(eq(requests.id, requestId)).limit(1);
-    if (peek?.purpose === CV_TAILORING_PURPOSE && peek.jobId) await lockRoleTailoring(tx, peek.jobId);
     const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.requestId, requestId)).orderBy(desc(agentTasks.createdAt)).limit(1).for("update");
+    if (peek?.purpose === CV_TAILORING_PURPOSE && peek.jobId) await lockRoleTailoring(tx, peek.jobId);
     const [request] = await tx.select().from(requests).where(eq(requests.id, requestId)).for("update").limit(1);
     if (!request || request.status !== "failed") return;
     if (request.purpose === CV_TAILORING_PURPOSE && request.jobId) {

@@ -23,7 +23,7 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `cv_tailor`. The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `cv_tailor`. An app older than CV tailoring rejects a whole claim that names `cv_tailor`, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include it. The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does.
 
 Idle response:
 
