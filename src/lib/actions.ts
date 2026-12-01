@@ -94,13 +94,15 @@ async function currentTimeZone(tx: Tx) {
 const REVIEWABLE_SETTING_KEYS = ["minimumFitScore", "targetRoles", "languages", "excludedCompanies", "excludedKeywords", "notesMd", "locations", "workModes", "remote"] as const;
 
 async function persistSettings(tx: Tx, patch: Partial<SearchSettingsValues>, pace?: { applicationsTarget: number; conversationsTarget: number }, message = "Updated search settings.") {
-  const merged = { ...(await lockSearchSettings(tx)), ...patch };
   // Undo restores the values from before a review only until the next Search or
   // Where save, even one that ends on the applied values again. Apply and Undo
-  // record their own state after this write.
+  // record their own state after this write. Lock order everywhere: review rows
+  // before the settings row (Apply and Undo lock their review first), so this
+  // update runs before the settings lock.
   if (REVIEWABLE_SETTING_KEYS.some((key) => key in patch)) {
     await tx.update(searchReviews).set({ appliedHash: null, updatedAt: new Date() }).where(and(eq(searchReviews.status, "applied"), isNotNull(searchReviews.appliedHash)));
   }
+  const merged = { ...(await lockSearchSettings(tx)), ...patch };
   const now = new Date();
   const timeZone = await currentTimeZone(tx);
   await tx.insert(searchSettings).values({ id: WORKSPACE_ID, ...merged, updatedAt: now }).onConflictDoUpdate({ target: searchSettings.id, set: { ...merged, updatedAt: now } });
