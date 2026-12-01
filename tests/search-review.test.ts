@@ -77,6 +77,8 @@ describe("search review proposals", () => {
     expect(describeReviewChange(change)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager" });
     const [withAddition] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Principal Service Designer", "Design Program Manager", "Product Operations Lead"], reason: "New order and a new role." }]);
     expect(describeReviewChange(withAddition)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager, Product Operations Lead" });
+    const [addedFirst] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Product Operations Lead", "Design Program Manager", "Principal Service Designer"], reason: "New role first." }]);
+    expect(describeReviewChange(addedFirst)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Product Operations Lead, Design Program Manager, Principal Service Designer" });
   });
 
   it("shows list changes as kept, removed and added values", () => {

@@ -366,10 +366,11 @@ export function describeReviewChange(change: Pick<ReviewChange, "field" | "curre
     ...before.map((text): ReviewChip => ({ text, tone: afterSet.has(text) ? "keep" : "drop" })),
     ...after.filter((text) => !beforeSet.has(text)).map((text): ReviewChip => ({ text, tone: "add" })),
   ];
-  // Kept values in a new order: chips follow the old order and would hide it, so show both lists.
-  const keptBefore = before.filter((text) => afterSet.has(text));
-  const keptAfter = after.filter((text) => beforeSet.has(text));
-  if (keptBefore.join("\u0001") !== keptAfter.join("\u0001")) return { kind: "text", from: before.join(", "), to: after.join(", ") };
+  // Chips read as the old order with additions at the end. When the saved list
+  // has any other order (kept values moved, or additions before or between
+  // them), show both full lists instead so the card matches what Apply saves.
+  const chipOrder = [...before.filter((text) => afterSet.has(text)), ...after.filter((text) => !beforeSet.has(text))];
+  if (chipOrder.join("\u0001") !== after.join("\u0001")) return { kind: "text", from: before.join(", "), to: after.join(", ") };
   return { kind: "list", chips };
 }
 
