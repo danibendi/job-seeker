@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -39,6 +39,10 @@ import { MAX_OWNER_MCP_BODY_BYTES, toolInputLimit } from "@/lib/mcp-limits";
 import { makeDedupeKey } from "@/lib/format";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { aggregateFeedbackReasons } from "@/lib/feedback-summary";
+import { countApplicationsByWeek, isoWeekStart } from "@/lib/data-extra";
+import { getAppTimeZone } from "@/lib/data";
+import { startOfWeek } from "@/lib/time";
+import { addDays, targetForWeek } from "@/lib/weekly-progress";
 import { availableJobTransitions, canTransitionJob } from "@/lib/job-workflow";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { loadEffectiveSearchPolicy } from "@/lib/search-settings-store";
@@ -775,17 +779,20 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_metrics", {
     title: "Get metrics",
-    description: "Return funnel and target metrics for a week or the current week.",
-    inputSchema: z.object({ week: z.string().optional() }),
+    description: "Return applications, targets and feedback for a week (a yyyy-mm-dd date from 2000-01-01 to 2999-12-31, normalised to its Monday in the workspace time zone) or the current week, as Insights shows them, plus the funnel. funnel counts all jobs by their current status now; it is not historical for the requested week. applications_target is the applications goal in force (null when none or 0). target is the stored weekly target row in force, including conversationsTarget; its applicationsTarget may be 0, which means no applications goal.",
+    inputSchema: z.object({ week: z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2999-12-31", "Week must fall between 2000 and 2999.").optional() }),
   }, async (input) => {
-    const week = input.week ?? new Date(Date.now() - ((new Date().getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+    const timeZone = await getAppTimeZone();
+    const week = input.week ? startOfWeek(new Date(`${input.week}T12:00:00Z`), "UTC") : startOfWeek(new Date(), timeZone);
+    const end = addDays(week, 7);
     const db = getDb();
-    const [funnel, target, feedbackMix] = await Promise.all([
+    const [funnel, targets, applications, feedbackMix] = await Promise.all([
       db.select({ status: jobs.status, count: sql<number>`count(*)::int` }).from(jobs).groupBy(jobs.status),
-      db.select().from(weeklyTargets).where(eq(weeklyTargets.weekStart, week)).limit(1),
-      db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(gte(feedback.createdAt, new Date(`${week}T00:00:00Z`))).groupBy(feedback.verdict),
+      db.select({ id: weeklyTargets.id, weekStart: isoWeekStart, applicationsTarget: weeklyTargets.applicationsTarget, conversationsTarget: weeklyTargets.conversationsTarget }).from(weeklyTargets).where(lte(weeklyTargets.weekStart, week)).orderBy(desc(weeklyTargets.weekStart)).limit(1),
+      countApplicationsByWeek(db, week, end, timeZone),
+      db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(and(gte(feedback.createdAt, sql`(${week}::date::timestamp at time zone ${timeZone})`), lt(feedback.createdAt, sql`(${end}::date::timestamp at time zone ${timeZone})`))).groupBy(feedback.verdict),
     ]);
-    return result({ week, target: target[0] ?? null, funnel, feedback: feedbackMix });
+    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] ?? null, funnel, feedback: feedbackMix });
   });
 }, { serverInfo: { name: "jobhunt", version: "1.0.0" }, ...toolInputLimit });
 
