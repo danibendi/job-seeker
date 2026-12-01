@@ -38,6 +38,7 @@ import {
   type SearchExecutionSnapshot,
 } from "@/lib/agent-task-contract";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
+import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
@@ -285,6 +286,34 @@ export async function enqueueQuestionTask(input: {
     await emitTaskEvent(store, "owner", "request_created", { request_id: request.id, task_id: enqueued.task.id, text: input.text, job_id: input.jobId ?? null }, "Queued a question for an agent.");
     return { ...enqueued, request };
   });
+}
+
+/**
+ * Queues one CV tailoring run for a role. The request row carries the role and the
+ * waiting, failed and retry states; the task's payload names the CV to copy.
+ */
+export async function enqueueCvTailoringTask(input: {
+  text: string;
+  jobId: string;
+  cvVariantId: string;
+  payload?: AgentTaskPayload;
+  executor?: AgentTaskExecutor;
+}, tx?: AgentTaskTransaction) {
+  return inTransaction(tx, async (store) => {
+    const payload = { ...(input.payload ?? {}), jobId: input.jobId, cvVariantId: input.cvVariantId };
+    const [request] = await store.insert(requests).values({ text: input.text, jobId: input.jobId, purpose: CV_TAILORING_PURPOSE, payload }).returning();
+    const enqueued = await enqueueAgentTaskInTransaction(store, { requestId: request.id, kind: "cv_tailor", executor: input.executor ?? "unassigned", dedupeKey: `cv-tailor:${request.id}`, payload });
+    await emitTaskEvent(store, "owner", "request_created", { request_id: request.id, task_id: enqueued.task.id, text: input.text, job_id: input.jobId, purpose: CV_TAILORING_PURPOSE }, "Asked for CV changes for this role.");
+    return { ...enqueued, request };
+  });
+}
+
+/** The outcome the task tool recorded for a CV tailoring attempt, if any. */
+export function cvTailoringOutcome(checkpoint: AgentTaskCheckpoint) {
+  const value = jsonRecord(jsonRecord(checkpoint._server).cvTailoring);
+  if (value.outcome === "proposed" && typeof value.tailoringId === "string") return { outcome: "proposed" as const, tailoringId: value.tailoringId, summary: typeof value.summary === "string" ? value.summary : "" };
+  if (value.outcome === "no_changes" && typeof value.reason === "string") return { outcome: "no_changes" as const, reason: value.reason };
+  return null;
 }
 
 export async function enqueueLinkedInEvaluationTask(input: {
@@ -552,7 +581,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_continuation") ? { linkedin_continuation: existing.result.linkedin_continuation } : {}),
           }
-        : result;
+        : existing.kind === "cv_tailor" ? { ...result, cv_tailoring: existing.result?.cv_tailoring } : result;
       if (existing.resultHash !== stableJsonHash(replayResult)) throw new Error("Task was already completed with a different result");
       return { task: publicTask(existing), replayed: true };
     }
@@ -567,6 +596,14 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     }
 
     let storedResult = result;
+    let tailoring: ReturnType<typeof cvTailoringOutcome> = null;
+    if (current.kind === "cv_tailor") {
+      tailoring = cvTailoringOutcome(current.checkpoint);
+      // A run that ends without saving has produced nothing the owner can review.
+      // Record it as a failed attempt now rather than leaving the lease to expire.
+      if (!tailoring) return { task: await failAgentTask(taskId, grant, "The assistant finished without saving CV changes.", { retryable: true, now }, store), replayed: false };
+      storedResult = { ...result, cv_tailoring: tailoring };
+    }
     if (current.kind === "search") {
       const [[counts], coverage] = await Promise.all([
         store.select({
@@ -608,7 +645,15 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     const continuing = (storedResult.linkedin_continuation as { resume?: boolean } | undefined)?.resume === true;
-    if (updated.requestId) await store.update(requests).set({ status: continuing ? "in_progress" : "answered", responseMd: requestResponse(storedResult), errorMd: null, answeredAt: continuing ? null : now, updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId && tailoring) {
+      // The role reads its CV state from the request; the server-recorded outcome is authoritative.
+      await store.update(requests).set({
+        status: "answered",
+        responseMd: tailoring.outcome === "proposed" ? tailoring.summary || "Prepared CV changes to review." : tailoring.reason,
+        payload: sql`${requests.payload} || ${JSON.stringify(tailoring.outcome === "proposed" ? { outcome: "proposed", tailoringId: tailoring.tailoringId } : { outcome: "no_changes", reason: tailoring.reason })}::jsonb`,
+        errorMd: null, answeredAt: now, updatedAt: now,
+      }).where(eq(requests.id, updated.requestId));
+    } else if (updated.requestId) await store.update(requests).set({ status: continuing ? "in_progress" : "answered", responseMd: requestResponse(storedResult), errorMd: null, answeredAt: continuing ? null : now, updatedAt: now }).where(eq(requests.id, updated.requestId));
     const partialSearch = updated.kind === "search" && isPartialSearchResult(storedResult);
     await emitTaskEvent(
       store,

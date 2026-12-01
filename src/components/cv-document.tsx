@@ -10,12 +10,21 @@ import { Textarea } from "@/components/ui/input";
 type Change = { id: string; current: string; proposed: string; decision: "pending" | "accepted" | "rejected" };
 type Variant = { id: string; slug: string; version: number };
 
-export function CvDocument({ variant, blocks, changes }: { variant: Variant; blocks: CvBlock[]; changes: Change[] }) {
+type Highlight = "pending" | "accepted" | "";
+
+/**
+ * Renders a CV. With `highlights` (one per block, located by change id) the
+ * document is a read-only role copy; otherwise blocks are editable and pending
+ * proposals are found by their quoted wording.
+ */
+export function CvDocument({ variant, blocks, changes, highlights }: { variant: Variant; blocks: CvBlock[]; changes: Change[]; highlights?: Highlight[] }) {
   const [editing, setEditing] = useState<{ index: number; raw: string } | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
-  function highlight(raw: string) {
+  const readOnly = Boolean(highlights);
+  function highlight(raw: string, index: number): Highlight {
+    if (highlights) return highlights[index] ?? "";
     const change = changes.find((item) => item.decision !== "rejected" && item.current && raw.includes(item.current.trim()));
     if (!change) return "";
     return change.decision === "accepted" ? "accepted" : "pending";
@@ -34,9 +43,9 @@ export function CvDocument({ variant, blocks, changes }: { variant: Variant; blo
   }
 
   const occurrence = editing ? blocks.slice(0, editing.index).filter((block) => block.raw === editing.raw).length : 0;
-  const editable = (index: number, block: CvBlock, className: string, children: React.ReactNode) => (
-    <button type="button" key={index} className={`cv-block editable ${className} ${highlight(block.raw)}`} onClick={() => setEditing({ index, raw: block.raw })} title="Tap to edit">{children}</button>
-  );
+  const editable = (index: number, block: CvBlock, className: string, children: React.ReactNode) => readOnly
+    ? <div key={index} className={`cv-block ${className} ${highlight(block.raw, index)}`}>{children}</div>
+    : <button type="button" key={index} className={`cv-block editable ${className} ${highlight(block.raw, index)}`} onClick={() => setEditing({ index, raw: block.raw })} title="Tap to edit">{children}</button>;
 
   let sectionOpen = false;
   const elements: React.ReactNode[] = [];

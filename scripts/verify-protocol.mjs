@@ -145,6 +145,32 @@ try {
  check(duplicate.job_id===job.job_id,'owner write is idempotent for same job');
  const [{total}]=await db`select count(*)::int total from jobs`;
  check(total===1,'repeated write produced exactly one job');
+ // CV tailoring: the proposal is fenced to the attempt, quotes the CV exactly, and leaves the CV variant untouched.
+ const cvText='# Synthetic Person\n\n## Profile\n\nSynthetic programme lead for verification only.';
+ const [cv]=await db`insert into cv_variants(slug,name,content_md) values(${'verification-'+marker},'Synthetic CV',${cvText}) returning id,version`;
+ const [tailorRequest]=await db`insert into requests(text,job_id,purpose,payload) values('Tailor my CV for the synthetic role',${job.job_id},'cv_tailoring','{}') returning id`;
+ const [tailorTask]=await db`insert into agent_tasks(kind,executor,request_id,dedupe_key,payload) values('cv_tailor',${executor},${tailorRequest.id},${'verification:'+randomUUID()},${JSON.stringify({candidateId:workspace.candidate_id,jobId:job.job_id,cvVariantId:cv.id})}::jsonb) returning id`;
+ check((await claim()).data.task===null,'a question-only worker never receives CV tailoring');
+ const firstGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['cv_tailor']})).data;
+ check(firstGrant.task?.id===tailorTask.id,'CV tailoring task claimed by kind');
+ const tailorContext=await mcp('get_task_context',{task_id:tailorTask.id,attempt:firstGrant.task.attemptCount},firstGrant.claim_token,'/api/worker/mcp');
+ check(!tailorContext.error&&JSON.stringify(tailorContext).includes('Synthetic programme lead'),'tailoring context carries the CV to change');
+ const skipped=await operation(tailorTask.id,'complete',firstGrant.claim_token,{result:{summary:'Skipped the save'}});
+ check(skipped.status===200&&skipped.data.task?.status==='queued','finishing without a saved proposal counts as a failed attempt and is retried');
+ const tailorGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['cv_tailor']})).data;
+ check(tailorGrant.task?.id===tailorTask.id&&tailorGrant.task.attemptCount===2,'the retried tailoring attempt is claimed again');
+ const tailorIdentity={task_id:tailorTask.id,attempt:tailorGrant.task.attemptCount};
+ check((await mcp('save_cv_tailoring',{task_id:tailorTask.id,attempt:firstGrant.task.attemptCount,summary_md:'',changes:[],reason:'stale'},firstGrant.claim_token,'/api/worker/mcp')).error,'the earlier attempt cannot save a proposal');
+ const tailorChange={id:'c1',section:'Profile',current:'Synthetic programme lead',proposed:'Synthetic portfolio lead',rationale:'Verification.'};
+ check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'',changes:[{...tailorChange,current:'Wording that is not in the CV'}]},tailorGrant.claim_token,'/api/worker/mcp')).error,'a change quoting missing wording is refused');
+ check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'',changes:[]},tailorGrant.claim_token,'/api/worker/mcp')).error,'no changes without a reason is refused');
+ check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Synthetic proposal.',changes:[tailorChange]},tailorGrant.claim_token,'/api/worker/mcp')).outcome==='saved','proposal saved for the running attempt');
+ check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Synthetic proposal.',changes:[tailorChange]},tailorGrant.claim_token,'/api/worker/mcp')).outcome==='already_saved','identical proposal save replays safely');
+ check((await mcp('save_cv_tailoring',{...tailorIdentity,summary_md:'Another proposal.',changes:[]},tailorGrant.claim_token,'/api/worker/mcp')).error,'a second, different result is refused');
+ check((await operation(tailorTask.id,'complete',tailorGrant.claim_token,{result:{summary:'Saved'}})).status===200,'tailoring completes after its save');
+ const [tailored]=await db`select t.status,t.base_content_md,r.status request_status,r.payload->>'outcome' outcome,v.content_md,v.version from cv_tailorings t join requests r on r.id=t.request_id join cv_variants v on v.id=t.cv_variant_id where t.request_id=${tailorRequest.id}`;
+ check(tailored?.status==='proposed'&&tailored.base_content_md===cvText&&tailored.request_status==='answered'&&tailored.outcome==='proposed','proposal, CV copy and request outcome recorded together');
+ check(tailored.content_md===cvText&&tailored.version===cv.version,'the CV variant itself is unchanged');
  console.log(JSON.stringify({schema:'job-seeker.protocol-verification',at:new Date().toISOString(),status:'passed',checks},null,2));
 } catch(error) {
  console.error(JSON.stringify({status:'failed',checks,error:error instanceof assert.AssertionError?error.message:'Verification operation failed; inspect private server logs.'},null,2));

@@ -72,6 +72,8 @@ class Mcp:
             }
         if name == "save_job":
             return {"outcome": "created"}
+        if name == "save_cv_tailoring":
+            return {"outcome": "saved"}
         raise AssertionError(name)
 
 
@@ -88,6 +90,26 @@ class DirectApiAdapterTest(unittest.TestCase):
         self.assertEqual(result.result["responseMd"], "Prioritize the verified role.")
         self.assertEqual([name for name, _ in mcp.calls], ["get_task_context"])
         self.assertFalse(transport.calls[0]["use_web_search"] if "use_web_search" in transport.calls[0] else False)
+
+    def test_cv_tailoring_saves_the_proposal_through_the_task_tool(self):
+        mcp = Mcp({"cvs": [{"contentMd": "Led a portfolio."}]})
+        change = {"id": "c1", "section": "Profile", "current": "Led a portfolio.", "proposed": "Led a three-country portfolio.", "rationale": "Matches scope."}
+        transport = Transport([{"summary_md": "Leads with scope.", "reason": "", "changes": [change]}])
+        adapter = DirectApiAdapter("https://jobs.example", transport, mcp_factory=lambda *_args: mcp)
+        result = adapter.run(claim("cv_tailor"), Control())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual([name for name, _ in mcp.calls], ["get_task_context", "save_cv_tailoring"])
+        self.assertEqual(mcp.calls[1][1], {"summary_md": "Leads with scope.", "changes": [change]})
+
+    def test_cv_tailoring_with_nothing_to_change_needs_a_reason(self):
+        mcp = Mcp({})
+        adapter = DirectApiAdapter("https://jobs.example", Transport([{"summary_md": "", "reason": "", "changes": []}]), mcp_factory=lambda *_args: mcp)
+        self.assertEqual(adapter.run(claim("cv_tailor"), Control()).status, "failed")
+        self.assertEqual([name for name, _ in mcp.calls], ["get_task_context"])
+        mcp = Mcp({})
+        adapter = DirectApiAdapter("https://jobs.example", Transport([{"summary_md": "", "reason": "it already fits", "changes": []}]), mcp_factory=lambda *_args: mcp)
+        self.assertEqual(adapter.run(claim("cv_tailor"), Control()).status, "succeeded")
+        self.assertEqual(mcp.calls[1], ("save_cv_tailoring", {"summary_md": "", "changes": [], "reason": "it already fits"}))
 
     def test_evaluation_reuses_contract_and_persists_before_success(self):
         packet = context()

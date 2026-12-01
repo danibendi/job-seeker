@@ -50,7 +50,7 @@ export const linkedinSnapshotState = pgEnum("linkedin_snapshot_state", [
   "needs_review",
   "failed_transient",
 ]);
-export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate"]);
+export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor"]);
 export const agentTaskExecutor = pgEnum("agent_task_executor", ["hermes", "codex", "api", "unassigned"]);
 export const agentTaskStatus = pgEnum("agent_task_status", ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"]);
 
@@ -170,9 +170,18 @@ export const cvTailorings = pgTable("cv_tailorings", {
   changes: jsonb("changes").$type<TailoringChange[]>().notNull().default([]),
   status: tailoringStatus("status").notNull().default("proposed"),
   ownerNote: text("owner_note"),
+  /** The request that asked for this proposal; null for proposals written through owner MCP. */
+  requestId: uuid("request_id").references(() => requests.id, { onDelete: "set null" }),
+  /**
+   * The CV text copied when the proposal was saved. The role's CV is this copy
+   * with the accepted changes applied; the CV variant itself is never edited.
+   * Null only for proposals saved before role copies existed.
+   */
+  baseContentMd: text("base_content_md"),
+  sourceVersion: integer("source_version"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   decidedAt: timestamp("decided_at", { withTimezone: true }),
-}, (table) => [index("cv_tailorings_job_idx").on(table.jobId)]);
+}, (table) => [index("cv_tailorings_job_idx").on(table.jobId), index("cv_tailorings_request_idx").on(table.requestId)]);
 
 export const interviews = pgTable("interviews", {
   id: uuid("id").primaryKey().defaultRandom(),

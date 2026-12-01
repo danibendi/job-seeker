@@ -29,6 +29,7 @@ import {
   watchlistItems,
   weeklyTargets,
 } from "@/db/schema";
+import { tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
@@ -293,13 +294,15 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("propose_cv_tailoring", {
     title: "Propose CV tailoring",
-    description: "Propose reviewable changes to a CV variant for one job.",
+    description: "Propose reviewable changes to a CV variant for one job. The CV is copied with the proposal; accepted wording goes into that role's copy, never into the CV variant. Each change quotes current wording found exactly once in the CV and not overlapping another change.",
     inputSchema: z.object({ job_id: z.string().uuid(), cv_variant_slug: z.string(), proposal_md: z.string(), changes: z.array(tailoringChangeSchema) }),
   }, async (input) => {
     const db = getDb();
     const [cv] = await db.select().from(cvVariants).where(eq(cvVariants.slug, input.cv_variant_slug)).limit(1);
     if (!cv) throw new Error("CV variant not found");
-    const [tailoring] = await db.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })) }).returning({ id: cvTailorings.id });
+    const issue = tailoringChangesIssue(cv.contentMd, input.changes);
+    if (issue) throw new Error(issue);
+    const [tailoring] = await db.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
     return result({ tailoring_id: tailoring.id, status: "proposed" });
   });
 

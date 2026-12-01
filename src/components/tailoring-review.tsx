@@ -19,8 +19,8 @@ export function TailoringReview({ tailoring, job, company }: Props) {
     <div className="bar"><i className="good" style={{ width: `${tailoring.changes.length ? (decided / tailoring.changes.length) * 100 : 0}%` }} /></div>
     {tailoring.changes.map((change) => <div className="inset" key={change.id}>
       <div className="overline" style={{ marginBottom: 6 }}>{change.section}</div>
-      <div className="small faint" style={{ textDecoration: change.decision === "accepted" ? "line-through" : "none" }}>{change.current}</div>
-      <div style={{ marginTop: 6, fontWeight: 600, fontSize: 13.5 }}>{change.proposed}</div>
+      <div className="small faint" style={{ textDecoration: change.decision === "accepted" ? "line-through" : "none", whiteSpace: "pre-line" }}>{change.current}</div>
+      <div style={{ marginTop: 6, fontWeight: 600, fontSize: 13.5, whiteSpace: "pre-line" }}>{change.proposed}</div>
       <Disclosure quiet title={<span className="small faint" style={{ fontWeight: 600 }}>Why</span>}><p className="small muted">{change.rationale}</p></Disclosure>
       {change.decision === "pending" && open
         ? <div className="btn-row" style={{ marginTop: 6 }}>

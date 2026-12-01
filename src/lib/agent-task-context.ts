@@ -304,6 +304,16 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
     ];
   }
 
+  if (task.kind === "cv_tailor") {
+    return [
+      COMMON_INSTRUCTIONS[0],
+      "Propose wording changes that make the one CV in cvs fit the role in related_jobs. Reword, reorder or emphasise only what the CV already says. Never add an employer, title, date, number, skill, tool, qualification or achievement that the CV does not already state; when the role asks for something the CV lacks, leave it out.",
+      "Each change quotes current wording copied exactly from that CV's contentMd, as one passage that appears once and does not overlap another change, and gives the replacement, the CV section it is in, and a one-sentence rationale tied to the role. Prefer a few high-value changes; at most 20.",
+      "Save the result with save_cv_tailoring before completing: summary_md is two sentences at most on what the changes do. When nothing is worth changing, send no changes and a reason that completes the sentence \"found nothing to change: …\", for example \"your CV already leads with portfolio leadership\". If the tool rejects a change, correct the quote and save again.",
+      "Do not send messages, apply to jobs, edit any CV or change pipeline status. Only the parent worker completes the task or renews its lease.",
+    ];
+  }
+
   if (task.kind === "linkedin_evaluate") {
     return [
       ...COMMON_INSTRUCTIONS,

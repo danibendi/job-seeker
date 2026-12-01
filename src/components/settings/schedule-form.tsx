@@ -24,6 +24,6 @@ export function ScheduleForm({ schedule: initial, tailorCvSuggestions, timeZone,
       </div>}
       <div><label className="label" htmlFor="max-jobs">Public roles saved per search, at most</label><Input id="max-jobs" name="maxJobs" type="number" inputMode="numeric" min={1} max={100} required defaultValue={schedule.maxJobs} /><p className="small muted" style={{ marginTop: 6 }}>LinkedIn keeps every eligible evaluated role.</p></div>
     </div>
-    <label className="switch-row" style={{ borderTop: 0 }}><span className="switch-text">Prepare CV suggestions for shortlisted roles</span><span className="switch"><input type="checkbox" name="tailorCvSuggestions" defaultChecked={tailorCvSuggestions} /><span /></span></label>
+    <label className="switch-row" style={{ borderTop: 0 }}><span className="switch-text">Suggest the best CV for each role</span><span className="switch"><input type="checkbox" name="tailorCvSuggestions" defaultChecked={tailorCvSuggestions} /><span /></span></label>
   </SaveForm>;
 }

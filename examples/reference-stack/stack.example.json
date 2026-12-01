@@ -35,6 +35,7 @@
     "queueDrainSeconds": 1800,
     "taskKinds": [
       "question",
+      "cv_tailor",
       "search",
       "linkedin_evaluate"
     ]
