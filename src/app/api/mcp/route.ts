@@ -175,8 +175,11 @@ const handler = createMcpHandler((server) => {
           fitScore: null, fitAnalysisMd: null, fitFactors: [], analysisStatus: "pending" as const,
           analysisError: null, recommendedCvVariantId: null,
         } : {}),
-        // A posting check of the old title says nothing about the new one.
-        ...(sameUrl.title !== input.title ? { postingCheckedAt: null, postingCheckResult: null, postingCheckClaimedAt: null } : {}),
+        // A posting check of the old title says nothing about the new one. Compared with the title stored at
+        // update time, so a concurrent rename and check cannot leave a stale result behind.
+        postingCheckedAt: sql`case when ${jobs.title} is distinct from ${input.title} then null else ${jobs.postingCheckedAt} end`,
+        postingCheckResult: sql`case when ${jobs.title} is distinct from ${input.title} then null else ${jobs.postingCheckResult} end`,
+        postingCheckClaimedAt: sql`case when ${jobs.title} is distinct from ${input.title} then null else ${jobs.postingCheckClaimedAt} end`,
       }).where(eq(jobs.id, sameUrl.id));
       return result({ job_id: sameUrl.id, outcome: "updated", analysis_reset: identityChanged });
     }
