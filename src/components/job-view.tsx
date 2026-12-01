@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Check, ChevronRight, ExternalLink, Minus, RotateCcw } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, FileText, Minus, RotateCcw } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
 import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
@@ -94,6 +94,8 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
           <form action={bringBackJob}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-secondary" pendingLabel="Bringing back…"><RotateCcw aria-hidden />Bring back</SubmitButton></form>
           {job.postingMovedReason === "not_seen_open" && <a className="btn btn-ghost" href={job.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden />Open posting</a>}
         </div>
+        {/* A role's CV stays reachable while it is in Closed, as it is for other closed roles. */}
+        {(tailoring.kind === "review" || tailoring.kind === "ready") && <div className="cluster" style={{ marginTop: 10 }}><Link className="btn btn-ghost btn-sm" href={`/cv?tailoring=${tailoring.tailoringId}`}><FileText aria-hidden />{tailoring.kind === "review" ? "Review CV changes" : "CV for this role"}</Link></div>}
       </div> : <div style={{ marginTop: 14 }}>
         {broughtBack && <p className="muted small" style={{ marginBottom: 12 }}>{broughtBack}</p>}
         <JobActions jobId={job.id} title={job.title} company={company.name} status={job.status} untriaged={!job.triagedAt && job.status === "sourced"} canUndo={canUndo} tailoring={tailoring} canTailor={data.hasCv} assistantLabel={data.assistantStatus.assistantLabel} rejection={data.rejection} timeZone={timeZone} />

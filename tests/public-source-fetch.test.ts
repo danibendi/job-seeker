@@ -67,6 +67,8 @@ describe("trusted public source fetch boundaries", () => {
     // A long interstitial behind a same-host redirect is not a closure; an entity-encoded title still matches.
     expect(classifyPostingPage(page(200, `<html><head><title>Example Careers</title></head><body><h1>Verifying you are human</h1><div class="cf-turnstile"></div><p>${"Please wait while we check your connection. ".repeat(60)}</p></body></html>`, true), title)).toBe("unknown");
     expect(classifyPostingPage(page(200, vacancyHtml().replace("<h1>Senior Project Manager</h1>", "<h1>Senior Project Manager &ndash; Payments</h1>"), true), "Senior Project Manager – Payments")).toBe("open");
+    // A Turnstile widget inside an ordinary application form does not make a live posting a challenge page.
+    expect(classifyPostingPage(page(200, vacancyHtml('<form><div class="cf-turnstile" data-sitekey="x"></div><button>Apply now</button></form>')), title)).toBe("open");
     // Refusal words inside a real job title do not hide it.
     expect(classifyPostingPage(page(200, vacancyHtml().replaceAll("Senior Project Manager", "Cookie Policy Manager")), "Cookie Policy Manager")).toBe("open");
     // A page that shows the role, says it is closed and offers no way to apply is closed.

@@ -175,6 +175,8 @@ const handler = createMcpHandler((server) => {
           fitScore: null, fitAnalysisMd: null, fitFactors: [], analysisStatus: "pending" as const,
           analysisError: null, recommendedCvVariantId: null,
         } : {}),
+        // A posting check of the old title says nothing about the new one.
+        ...(sameUrl.title !== input.title ? { postingCheckedAt: null, postingCheckResult: null, postingCheckClaimedAt: null } : {}),
       }).where(eq(jobs.id, sameUrl.id));
       return result({ job_id: sameUrl.id, outcome: "updated", analysis_reset: identityChanged });
     }

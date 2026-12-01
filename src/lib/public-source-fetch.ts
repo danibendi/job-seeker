@@ -306,7 +306,9 @@ export type PostingPage = { status: number; contentType: string; html: string; r
 /** Words that mark a bot wall, sign-in or consent page when they are its title or main heading. */
 const REFUSAL_PAGE = /\b(?:access denied|forbidden|captcha|are you (?:a )?human|verify you are (?:a )?human|verifying you are human|just a moment|checking your browser|security check|enable javascript|unusual traffic|request (?:was )?blocked|attention required|sign in|log in|login|rate limit(?:ed)?|too many requests|cookies?|consent|privacy (?:settings|preferences|choices))\b/i;
 /** Markup that only challenge, bot-check and sign-in pages carry (not the reCAPTCHA many application forms embed). */
-const CHALLENGE_MARKUP = /cf-challenge|challenge-platform|cf-turnstile|px-captcha|_incapsula_|datadome|<input[^>]+type=["']?password/i;
+// Turnstile and reCAPTCHA widgets also sit inside ordinary application forms, so they are not listed;
+// a full-page check still shows as its title or main heading ("Verifying you are human").
+const CHALLENGE_MARKUP = /cf-challenge|challenge-platform|px-captcha|_incapsula_|datadome|<input[^>]+type=["']?password/i;
 /** Ways a live vacancy lets someone apply. */
 /**
  * A working way to apply: an Apply link, button or submit control, an apply URL, or an upload
