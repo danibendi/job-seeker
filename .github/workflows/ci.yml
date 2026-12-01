@@ -37,3 +37,39 @@ jobs:
           AUTH_PASSWORD_HASH: $2b$12$00000000000000000000000000000000000000000000000000000
           SESSION_SECRET: ci-only-session-secret-with-at-least-32-characters
           COMPASS_WORKERS_JSON: "[]"
+
+  # Drizzle applies every pending migration in one transaction, so a fresh
+  # database exercises combinations an upgraded install never sees. Run the
+  # oldest supported PostgreSQL and the newest, since their enum rules differ.
+  migrate-empty-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        postgres: ["15", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: job_seeker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d job_seeker"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci-only-password@127.0.0.1:5432/job_seeker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run db:migrate
+      # A second run must find nothing left to apply.
+      - run: npm run db:migrate
