@@ -30,6 +30,7 @@ import {
   weeklyTargets,
 } from "@/db/schema";
 import { hasRoleCopy, tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
@@ -305,9 +306,9 @@ const handler = createMcpHandler((server) => {
     const issue = tailoringChangesIssue(cv.contentMd, input.changes);
     if (issue) throw new Error(issue);
     const tailoring = await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${input.job_id}`}))`);
-      const existing = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, input.job_id));
-      if (existing.some((item) => item.status === "proposed" || hasRoleCopy(item))) throw new Error("This role already has CV changes; dismiss them before proposing new ones");
+      await lockRoleTailoring(tx, input.job_id);
+      const blocker = await roleTailoringBlocker(tx, input.job_id.toLowerCase());
+      if (blocker) throw new Error(`${blocker}; dismiss or finish them before proposing new ones`);
       const [created] = await tx.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
       return created;
     });

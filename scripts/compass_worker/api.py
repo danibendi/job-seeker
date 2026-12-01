@@ -430,10 +430,17 @@ class DirectApiAdapter:
         if not isinstance(saved, dict) or saved.get("outcome") not in {"saved", "already_saved"}:
             raise ApiError("Task MCP returned an invalid CV tailoring save")
         checkpoint = {"api": {"kind": "cv_tailor", "runtime": runtime, "changes": len(changes)}}
-        summary = (
-            f"Proposed {len(changes)} CV change{'s' if len(changes) != 1 else ''}"
-            if changes else "Found nothing to change in the CV"
-        )
+        if saved.get("outcome") == "already_saved":
+            # An earlier attempt's result was kept; describe that, not this attempt's output.
+            summary = (
+                "Kept the CV changes an earlier attempt saved" if saved.get("tailoring_id")
+                else "Kept an earlier attempt's finding that nothing needs changing"
+            )
+        else:
+            summary = (
+                f"Proposed {len(changes)} CV change{'s' if len(changes) != 1 else ''}"
+                if changes else "Found nothing to change in the CV"
+            )
         return AdapterResult(
             status="succeeded", summary=summary,
             result={"model_runtime": runtime, "changes": len(changes)},

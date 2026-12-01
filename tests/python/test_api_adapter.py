@@ -101,6 +101,14 @@ class DirectApiAdapterTest(unittest.TestCase):
         self.assertEqual([name for name, _ in mcp.calls], ["get_task_context", "save_cv_tailoring"])
         self.assertEqual(mcp.calls[1][1], {"summary_md": "Leads with scope.", "changes": [change]})
 
+    def test_cv_tailoring_reports_the_kept_result_after_a_recovered_attempt(self):
+        mcp = Mcp({})
+        mcp.call = lambda name, **arguments: (mcp.calls.append((name, arguments)) or ({} if name == "get_task_context" else {"outcome": "already_saved", "tailoring_id": "t1", "note": "kept"}))
+        adapter = DirectApiAdapter("https://jobs.example", Transport([{"summary_md": "", "reason": "fits", "changes": []}]), mcp_factory=lambda *_args: mcp)
+        result = adapter.run(claim("cv_tailor"), Control())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(result.summary, "Kept the CV changes an earlier attempt saved")
+
     def test_cv_tailoring_with_nothing_to_change_needs_a_reason(self):
         mcp = Mcp({})
         adapter = DirectApiAdapter("https://jobs.example", Transport([{"summary_md": "", "reason": "", "changes": []}]), mcp_factory=lambda *_args: mcp)

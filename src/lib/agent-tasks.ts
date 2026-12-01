@@ -39,6 +39,7 @@ import {
 } from "@/lib/agent-task-contract";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
@@ -95,6 +96,10 @@ function requestStatusUnlessSaved(status: "open" | "in_progress" | "failed") {
 }
 function requestErrorUnlessSaved(error: string | null) {
   return sql`case when ${SAVED_OUTCOME} then null else ${error}::text end`;
+}
+/** Leaves a published outcome's timestamp alone, so a late lifecycle write cannot make an old result look newest. */
+function requestUpdatedUnlessSaved(now: Date) {
+  return sql`case when ${SAVED_OUTCOME} then ${requests.updatedAt} else ${now.toISOString()}::timestamptz end`;
 }
 const DEFAULT_EXECUTION_SETTINGS = {
   id: WORKSPACE_ID,
@@ -366,8 +371,8 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     }).where(and(eq(agentTasks.id, task.id), eq(agentTasks.status, "running")));
     if (task.requestId) {
       await tx.update(requests).set(failed
-        ? { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved("Worker lease expired"), updatedAt: now }
-        : { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: now }
+        ? { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved("Worker lease expired"), updatedAt: requestUpdatedUnlessSaved(now) }
+        : { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
@@ -500,7 +505,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         const message = error instanceof Error ? error.message : "LinkedIn browser accounting needs verification";
         await store.update(agentTasks).set({ status: "waiting_for_user", lastError: message, updatedAt: now })
           .where(eq(agentTasks.id, candidate.id));
-        if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: now })
+        if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
           .where(eq(requests.id, candidate.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
       }
@@ -522,7 +527,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
       updatedAt: grantedAt,
     }).where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued"))).returning();
     if (!claimed) return { claim: null, pause: null };
-    if (claimed.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("in_progress"), errorMd: null, updatedAt: grantedAt }).where(eq(requests.id, claimed.requestId));
+    if (claimed.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("in_progress"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(grantedAt) }).where(eq(requests.id, claimed.requestId));
     await emitTaskEvent(store, input.executor === "hermes" ? "assistant" : "system", "agent_task_started", { task_id: claimed.id, kind: claimed.kind, executor: claimed.executor, attempt: claimed.attemptCount }, `Started ${claimed.kind.replaceAll("_", " ")} task.`);
     return { claim: { task: publicTask(claimed), claimToken }, pause: null };
   });
@@ -657,13 +662,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     if (!updated) throw new Error("Task claim is invalid or expired");
     const continuing = (storedResult.linkedin_continuation as { resume?: boolean } | undefined)?.resume === true;
     if (updated.requestId && tailoring) {
-      // The role reads its CV state from the request; the server-recorded outcome is authoritative.
-      await store.update(requests).set({
-        status: "answered",
-        responseMd: tailoring.outcome === "proposed" ? tailoring.summary || "Prepared CV changes to review." : tailoring.reason,
-        payload: sql`${requests.payload} || ${JSON.stringify(tailoring.outcome === "proposed" ? { outcome: "proposed", tailoringId: tailoring.tailoringId } : { outcome: "no_changes", reason: tailoring.reason })}::jsonb`,
-        errorMd: null, answeredAt: now, updatedAt: now,
-      }).where(eq(requests.id, updated.requestId));
+      // save_cv_tailoring already published the outcome to the request; leave its timestamps alone.
     } else if (updated.requestId) await store.update(requests).set({ status: continuing ? "in_progress" : "answered", responseMd: requestResponse(storedResult), errorMd: null, answeredAt: continuing ? null : now, updatedAt: now }).where(eq(requests.id, updated.requestId));
     const partialSearch = updated.kind === "search" && isPartialSearchResult(storedResult);
     await emitTaskEvent(
@@ -856,8 +855,8 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     if (updated.requestId) await store.update(requests).set(retry
-      ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: now }
-      : { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(error), updatedAt: now }
+      ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
+      : { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(error), updatedAt: requestUpdatedUnlessSaved(now) }
     ).where(eq(requests.id, updated.requestId));
     const recovery = jsonRecord(jsonRecord(checkpoint._server).linkedinFailureRecovery);
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", retry ? "agent_task_retry_queued" : "agent_task_failed", {
@@ -891,7 +890,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
-    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", "agent_task_waiting_for_user", { task_id: updated.id, kind: updated.kind }, `${updated.kind.replaceAll("_", " ")} task needs input.`);
     if (options.pauseWorker) {
       // Same transaction as the held task: the worker's next claim already sees it.
@@ -933,7 +932,7 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
   return inTransaction(tx, async (store) => {
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
-    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: now }).where(eq(requests.id, updated.requestId));
+    if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);
   });
@@ -942,6 +941,15 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
 export async function retryAgentTask(taskId: string, now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const retryableStatuses = ["failed", "waiting_for_user", "cancelled"] as const;
+    // CV tailoring obeys one run per role whichever screen retries it. The role
+    // lock comes before the task row, as in every other tailoring path.
+    const [peek] = await store.select({ kind: agentTasks.kind, payload: agentTasks.payload, requestId: agentTasks.requestId }).from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1);
+    const tailoringJobId = peek?.kind === "cv_tailor" && typeof peek.payload.jobId === "string" ? peek.payload.jobId : null;
+    if (tailoringJobId) {
+      await lockRoleTailoring(store, tailoringJobId);
+      const blocker = await roleTailoringBlocker(store, tailoringJobId, { requestId: peek?.requestId });
+      if (blocker) throw new Error(`${blocker}; this run cannot be retried`);
+    }
     const [current] = await store.select().from(agentTasks).where(and(
       eq(agentTasks.id, taskId),
       inArray(agentTasks.status, [...retryableStatuses]),
@@ -981,7 +989,7 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
     if (!updated) throw new Error("Task changed before it could be retried");
     if (updated.requestId) {
       // A dismissed request closes the retry route; the guarded update also loses a race with dismissal.
-      const [reopened] = await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: now })
+      const [reopened] = await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) })
         .where(and(eq(requests.id, updated.requestId), ne(requests.status, "dismissed"))).returning({ id: requests.id });
       if (!reopened) throw new Error("This request was dismissed, so its task cannot be retried");
     }

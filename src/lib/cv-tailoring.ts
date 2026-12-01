@@ -116,6 +116,10 @@ export function roleTailoringState(requests: readonly RoleRequest[], tailorings:
   const kept = [...tailorings].sort((left, right) => +right.createdAt - +left.createdAt).find(hasRoleCopy);
   if (kept) return { kind: "ready", tailoringId: kept.id };
   const latest = tailoringRequests[0];
+  // The proposal and its request are read separately; a save between the two reads
+  // shows the request's outcome first. Trust it rather than offer Tailor my CV.
+  const published = latest?.status === "answered" && latest.payload.outcome === "proposed" && typeof latest.payload.tailoringId === "string" ? latest.payload.tailoringId : null;
+  if (published && !tailorings.some((tailoring) => tailoring.id === published)) return { kind: "review", tailoringId: published };
   if (latest?.status === "failed") return { kind: "failed", requestId: latest.id };
   if (latest?.status === "answered" && latest.payload.outcome === "no_changes") {
     const reason = typeof latest.payload.reason === "string" && latest.payload.reason.trim() ? latest.payload.reason.trim() : latest.responseMd;

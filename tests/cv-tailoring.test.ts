@@ -101,6 +101,10 @@ describe("roleTailoringState", () => {
     expect(roleTailoringState([request("old", "failed", 1), request("new", "dismissed", 5)], [])).toEqual({ kind: "failed", requestId: "old" });
   });
 
+  it("trusts a published proposal that the proposal query has not seen yet", () => {
+    expect(roleTailoringState([request("r", "answered", 1, { outcome: "proposed", tailoringId: "t-new" })], [])).toEqual({ kind: "review", tailoringId: "t-new" });
+  });
+
   it("shows a failure and the reason when nothing needed changing", () => {
     expect(roleTailoringState([request("old", "answered", 1, { outcome: "no_changes", reason: "old" }), request("r", "failed", 2)], [])).toEqual({ kind: "failed", requestId: "r" });
     expect(roleTailoringState([request("r", "answered", 2, { outcome: "no_changes", reason: "your CV already leads with portfolio leadership" })], []))

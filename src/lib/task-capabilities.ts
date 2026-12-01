@@ -3,7 +3,8 @@ import { and, desc, eq, gt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { activityLog, agentTasks, companies, cvTailorings, cvVariants, eventsOutbox, feedback, jobs, linkedinSnapshots, requests, strategySections } from "@/db/schema";
-import { hasRoleCopy, MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { sha256OpaqueToken, stableJsonHash } from "@/lib/agent-task-contract";
 import { buildLinkedinEvaluationContext, buildTaskContextInstructions, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
@@ -205,9 +206,8 @@ export async function saveCvTailoring(task: TaskRow, input: z.infer<typeof cvTai
   const [request] = task.requestId ? await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1) : [];
   if (!request?.jobId) throw new WorkerHttpError("This task has no role to tailor for", 409);
   // The same per-role lock as starting and retrying, so a role never gets two proposals.
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${request.jobId}`}))`);
-  const others = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, request.jobId));
-  if (others.some((tailoring) => tailoring.status === "proposed" || hasRoleCopy(tailoring))) throw new WorkerHttpError("This role already has CV changes; it cannot get another proposal", 409);
+  await lockRoleTailoring(tx, request.jobId);
+  if (await roleTailoringBlocker(tx, request.jobId, { requestId: request.id, ignoreActiveRuns: true })) throw new WorkerHttpError("This role already has CV changes; it cannot get another proposal", 409);
   const cvVariantId = typeof task.payload.cvVariantId === "string" ? task.payload.cvVariantId : null;
   const [cv] = cvVariantId ? await tx.select().from(cvVariants).where(eq(cvVariants.id, cvVariantId)).for("update").limit(1) : [];
   if (!cv) throw new WorkerHttpError("The CV to tailor no longer exists", 409);

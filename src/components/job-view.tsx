@@ -31,8 +31,9 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const tailoring: JobTailoring = tailoringState.kind === "working"
     ? { ...tailoringState, label: tailoringRequest?.status === "in_progress" && !interruptedRequests.has(tailoringRequest.id) ? "CV tailoring in progress" : data.assistantStatus.tailoringWaitLabel }
     : tailoringState;
-  const hasActiveRequest = data.requests.some((request) => request.status === "open" || request.status === "in_progress");
-  const hasRunningRequest = data.requests.some((request) => request.status === "in_progress" && !interruptedRequests.has(request.id));
+  const watchedRequests = [...data.requests, ...data.tailoringRequests];
+  const hasActiveRequest = watchedRequests.some((request) => request.status === "open" || request.status === "in_progress");
+  const hasRunningRequest = watchedRequests.some((request) => request.status === "in_progress" && !interruptedRequests.has(request.id));
   const latestMove = data.history[0];
   const canUndo = Boolean(latestMove?.fromStatus && latestMove.toStatus === job.status);
   const tone = scoreTone(job.fitScore);

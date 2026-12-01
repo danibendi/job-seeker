@@ -309,7 +309,8 @@ export async function getJobDetail(id: string) {
     // Read separately so ordinary questions never push the role's tailoring state out of view.
     db.select().from(requests).where(and(eq(requests.jobId, id), eq(requests.purpose, CV_TAILORING_PURPOSE))).orderBy(desc(requests.updatedAt)).limit(20),
   ]);
-  const inProgressRequestIds = jobRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
+  const watchedRequests = [...jobRequests, ...tailoringRequests.filter((request) => !jobRequests.some((item) => item.id === request.id))];
+  const inProgressRequestIds = watchedRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
   const [requestTasks, { status: assistantStatus }] = await Promise.all([
     inProgressRequestIds.length
       ? db.select({ requestId: agentTasks.requestId, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt })
@@ -318,7 +319,7 @@ export async function getJobDetail(id: string) {
       : Promise.resolve([]),
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
-  const interruptedRequestIds = interruptedRequestIdsFor(jobRequests, requestTasks, now);
+  const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
   return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
 }
 

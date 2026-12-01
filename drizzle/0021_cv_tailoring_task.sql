@@ -13,8 +13,11 @@ CREATE INDEX IF NOT EXISTS "cv_tailorings_request_idx" ON "cv_tailorings" USING 
 -- Earlier "Tailor my CV" buttons queued an ordinary question. Those requests now
 -- belong to CV tailoring. Any still waiting or running would only produce a text
 -- answer, so they stop here and the owner can retry or dismiss them.
+-- Only text the old button wrote for that exact role; anything else stays a question.
 UPDATE "requests" SET "purpose" = 'cv_tailoring'
-  WHERE "purpose" = 'question' AND "job_id" IS NOT NULL AND "text" LIKE 'Tailor my CV for % at %';--> statement-breakpoint
+  FROM "jobs" JOIN "companies" ON "companies"."id" = "jobs"."company_id"
+  WHERE "requests"."purpose" = 'question' AND "requests"."job_id" = "jobs"."id"
+    AND "requests"."text" = 'Tailor my CV for ' || "jobs"."title" || ' at ' || "companies"."name";--> statement-breakpoint
 UPDATE "agent_tasks" SET
     "status" = 'cancelled',
     "claimed_by" = NULL,

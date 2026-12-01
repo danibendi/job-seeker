@@ -44,6 +44,7 @@ import {
 } from "@/lib/interview-workflow";
 import { driveFileId } from "@/lib/cv-document";
 import { CV_TAILORING_PURPOSE, hasRoleCopy } from "@/lib/cv-tailoring";
+import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, normalizeSchedule, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
@@ -366,14 +367,11 @@ export async function requestCvTailoring(form: FormData) {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
   await getDb().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${jobId}`}))`);
+    await lockRoleTailoring(tx, jobId);
     const [row] = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(jobs.id, jobId)).limit(1);
     if (!row) throw new Error("Role not found");
-    const [active] = await tx.select({ id: requests.id }).from(requests).where(and(eq(requests.jobId, jobId), eq(requests.purpose, CV_TAILORING_PURPOSE), inArray(requests.status, ["open", "in_progress"]))).limit(1);
-    if (active) return;
-    const existing = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, jobId));
-    // One round per role: an open proposal or a kept role CV already answers the button.
-    if (existing.some((tailoring) => tailoring.status === "proposed" || hasRoleCopy(tailoring))) return;
+    // One round per role: a run, an open proposal or a kept role CV already answers the button.
+    if (await roleTailoringBlocker(tx, row.job.id)) return;
     const cvVariantId = await tailoringSourceCv(tx, row.job.recommendedCvVariantId);
     const [execution, workspace] = await Promise.all([getAgentExecutionSettings(tx), getWorkspace(tx)]);
     await enqueueCvTailoringTask({ text: `Tailor my CV for ${row.job.title} at ${row.company}`, jobId, cvVariantId, executor: execution.searchExecutor, payload: { candidateId: workspace.candidateId, budgets: { maxDurationSeconds: execution.maxDurationSeconds } } }, tx);
@@ -409,16 +407,15 @@ export async function retryRequest(form: FormData) {
   const requestId = required(form, "requestId");
   let jobId: string | null = null;
   await getDb().transaction(async (tx) => {
+    // Lock order matches task retries and workers: role lock, then task row, then request row.
+    const [peek] = await tx.select({ purpose: requests.purpose, jobId: requests.jobId }).from(requests).where(eq(requests.id, requestId)).limit(1);
+    if (peek?.purpose === CV_TAILORING_PURPOSE && peek.jobId) await lockRoleTailoring(tx, peek.jobId);
+    const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.requestId, requestId)).orderBy(desc(agentTasks.createdAt)).limit(1).for("update");
     const [request] = await tx.select().from(requests).where(eq(requests.id, requestId)).for("update").limit(1);
     if (!request || request.status !== "failed") return;
-    const [task] = await tx.select().from(agentTasks).where(eq(agentTasks.requestId, requestId)).orderBy(desc(agentTasks.createdAt)).limit(1);
     if (request.purpose === CV_TAILORING_PURPOSE && request.jobId) {
-      // One round per role, under the same lock as Tailor my CV and the proposal save:
-      // a role that already has a proposal, its own CV or another run needs no retry.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`cv-tailoring:${request.jobId}`}))`);
-      const existing = await tx.select().from(cvTailorings).where(eq(cvTailorings.jobId, request.jobId));
-      const [otherRun] = await tx.select({ id: requests.id }).from(requests).where(and(eq(requests.jobId, request.jobId), eq(requests.purpose, CV_TAILORING_PURPOSE), inArray(requests.status, ["open", "in_progress"]))).limit(1);
-      if (otherRun || existing.some((tailoring) => tailoring.requestId !== requestId && (tailoring.status === "proposed" || hasRoleCopy(tailoring)))) {
+      // One round per role: a role that already has a proposal, its own CV or another run needs no retry.
+      if (await roleTailoringBlocker(tx, request.jobId, { requestId })) {
         await tx.update(requests).set({ status: "dismissed", updatedAt: new Date() }).where(eq(requests.id, requestId));
         await emitOwnerEvent(tx, "request_dismissed", { request_id: requestId, job_id: request.jobId, purpose: request.purpose, reason: "role_has_cv" }, "Cleared a failed CV tailoring request; the role already has CV changes or another run.", request.jobId);
         jobId = request.jobId;
