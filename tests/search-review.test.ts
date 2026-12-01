@@ -39,6 +39,7 @@ describe("search review proposals", () => {
     expect(() => normalizeReviewValue("workModes", ["remote"])).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("minimumFitScore", 73)).toThrow(/multiple of 5/);
     expect(() => normalizeReviewValue("targetRoles", ["Hybrid\u0000only"])).toThrow(/NUL/);
+    expect(normalizeReviewValue("notesMd", String.raw`Mention the \u0000 escape`)).toBe(String.raw`Mention the \u0000 escape`);
     expect(normalizeReviewValue("locations", [{ city: "Leeds", country: "gb", radiusKm: 999 }])).toEqual([{ city: "Leeds", country: "GB", radiusKm: 500 }]);
   });
 
@@ -74,6 +75,8 @@ describe("search review proposals", () => {
   it("shows a reordered list as before and after instead of unchanged chips", () => {
     const [change] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Principal Service Designer", "Design Program Manager"], reason: "Order of priority." }]);
     expect(describeReviewChange(change)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager" });
+    const [withAddition] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Principal Service Designer", "Design Program Manager", "Product Operations Lead"], reason: "New order and a new role." }]);
+    expect(describeReviewChange(withAddition)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager, Product Operations Lead" });
   });
 
   it("shows list changes as kept, removed and added values", () => {

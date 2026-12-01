@@ -146,8 +146,15 @@ export class ReviewValidationError extends Error {}
 const hasNul = (value: string) => value.includes("\u0000");
 const storableText = (schema: z.ZodString) => schema.refine((value) => !hasNul(value), "Text must not contain a NUL character");
 
+function containsNul(value: unknown): boolean {
+  if (typeof value === "string") return hasNul(value);
+  if (Array.isArray(value)) return value.some(containsNul);
+  if (value && typeof value === "object") return Object.entries(value).some(([key, item]) => hasNul(key) || containsNul(item));
+  return false;
+}
+
 function assertStorable(value: unknown, label: string) {
-  if (JSON.stringify(value)?.includes("\\u0000")) throw new ReviewValidationError(`${label} must not contain a NUL character`);
+  if (containsNul(value)) throw new ReviewValidationError(`${label} must not contain a NUL character`);
 }
 
 function strictList(raw: unknown, limit: number, label: string) {
@@ -359,8 +366,10 @@ export function describeReviewChange(change: Pick<ReviewChange, "field" | "curre
     ...before.map((text): ReviewChip => ({ text, tone: afterSet.has(text) ? "keep" : "drop" })),
     ...after.filter((text) => !beforeSet.has(text)).map((text): ReviewChip => ({ text, tone: "add" })),
   ];
-  // Same values in a new order: chips alone would look unchanged, so show both orders.
-  if (chips.every((chip) => chip.tone === "keep")) return { kind: "text", from: before.join(", "), to: after.join(", ") };
+  // Kept values in a new order: chips follow the old order and would hide it, so show both lists.
+  const keptBefore = before.filter((text) => afterSet.has(text));
+  const keptAfter = after.filter((text) => beforeSet.has(text));
+  if (keptBefore.join("\u0001") !== keptAfter.join("\u0001")) return { kind: "text", from: before.join(", "), to: after.join(", ") };
   return { kind: "list", chips };
 }
 
