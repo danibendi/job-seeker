@@ -36,7 +36,6 @@ async function lockSession(tx: Tx, taskId: string) {
 
 /** Ends a session whose task stopped, whose worker went quiet, or whose window passed, so no stale link survives. */
 async function settleStaleSignin(tx: Tx, now: Date) {
-  await eraseExpiredSigninLink(tx);
   const seen = await readLinkedinConnection(tx);
   if (!seen?.signinTaskId || seen.signinOutcome !== null) return;
   if (!staleSigninOutcome(seen, await signinTask(tx, seen.signinTaskId), now)) return;
@@ -56,6 +55,7 @@ export type LinkedinCard = { state: LinkedinCardState; assistantLabel: string };
 export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | null> {
   const execution = await getAgentExecutionSettings();
   if (!execution.searchSources.includes("linkedin")) return null;
+  await eraseExpiredSigninLink(getDb());
   return getDb().transaction(async (tx) => {
     await settleStaleSignin(tx, now);
     const [row, workspace, [read]] = await Promise.all([
@@ -83,7 +83,8 @@ async function searchWorkerOnline(tx: Tx, executor: string, now: Date) {
  * queued work. One session at a time: pressing again keeps the current one.
  */
 export async function startLinkedinSignin(now = new Date()) {
-  return getDb().transaction(async (tx) => {
+  await eraseExpiredSigninLink(getDb());
+  const outcome = await getDb().transaction(async (tx) => {
     // One start at a time, so two quick presses cannot create two sessions.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`${WORKSPACE_ID}:linkedin-signin-start`}))`);
     const [execution, workspace] = await Promise.all([getAgentExecutionSettings(tx), getWorkspace(tx)]);
@@ -93,12 +94,13 @@ export async function startLinkedinSignin(now = new Date()) {
     const { task: current, row } = seen?.signinTaskId ? await lockSession(tx, seen.signinTaskId) : { task: null, row: await lockLinkedinConnection(tx) };
     if (row.signinOutcome === null && current && (current.status === "queued" || current.status === "running")) return { taskId: current.id, created: false };
     // A browser from the last session may still be running; never start a second one beside it.
+    // Returned, not thrown, so the settlement above still commits.
     if (row.signinCleanupUntil && row.signinCleanupUntil > now) {
       const minutes = Math.max(1, Math.ceil((row.signinCleanupUntil.getTime() - now.getTime()) / 60_000));
-      throw new LinkedinSigninUnavailable(`The last sign-in browser is still closing. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`);
+      return { blocked: `The last sign-in browser is still closing. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.` };
     }
     if (!(await searchWorkerOnline(tx, execution.searchExecutor, now))) {
-      throw new LinkedinSigninUnavailable(`${workspace.assistantLabel} is offline. Try again when it’s back.`);
+      return { blocked: `${workspace.assistantLabel} is offline. Try again when it’s back.` };
     }
     const windowSeconds = signinWindowSeconds();
     const { task } = await enqueueAgentTask({
@@ -118,6 +120,8 @@ export async function startLinkedinSignin(now = new Date()) {
     await tx.insert(activityLog).values({ actor: "owner", type: "linkedin_signin_started", payload: { task_id: task.id }, message: "Started a LinkedIn sign-in." });
     return { taskId: task.id, created: true };
   });
+  if ("blocked" in outcome) throw new LinkedinSigninUnavailable(outcome.blocked);
+  return outcome;
 }
 
 /**

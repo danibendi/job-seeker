@@ -80,9 +80,13 @@ export async function startSigninCleanup(tx: Tx, taskId: string, until: Date, no
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, taskId)));
 }
 
-/** Erase a link whose window has passed, keeping the session for a timely finish. */
-export async function eraseExpiredSigninLink(tx: Tx) {
-  await tx.update(linkedinConnection).set({ signinLiveUrl: null })
+/**
+ * Erase a link whose window has passed, keeping the session for a timely
+ * finish. Run it in its own short transaction: holding the connection lock
+ * while waiting for a task lock would invert the task tools' lock order.
+ */
+export async function eraseExpiredSigninLink(db: ReturnType<typeof getDb>) {
+  await db.update(linkedinConnection).set({ signinLiveUrl: null })
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), sql`${linkedinConnection.signinLiveUrl} is not null`, sql`${linkedinConnection.signinExpiresAt} <= clock_timestamp()`));
 }
 
@@ -128,7 +132,8 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
     if (!accountName) throw new WorkerHttpError("A connected sign-in needs the account name LinkedIn showed", 400);
     // A sign-in seen after the window closed saves nothing. The worker may
     // report a little after the window while it stops the browser.
-    const [onTime] = await tx.select({ ok: sql<boolean>`${linkedinConnection.signinExpiresAt} + make_interval(secs => ${LINKEDIN_SIGNIN_STOP_GRACE_MS / 1_000}) > clock_timestamp()` })
+    // Only an opened window gets the stop grace, as in the reader's settlement.
+    const [onTime] = await tx.select({ ok: sql<boolean>`${linkedinConnection.signinExpiresAt} + case when ${linkedinConnection.signinReadyAt} is null then interval '0' else make_interval(secs => ${LINKEDIN_SIGNIN_STOP_GRACE_MS / 1_000}) end > clock_timestamp()` })
       .from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID));
     if (!onTime?.ok) {
       await endLinkedinSignin(tx, task.id, "expired", now);

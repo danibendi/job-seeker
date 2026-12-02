@@ -381,6 +381,48 @@ class LinkedInAccountTest(unittest.TestCase):
         self.assertNotIn("allowResizing", sent[0])
         self.assertTrue(sent[1]["allowResizing"])
 
+    def test_a_new_sign_in_first_stops_leftover_sign_in_browsers_on_the_profile(self):
+        calls = []
+        listing = {"items": [
+            {"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}},
+            {"id": "search", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin"}},
+            {"id": "other-profile", "profileId": "profile-2", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}},
+        ]}
+
+        def request(method, path, body=None):
+            calls.append((method, path))
+            if method == "GET" and path.startswith("/browsers?"):
+                return listing
+            if method == "GET":
+                return {"status": "stopped"}
+            return {}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual([c for c in calls if c[0] == "PATCH"], [("PATCH", "/browsers/old-signin")])
+
+    def test_an_unconfirmed_leftover_stop_blocks_the_new_browser(self):
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: (
+            {"items": [{"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
+            if path.startswith("/browsers?") else {"status": "active"})
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_a_cancelled_session_allocates_no_browser(self):
+        from scripts.compass_worker.browser import LinkedInBrowser
+        started = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.stop_leftover_signins = lambda: None
+        cloud.start = lambda: started.append(True) or {"id": "x", "cdpUrl": "wss://x", "liveUrl": LIVE}
+        control = Control()
+        control.cancelled = True
+        with self.assertRaises(BrowserError):
+            with LinkedInBrowser(cloud=cloud, control=control):
+                pass
+        self.assertEqual(started, [])
+
     def test_workers_with_a_linkedin_browser_advertise_sign_in(self):
         env = {"BROWSER_USE_API_KEY": "synthetic", "COMPASS_LINKEDIN_PROFILE_ID": "profile-1"}
         with patch.dict(os.environ, env):

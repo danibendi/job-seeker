@@ -134,6 +134,34 @@ class CloudBrowser:
         self.usage = {key: value.get(key) for key in SAFE_USAGE}
         return value
 
+    def stop_leftover_signins(self):
+        """Stop, and confirm stopped, any sign-in browser still running on this profile.
+
+        A worker that crashed, or one cancelled before it noticed, can leave one
+        behind. Two browsers must never share the profile, so a new sign-in
+        starts only after the provider confirms the old ones are gone.
+        """
+        value = self.request("GET", "/browsers?pageSize=100&filterBy=active")
+        items = value.get("items") if isinstance(value, dict) else None
+        if not isinstance(items, list):
+            raise BrowserError("Browser Use returned no browser list")
+        for item in items:
+            if not isinstance(item, dict) or item.get("profileId") != self.profile_id or item.get("status") == "stopped":
+                continue
+            metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            if metadata.get("purpose") != "compass-linkedin-signin":
+                continue
+            browser_id = item.get("id")
+            if not isinstance(browser_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", browser_id):
+                raise CloudLifecycleUncertain("A previous sign-in browser has no usable ID; inspect the provider before retrying")
+            try:
+                self.request("PATCH", "/browsers/" + browser_id, {"action": "stop"})
+                state = self.request("GET", "/browsers/" + browser_id)
+            except BrowserError:
+                raise CloudLifecycleUncertain("A previous sign-in browser did not confirm it stopped", browser_id) from None
+            if not isinstance(state, dict) or state.get("status") != "stopped":
+                raise CloudLifecycleUncertain("A previous sign-in browser did not confirm it stopped", browser_id)
+
     def stop(self):
         if not self.browser_id:
             return self.usage
@@ -201,6 +229,12 @@ class LinkedInBrowser:
     def __enter__(self):
         try:
             if self.cloud:
+                if getattr(self.cloud, "allow_resizing", False):
+                    self.cloud.stop_leftover_signins()
+                # A worker paused between claim and allocation must not start a
+                # browser for a session that was cancelled meanwhile.
+                if self.control and self.control.cancelled:
+                    raise BrowserError("Compass lease lost")
                 session = self.cloud.start()
                 self.endpoint = session["cdpUrl"]
                 self.live_url = session.get("liveUrl")
