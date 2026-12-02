@@ -50,7 +50,7 @@ export const linkedinSnapshotState = pgEnum("linkedin_snapshot_state", [
   "needs_review",
   "failed_transient",
 ]);
-export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor"]);
+export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor", "search_review"]);
 export const agentTaskExecutor = pgEnum("agent_task_executor", ["hermes", "codex", "api", "unassigned"]);
 export const agentTaskStatus = pgEnum("agent_task_status", ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"]);
 
@@ -472,6 +472,27 @@ export const agentTasks = pgTable("agent_tasks", {
   index("agent_tasks_request_idx").on(table.requestId),
   index("agent_tasks_snapshot_idx").on(table.snapshotId),
   index("agent_tasks_parent_idx").on(table.parentTaskId),
+]);
+
+// One career-advisor review of the search settings (DEV-127). The assistant
+// writes only questions and a proposal; applying is the signed-in owner's action.
+export const searchReviews = pgTable("search_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  status: varchar("status", { length: 30 }).notNull().default("questions_pending"),
+  noteMd: text("note_md"),
+  questions: jsonb("questions").$type<Array<Record<string, unknown>>>(),
+  answers: jsonb("answers").$type<Record<string, unknown>>(),
+  changes: jsonb("changes").$type<Array<Record<string, unknown>>>(),
+  basedOnHash: varchar("based_on_hash", { length: 64 }),
+  previousSettings: jsonb("previous_settings").$type<Record<string, unknown>>(),
+  appliedHash: varchar("applied_hash", { length: 64 }),
+  appliedChangeIds: jsonb("applied_change_ids").$type<string[]>(),
+  appliedAt: timestamp("applied_at", { withTimezone: true }),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("search_reviews_status_idx").on(table.status, table.createdAt),
 ]);
 
 export const agentExecutionSettings = pgTable("agent_execution_settings", {

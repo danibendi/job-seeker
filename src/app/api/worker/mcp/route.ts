@@ -15,6 +15,8 @@ import { linkedinIngestBatchSchema } from "@/lib/linkedin-ingestion";
 import { linkedinScanDetailsSchema, linkedinScanPageSchema, linkedinScanPlanSchema, linkedinScanStopSchema } from "@/lib/linkedin-scan-contract";
 import { getOrCreateLinkedinScanState, recordLinkedinScanDetails, recordLinkedinScanPage, recordLinkedinScanStop } from "@/lib/linkedin-scan";
 import { ingestLinkedinBatch, lookupLinkedinJobs } from "@/lib/linkedin-store";
+import { REVIEW_FIELDS, REVIEW_LIMITS } from "@/lib/search-review";
+import { submitSearchReviewProposal, submitSearchReviewQuestions } from "@/lib/search-review-store";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -44,6 +46,28 @@ async function authorized(request: Request) {
           cursor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
         }).safeExtend(taskIdentitySchema.shape),
       }, async (input) => result(await withTask(input, principal, (task, tx) => getTaskContextSection(task, input, tx))));
+      server.registerTool("submit_search_review_questions", {
+        description: `For a search_review task in its questions phase: save ${REVIEW_LIMITS.minQuestions} to ${REVIEW_LIMITS.maxQuestions} tap questions for the owner. Each has a lowercase id, short text, choice one or many, and 2 to ${REVIEW_LIMITS.maxOptions} short options. Changes no settings.`,
+        inputSchema: z.object({
+          questions: z.array(z.object({
+            id: z.string().max(40),
+            text: z.string().max(300),
+            choice: z.enum(["one", "many"]),
+            options: z.array(z.string().max(80)).max(REVIEW_LIMITS.maxOptions),
+          })).max(REVIEW_LIMITS.maxQuestions),
+        }).safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => submitSearchReviewQuestions(task, input.questions, tx))));
+      server.registerTool("submit_search_review_proposal", {
+        description: "For a search_review task in its proposal phase: save proposed setting changes for the owner to accept or skip. Each change names one field, its complete new value and a one-line reason. Values are validated with the Settings rules and limits; values equal to the current setting are dropped. An empty list records that no change is needed. Changes no settings.",
+        inputSchema: z.object({
+          settings_fingerprint: z.string().length(64).describe("request.settingsFingerprint from this task's context; a changed value means the settings were edited and the context must be reloaded"),
+          changes: z.array(z.object({
+            field: z.enum(REVIEW_FIELDS),
+            value: z.union([z.string().max(4_000), z.number(), z.boolean(), z.null(), z.array(z.union([z.string().max(200), z.object({ city: z.string().max(120), country: z.string().max(8), radiusKm: z.number().optional() })])).max(40)]),
+            reason: z.string().max(300),
+          })).max(REVIEW_FIELDS.length),
+        }).safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => submitSearchReviewProposal(task, input.changes, input.settings_fingerprint, tx))));
       server.registerTool("get_task_time", { description: "Get current UTC time immediately before a direct source verification, without reloading task context.", inputSchema: taskIdentitySchema }, async (input) => result(await withTask(input, principal, async (task) => ({ serverNowUtc: new Date().toISOString(), attemptStartedAt: task.startedAt?.toISOString() ?? null }))));
       server.registerTool("verify_public_source", {
         description: "Have Job Seeker independently fetch the exact public employer/ATS URL before save_job. Returns a current server receipt only for public DNS, HTTP 200 static HTML that matches the submitted employer/title, has vacancy-shaped sections and an apply signal, and has no explicit closed/expired/soft-404 signal. This is a fail-closed static HTML check, not proof that an application submission will succeed.",

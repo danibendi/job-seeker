@@ -23,7 +23,7 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `cv_tailor`. An app older than CV tailoring rejects a whole claim that names `cv_tailor`, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include it. The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, `cv_tailor`, and `search_review`. An app older than a kind rejects a whole claim that names it, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include `cv_tailor` (and, for Codex, `search_review`). The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does. `search_review` is opt-in: a claim receives it only when `kinds` names it, so a worker package older than that kind never claims it. Omitting `kinds` claims every other kind.
 
 Idle response:
 
@@ -128,6 +128,7 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
 - `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;
 - `save_cv_tailoring` for a `cv_tailor` task's proposal.
+- `submit_search_review_questions` and `submit_search_review_proposal` for a `search_review` task (see below).
 
 ### CV tailoring
 
@@ -140,6 +141,19 @@ Requests from the earlier button ran as ordinary questions. Migration 0021 gives
 Large contexts return a section manifest. A client must fetch every applicable JSON chunk with the same `context_version`; a version conflict requires reloading from the start.
 
 The backend checks live policy hash, source permission, minimum score, company/work-mode rules, current public-source receipts, and fuller LinkedIn source facts. Some semantic public gates still rely on the model's evidence attestation. A schema-valid response is not proof of correct eligibility.
+
+## Search review tasks
+
+A `search_review` task (DEV-127) runs a career-advisor review of the owner's search settings in two phases, each its own task on the executor for searches and questions. The payload names `reviewId` and `phase` (`questions` or `proposal`). The context's `request` section holds the review (the owner's optional note; in the proposal phase also the questions and answers, and the list of changeable settings), and `related_jobs` holds recent job decisions with feedback reasons. CVs, strategy, learning and settings arrive as for a question.
+
+- In the questions phase the task calls `submit_search_review_questions` once with 3 to 8 questions, each with 2 to 8 tap options.
+- In the proposal phase it calls `submit_search_review_proposal` with `settings_fingerprint` (the context's `request.settingsFingerprint`) and zero or more changes. Each change names one Search or Where field, its complete new value and a one-line reason. The server refuses the call with 409 when the Search or Where settings changed after the context was loaded, so a hand edit made meanwhile is never overwritten; the worker reloads the context and drafts again. It validates values with the Settings normalisers and limits, applies the Where rules when a Where field changes, drops values equal to the current setting, and records the fingerprint.
+
+Neither tool changes settings. Completion is refused with 409 until the phase's output is stored. The stored result is a server-written count plus the adapter's `worker_run` record, and worker-supplied failure, waiting and progress text is reduced to a fixed category, so CV text or answers repeated by the model never reach task records or events. A review task's `external_ref` progress field is ignored. A review that was dismissed or moved past the task's phase refuses that task's context and Retry.
+
+Applying or undoing a review writes settings exactly as a hand edit does, including the existing `settings_updated` event with the full settings snapshot. Accepted values, which may restate the owner's answers (for example in the additional preferences note), therefore enter that event stream like any hand-typed setting. This is a deliberate exception to keeping review text out of records: the settings are the owner's own, and the owner MCP already returns them. Applying, Undo, Retry and Dismiss are signed-in owner actions; Apply goes through the same settings writer as a hand edit and is refused when the Search or Where settings changed after the proposal was recorded. Roles already waiting keep their state; new settings apply from the next search.
+
+The Codex adapter runs this kind with the question model profile, no web search and no browser. Reviews currently run on Codex only: the app starts a review, queues its proposal and accepts a reassignment only for the Codex executor, because the Hermes and direct API adapters are not proven for it and do not claim it by default. A worker attempt recovered after its phase's output was saved receives `request.outputSaved: true` and completes without drafting again. A completion replay must repeat the original request exactly; the comparison uses a digest of that request because the stored result is server-written.
 
 ## Worker contact and assistant status
 
