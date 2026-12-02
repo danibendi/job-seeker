@@ -33,7 +33,7 @@ BROWSER_METHODS = {"Target.getTargets", "Target.createTarget", "Target.attachToT
                    "Target.closeTarget", "Page.enable", "Page.navigate", "Network.enable",
                    "Network.setExtraHTTPHeaders", "Emulation.setLocaleOverride", "Fetch.enable",
                    "Fetch.failRequest", "Fetch.continueRequest", "Runtime.evaluate",
-                   "Emulation.setDeviceMetricsOverride"}
+                   "Emulation.setDeviceMetricsOverride", "Emulation.clearDeviceMetricsOverride"}
 BROWSER_FAILURE_CATEGORIES = {"timeout", "connection_closed", "command_failed"}
 
 

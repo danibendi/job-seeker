@@ -755,9 +755,10 @@ export async function connectLinkedin(): Promise<{ error?: string }> {
   return {};
 }
 
-export async function cancelLinkedinConnect() {
+export async function cancelLinkedinConnect(taskId: string) {
   await requireAgentControlSession();
-  await cancelLinkedinSignin();
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error("Unknown sign-in");
+  await cancelLinkedinSignin(taskId);
   revalidatePath("/settings"); revalidatePath("/");
 }
 

@@ -9,7 +9,7 @@ const diagnosticMethods = new Set(['Target.getTargets', 'Target.createTarget',
   'Target.attachToTarget', 'Target.closeTarget', 'Page.enable', 'Page.navigate',
   'Network.enable', 'Network.setExtraHTTPHeaders', 'Emulation.setLocaleOverride',
   'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest', 'Runtime.evaluate',
-  'Emulation.setDeviceMetricsOverride']);
+  'Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride']);
 const blockedTypes = new Set(['Image', 'Media', 'Font']);
 const blockingTasks = new Set();
 let blockMedia = false;
@@ -630,6 +630,8 @@ try {
         );
       }
       else if (command.op === 'login') {
+        // Undo a desktop-sized check so the live view fits the phone again.
+        await cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
         await navigate('https://www.linkedin.com/login/en-us/');
         result = {loginPage: true};
       }

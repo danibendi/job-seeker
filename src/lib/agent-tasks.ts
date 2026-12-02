@@ -45,7 +45,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { endLinkedinSignin, endSigninForTask, readLinkedinConnection } from "@/lib/linkedin-connection-store";
-import { linkedinSearchAdmission, staleSigninOutcome } from "@/lib/linkedin-connection-state";
+import { linkedinSearchAdmission, requestedSearchSources, staleSigninOutcome } from "@/lib/linkedin-connection-state";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
@@ -442,11 +442,18 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
  * hosted browser; one with no other source is cancelled.
  */
 async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date) {
-  if (candidate.kind !== "search" || !Array.isArray(payload.sources)) return { payload };
-  const sources = payload.sources.filter((source): source is string => typeof source === "string");
-  if (!sources.includes("linkedin")) return { payload };
-  const admission = linkedinSearchAdmission(sources, await readLinkedinConnection(store));
-  if (!admission.skipped) return { payload: { ...payload, linkedinAccount: { expectedName: admission.expectedName } } };
+  if (candidate.kind !== "search") return { payload };
+  // Start from the sources the search asked for, so a retry after the owner
+  // reconnects reads LinkedIn again.
+  const requested = requestedSearchSources(payload);
+  if (!requested.includes("linkedin")) return { payload };
+  const admission = linkedinSearchAdmission(requested, await readLinkedinConnection(store));
+  const { linkedinSkipped: _skipped, linkedinAccount: _account, ...rest } = payload;
+  void _skipped; void _account;
+  const execution = rest.execution && typeof rest.execution === "object" && !Array.isArray(rest.execution)
+    ? rest.execution as Record<string, unknown> : null;
+  const base = { ...rest, requestedSources: requested, sources: admission.sources, ...(execution ? { execution: { ...execution, sources: admission.sources } } : {}) };
+  if (!admission.skipped) return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt } } };
   if (!admission.sources.length) {
     const message = admission.skipped === "signed_out"
       ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
@@ -457,14 +464,7 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
     await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${admission.skipped}` }, message);
     return null;
   }
-  const execution = payload.execution && typeof payload.execution === "object" && !Array.isArray(payload.execution)
-    ? payload.execution as Record<string, unknown> : null;
-  return { payload: {
-    ...payload,
-    sources: admission.sources,
-    ...(execution ? { execution: { ...execution, sources: admission.sources } } : {}),
-    linkedinSkipped: admission.skipped,
-  } };
+  return { payload: { ...base, linkedinSkipped: admission.skipped } };
 }
 
 type ClaimInput = {
@@ -721,7 +721,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
             await enqueueAgentTaskInTransaction(store, {
               kind: "search", executor: current.executor, parentTaskId: current.id, requestId: current.requestId,
               dedupeKey: `linkedin-resume:${current.id}`,
-              payload: { ...current.payload, sources: ["linkedin"], execution: { ...execution, sources: ["linkedin"] },
+              payload: { ...current.payload, sources: ["linkedin"], requestedSources: ["linkedin"], execution: { ...execution, sources: ["linkedin"] },
                 browserSpendUsd: continuation.browserSpendUsd, continuationOf: current.id },
             });
           }

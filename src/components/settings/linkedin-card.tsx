@@ -18,13 +18,13 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
     switch (state.kind) {
       case "opening":
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: `${label} is opening the sign-in`,
-          meta: `Usually within a minute. If ${label} is running a search, the sign-in opens after it.`, foot: <LinkedinCancelButton /> };
+          meta: `Usually within a minute. If ${label} is running a search, the sign-in opens after it.`, foot: <LinkedinCancelButton taskId={state.taskId} /> };
       case "ready":
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: "Waiting for you to sign in",
           meta: `Sign in before ${formatTime(state.expiresAt, timeZone)}, then come back here. ${label} notices when you’re signed in.`,
           foot: <>
             <a className="btn btn-primary" href={state.liveUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open LinkedIn sign-in<ExternalLink aria-hidden /><span className="sr-only"> (opens a new tab)</span></a>
-            <LinkedinCancelButton />
+            <LinkedinCancelButton taskId={state.taskId} />
           </>,
           note: "Don’t share the link: anyone who has it can use that browser." };
       case "connected":

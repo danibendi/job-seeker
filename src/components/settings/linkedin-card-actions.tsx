@@ -25,13 +25,22 @@ export function LinkedinStartButton({ label, className }: { label: string; class
   </>;
 }
 
-export function LinkedinCancelButton() {
+export function LinkedinCancelButton({ taskId }: { taskId: string }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  return <Button type="button" className="btn-secondary" disabled={pending} aria-disabled={pending} onClick={() => start(async () => {
-    await cancelLinkedinConnect().catch(() => undefined);
-    router.refresh();
-  })}>{pending ? "Cancelling…" : "Cancel"}</Button>;
+  const [error, setError] = useState("");
+  return <>
+    <Button type="button" className="btn-secondary" disabled={pending} aria-disabled={pending} onClick={() => start(async () => {
+      setError("");
+      try {
+        await cancelLinkedinConnect(taskId);
+        router.refresh();
+      } catch {
+        setError("That did not cancel. Please retry.");
+      }
+    })}>{pending ? "Cancelling…" : "Cancel"}</Button>
+    {error && <span role="status" className="status bad">{error}</span>}
+  </>;
 }
 
 /** Home's "Sign in to LinkedIn again" links here; bring the card into view after the page loads. */

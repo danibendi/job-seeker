@@ -71,6 +71,21 @@ def _window_seconds(payload) -> int:
     return max(MIN_WINDOW_SECONDS, min(DEFAULT_WINDOW_SECONDS, value))
 
 
+def on_sign_in_page(auth) -> bool:
+    """LinkedIn shows its sign-in or a check: nobody is signed in yet."""
+    return isinstance(auth, dict) and auth.get("linkedin") is True and bool(auth.get("challenge"))
+
+
+def browser_stopped(browser) -> bool:
+    """True once the browser process and any hosted session are confirmed gone."""
+    if browser is None:
+        return True
+    if getattr(browser, "process", None) is not None:
+        return False
+    cloud = getattr(browser, "cloud", None)
+    return cloud is None or getattr(cloud, "browser_id", None) is None
+
+
 class LinkedInSignin:
     def __init__(self, app_url: str, *, browser_factory=configured_browser, mcp_factory=TaskMcp,
                  clock=time.monotonic, sleep=time.sleep, probe_seconds: float = PROBE_SECONDS):
@@ -84,15 +99,34 @@ class LinkedInSignin:
             self.sleep(min(0.5, max(0.0, end - self.clock())))
 
     @staticmethod
-    def _result(status, summary, outcome, browser, *, cleanup_confirmed=True, retryable=False):
+    def _result(status, summary, outcome, browser, *, retryable=False, checkpoint=None):
         usage = browser.usage if browser is not None and isinstance(browser.usage, dict) else {}
-        return AdapterResult(status=status, summary=summary, cleanup_confirmed=cleanup_confirmed, retryable=retryable,
+        return AdapterResult(status=status, summary=summary, cleanup_confirmed=browser_stopped(browser),
+                             retryable=retryable, checkpoint=checkpoint,
                              result={"linkedin_signin": {"outcome": outcome, "browser_usage": usage}})
 
-    def _watch(self, browser, control, deadline: float, switching: bool):
+    def _baseline(self, browser):
+        """Before the link is shown: which account, if any, the profile already holds.
+
+        Returns (identity, confirmed_signed_out). An account that is signed in
+        but unreadable is neither, so a switch then waits for a sign-in page.
+        """
+        for _attempt in range(3):
+            auth = browser.command("probe")
+            identity = single_identity(auth)
+            if identity is None and left_sign_in(auth):
+                auth = browser.command("desktop")
+                identity = single_identity(auth)
+            if identity is not None:
+                browser.command("login")  # Back to the phone-fitted page for the owner.
+                return identity, False
+            if on_sign_in_page(auth):
+                return None, True
+        browser.command("login")
+        return None, False
+
+    def _watch(self, browser, control, deadline: float, switching: bool, initial, signed_out_seen: bool):
         """Probe until one account is signed in, the window closes, or the owner cancels."""
-        initial = None
-        first = True
         desktop_checks = failures = 0
         while not control.cancelled and self.clock() < deadline:
             self._wait(control, self.probe_seconds)
@@ -115,13 +149,13 @@ class LinkedInSignin:
                 if failures >= MAX_PROBE_FAILURES:
                     raise
                 continue
-            if first:
-                # Switching account: an account already signed in when the
-                # browser opened does not count until a different one appears.
-                initial, first = identity, False
-                if switching and identity is not None:
-                    continue
-            if identity is not None and not (switching and identity == initial):
+            # A probe can block; a sign-in first seen after the window closed does not count.
+            if self.clock() >= deadline:
+                break
+            signed_out_seen = signed_out_seen or on_sign_in_page(auth)
+            if identity is None:
+                continue
+            if not switching or signed_out_seen or (initial is not None and identity != initial):
                 return identity
         return None
 
@@ -131,55 +165,56 @@ class LinkedInSignin:
         switching = isinstance(payload, dict) and payload.get("mode") == "switch"
         mcp = self.mcp_factory(self.app_url, claim)
         browser = None
-        cleanup_confirmed = True
         account = None
         try:
             browser = self.browser_factory(control=control, minutes=min(60, math.ceil(window / 60) + 2),
                                            allow_resizing=True)
             if browser.cloud is None:
-                # A local browser has no live view. Its operator signs in on that
-                # computer; this session only reads which account is signed in.
-                cleanup_confirmed = False
+                # A local browser has no live view. Its operator signs in (or
+                # switches account) on that computer before connecting; this
+                # session only reads which account is signed in.
                 with browser:
                     account = single_identity(browser.command("desktop"))
-                cleanup_confirmed = True
                 if account is None:
                     mcp.call("finish_linkedin_signin", outcome="failed")
                     return self._result("failed", "This worker uses a browser on its own computer. Sign in to LinkedIn there, then connect again.",
                                         "failed", browser)
                 mcp.call("finish_linkedin_signin", outcome="connected", account_name=account)
                 return self._result("succeeded", "LinkedIn sign-in saved.", "connected", browser)
-            cleanup_confirmed = False
             with browser:
                 browser.command("login")
+                initial, signed_out = self._baseline(browser) if switching else (None, True)
                 opened = mcp.call("open_linkedin_signin", live_url=live_view_link(browser.live_url))
                 granted = opened.get("window_seconds") if isinstance(opened, dict) else None
                 if isinstance(granted, int) and not isinstance(granted, bool) and MIN_WINDOW_SECONDS <= granted <= window:
                     window = granted
-                account = self._watch(browser, control, self.clock() + window, switching)
+                account = self._watch(browser, control, self.clock() + window, switching, initial, signed_out)
             # Leaving the block stopped the hosted browser and confirmed it; the
             # profile keeps the sign-in from that point.
-            cleanup_confirmed = True
             if control.cancelled:
                 return self._result("failed", "The LinkedIn sign-in was cancelled.", "cancelled", browser)
             if account is None:
                 mcp.call("finish_linkedin_signin", outcome="expired")
                 return self._result("succeeded", "The LinkedIn sign-in window closed before anyone signed in. Nothing was saved.",
                                     "expired", browser)
-            mcp.call("finish_linkedin_signin", outcome="connected", account_name=account)
+            finished = mcp.call("finish_linkedin_signin", outcome="connected", account_name=account)
+            if isinstance(finished, dict) and finished.get("outcome") == "expired":
+                return self._result("succeeded", "The LinkedIn sign-in finished after its window closed. Nothing was saved.",
+                                    "expired", browser)
             return self._result("succeeded", "LinkedIn sign-in saved.", "connected", browser)
-        except CloudLifecycleUncertain:
-            self._report_failure(mcp, control)
-            return self._result("failed", "The hosted browser did not confirm it stopped; check it before connecting again.",
-                                "failed", browser, cleanup_confirmed=False)
+        except CloudLifecycleUncertain as error:
+            # Hold the session for the owner: the app erases the link at once and
+            # refuses a new hosted browser until the provider's own time limit.
+            return self._result("waiting_for_user", "The hosted browser did not confirm it stopped. It closes by itself within the sign-in window; connect again after that.",
+                                "failed", browser,
+                                checkpoint={"linkedin_signin": {"cleanup": "unconfirmed", "browser_id": error.browser_id}})
         except BrowserError:
             self._report_failure(mcp, control)
-            return self._result("failed", "The LinkedIn sign-in could not be opened.", "failed", browser,
-                                cleanup_confirmed=cleanup_confirmed)
+            return self._result("failed", "The LinkedIn sign-in could not be opened.", "failed", browser)
         except ApiError as error:
             self._report_failure(mcp, control)
             return self._result("failed", "The app did not accept the LinkedIn sign-in.", "failed", browser,
-                                cleanup_confirmed=cleanup_confirmed, retryable=error.retryable and not control.cancelled)
+                                retryable=error.retryable and not control.cancelled)
 
     @staticmethod
     def _report_failure(mcp, control):

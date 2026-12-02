@@ -10,6 +10,8 @@ export type LinkedinSigninOutcome = (typeof LINKEDIN_SIGNIN_OUTCOMES)[number];
 export const LINKEDIN_SIGNIN_LINK_HOSTS = ["live.browser-use.com"] as const;
 export const LINKEDIN_SIGNIN_DEFAULT_MINUTES = 30;
 export const LINKEDIN_CATCH_UP_MAX_SECONDS = 30 * 24 * 60 * 60;
+/** Time a worker may take to stop the hosted browser after its window closes. */
+export const LINKEDIN_SIGNIN_STOP_GRACE_MS = 2 * 60_000;
 const DAY_SECONDS = 24 * 60 * 60;
 
 /** The sign-in window, 30 minutes unless an operator shortens it (1–30) for testing. */
@@ -26,7 +28,7 @@ export function isAllowedSigninLink(value: string) {
   if (value.length > 4_000 || /[\s]/.test(value)) return false;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password
+    return url.protocol === "https:" && !url.username && !url.password && url.port === ""
       && (LINKEDIN_SIGNIN_LINK_HOSTS as readonly string[]).includes(url.hostname.toLowerCase());
   } catch {
     return false;
@@ -55,8 +57,8 @@ export type SigninTaskRef = { id: string; status: string; leaseExpiresAt: Date |
 
 export type LinkedinCardState =
   | { kind: "not_connected"; attemptFailed: boolean }
-  | { kind: "opening" }
-  | { kind: "ready"; liveUrl: string; expiresAt: Date }
+  | { kind: "opening"; taskId: string }
+  | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date }
   | { kind: "connected"; accountName: string; lastReadAt: Date | null }
   | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean }
   | { kind: "window_closed"; closedAt: Date };
@@ -75,16 +77,16 @@ export function visibleSigninLink(row: LinkedinConnectionRow | null, task: Signi
   if (!row || !signinSessionActive(row, task) || task?.status !== "running") return null;
   if (!task.leaseExpiresAt || task.leaseExpiresAt <= now) return null;
   if (!row.signinLiveUrl || !row.signinReadyAt || !row.signinExpiresAt || row.signinExpiresAt <= now) return null;
-  return isAllowedSigninLink(row.signinLiveUrl) ? { liveUrl: row.signinLiveUrl, expiresAt: row.signinExpiresAt } : null;
+  return isAllowedSigninLink(row.signinLiveUrl) ? { taskId: task.id, liveUrl: row.signinLiveUrl, expiresAt: row.signinExpiresAt } : null;
 }
 
 export function linkedinCardState(input: { row: LinkedinConnectionRow | null; task: SigninTaskRef | null; lastReadAt: Date | null; now: Date }): LinkedinCardState {
   const { row, task, now } = input;
   const link = visibleSigninLink(row, task, now);
   if (link) return { kind: "ready", ...link };
-  if (signinSessionActive(row, task)) {
+  if (signinSessionActive(row, task) && task) {
     // A queued request past its deadline is expired by the reader before it gets here.
-    return { kind: "opening" };
+    return { kind: "opening", taskId: task.id };
   }
   const attemptFailed = row?.signinOutcome === "failed";
   if (row?.status === "connected" && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
@@ -101,9 +103,13 @@ export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: Sign
   if (!task || task.id !== row.signinTaskId) return "failed";
   if (task.status === "cancelled") return "cancelled";
   if (task.status !== "queued" && task.status !== "running") return "failed";
-  // The worker closes its own window. A request no worker opened in time, or a
-  // window the worker never closed, ends here instead.
-  if (row.signinExpiresAt && row.signinExpiresAt.getTime() + 2 * 60_000 <= now.getTime()) return "expired";
+  // A worker that stopped reporting holds no live session.
+  if (task.status === "running" && (!task.leaseExpiresAt || task.leaseExpiresAt <= now)) return "failed";
+  if (!row.signinExpiresAt) return null;
+  // A request no worker opened in time ends at its deadline. An open window
+  // gets a short grace for the worker to stop the browser and report.
+  const grace = task.status === "running" ? LINKEDIN_SIGNIN_STOP_GRACE_MS : 0;
+  if (row.signinExpiresAt.getTime() + grace <= now.getTime()) return "expired";
   return null;
 }
 
@@ -111,23 +117,36 @@ export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: Sign
  * Search skips LinkedIn unless the owner's account is connected. Returns the
  * sources a claimed search may use and the account name it must see.
  */
-export function linkedinSearchAdmission(sources: readonly string[], row: Pick<LinkedinConnectionRow, "status" | "accountName"> | null) {
-  if (!sources.includes("linkedin")) return { sources: [...sources], skipped: null, expectedName: null };
-  if (row?.status === "connected" && row.accountName) return { sources: [...sources], skipped: null, expectedName: row.accountName };
+export function linkedinSearchAdmission(sources: readonly string[], row: { status: string; accountName: string | null; connectedAt?: Date | null } | null) {
+  if (!sources.includes("linkedin")) return { sources: [...sources], skipped: null, expectedName: null, connectedAt: null };
+  if (row?.status === "connected" && row.accountName) {
+    return { sources: [...sources], skipped: null, expectedName: row.accountName, connectedAt: row.connectedAt?.toISOString() ?? null };
+  }
   return {
     sources: sources.filter((source) => source !== "linkedin"),
     skipped: (row?.status === "signed_out" ? "signed_out" : "not_connected") as "signed_out" | "not_connected",
     expectedName: null,
+    connectedAt: null,
   };
 }
 
 /**
- * A daily LinkedIn read looks back to the start of the last settled read of the
- * same plan: at least one day, at most 30 days.
+ * The sources a search asked for when it was queued. Claim-time admission
+ * narrows `sources`; a retry after reconnecting starts again from these.
  */
-export function linkedinCatchUpLookbackSeconds(scanStartedAt: Date, lastSettledScanStartedAt: Date | null) {
-  if (!lastSettledScanStartedAt) return DAY_SECONDS;
-  const gap = Math.ceil((scanStartedAt.getTime() - lastSettledScanStartedAt.getTime()) / 1_000);
+export function requestedSearchSources(payload: Record<string, unknown>) {
+  const raw = Array.isArray(payload.requestedSources) ? payload.requestedSources : payload.sources;
+  return Array.isArray(raw) ? raw.filter((source): source is string => typeof source === "string") : [];
+}
+
+/**
+ * A daily LinkedIn read looks back to the start of the last finished read of the
+ * same plan: at least one day, at most 30 days. With no finished read in the
+ * last 30 days it looks back the full 30 days.
+ */
+export function linkedinCatchUpLookbackSeconds(scanStartedAt: Date, lastFinishedScanStartedAt: Date | null) {
+  if (!lastFinishedScanStartedAt) return LINKEDIN_CATCH_UP_MAX_SECONDS;
+  const gap = Math.ceil((scanStartedAt.getTime() - lastFinishedScanStartedAt.getTime()) / 1_000);
   return Math.min(LINKEDIN_CATCH_UP_MAX_SECONDS, Math.max(DAY_SECONDS, gap));
 }
 

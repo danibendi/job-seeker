@@ -19,6 +19,7 @@ import {
   visibleSigninLink,
   type LinkedinConnectionRow,
   type SigninTaskRef,
+  requestedSearchSources,
 } from "@/lib/linkedin-connection-state";
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -45,6 +46,7 @@ describe("LinkedIn sign-in window and link", () => {
     expect(isAllowedSigninLink("http://live.browser-use.com/?fit=1")).toBe(false);
     expect(isAllowedSigninLink("https://example.com/live")).toBe(false);
     expect(isAllowedSigninLink("https://user:pass@live.browser-use.com/")).toBe(false);
+    expect(isAllowedSigninLink("https://live.browser-use.com:8443/?fit=1")).toBe(false);
   });
 
   it("shows the link only while its worker holds a live lease and the window is open", () => {
@@ -64,7 +66,7 @@ describe("LinkedIn card state", () => {
 
   it("covers every screen", () => {
     expect(state(null)).toEqual({ kind: "not_connected", attemptFailed: false });
-    expect(state(row({ signinTaskId: TASK, signinExpiresAt: minutes(30) }), { ...running, status: "queued", leaseExpiresAt: null }).kind).toBe("opening");
+    expect(state(row({ signinTaskId: TASK, signinExpiresAt: minutes(30) }), { ...running, status: "queued", leaseExpiresAt: null })).toEqual({ kind: "opening", taskId: TASK });
     expect(state(row({ signinTaskId: TASK, signinLiveUrl: LINK, signinReadyAt: now, signinExpiresAt: minutes(30) }), running)).toMatchObject({ kind: "ready", liveUrl: LINK });
     expect(state(row({ status: "connected", accountName: "Alex Morgan" }), null, minutes(-60))).toMatchObject({ kind: "connected", accountName: "Alex Morgan" });
     expect(state(row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60) }))).toMatchObject({ kind: "signed_out" });
@@ -82,7 +84,12 @@ describe("LinkedIn card state", () => {
     expect(staleSigninOutcome(open, { ...running, status: "cancelled" }, now)).toBe("cancelled");
     expect(staleSigninOutcome(open, { ...running, status: "failed" }, now)).toBe("failed");
     expect(staleSigninOutcome(open, null, now)).toBe("failed");
-    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-3) }, { ...running, status: "queued" }, now)).toBe("expired");
+    // A queued request ends exactly at its deadline; an open window gets the stop grace.
+    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-0.1) }, { ...running, status: "queued", leaseExpiresAt: null }, now)).toBe("expired");
+    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-1) }, running, now)).toBeNull();
+    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-3) }, running, now)).toBe("expired");
+    // A running session whose worker stopped renewing its lease ends at once.
+    expect(staleSigninOutcome(open, { ...running, leaseExpiresAt: minutes(-1) }, now)).toBe("failed");
     expect(staleSigninOutcome({ ...open, signinOutcome: "connected" }, null, now)).toBeNull();
   });
 });
@@ -90,17 +97,23 @@ describe("LinkedIn card state", () => {
 describe("searches and the LinkedIn connection", () => {
   it("reads LinkedIn only while connected, and names the account to expect", () => {
     expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan" })))
-      .toEqual({ sources: ["linkedin", "public"], skipped: null, expectedName: "Alex Morgan" });
+      .toEqual({ sources: ["linkedin", "public"], skipped: null, expectedName: "Alex Morgan", connectedAt: null });
+    const connectedAt = new Date("2026-11-30T08:00:00Z");
+    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan", connectedAt }).connectedAt).toBe(connectedAt.toISOString());
     expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "signed_out", accountName: "Alex Morgan" })))
-      .toEqual({ sources: ["public"], skipped: "signed_out", expectedName: null });
-    expect(linkedinSearchAdmission(["linkedin", "public"], null)).toEqual({ sources: ["public"], skipped: "not_connected", expectedName: null });
+      .toEqual({ sources: ["public"], skipped: "signed_out", expectedName: null, connectedAt: null });
+    expect(linkedinSearchAdmission(["linkedin", "public"], null)).toEqual({ sources: ["public"], skipped: "not_connected", expectedName: null, connectedAt: null });
     expect(linkedinSearchAdmission(["linkedin"], row({ status: "signed_out" })).sources).toEqual([]);
-    expect(linkedinSearchAdmission(["public"], null)).toEqual({ sources: ["public"], skipped: null, expectedName: null });
+    expect(linkedinSearchAdmission(["public"], null)).toEqual({ sources: ["public"], skipped: null, expectedName: null, connectedAt: null });
+    // A retry starts again from the sources the search asked for.
+    expect(requestedSearchSources({ sources: ["public"], requestedSources: ["public", "linkedin"] })).toEqual(["public", "linkedin"]);
+    expect(requestedSearchSources({ sources: ["public", "linkedin"] })).toEqual(["public", "linkedin"]);
   });
 
-  it("catches up to the last settled read, from one day to 30 days", () => {
+  it("catches up to the last finished read, from one day to 30 days", () => {
     const day = 86_400;
-    expect(linkedinCatchUpLookbackSeconds(now, null)).toBe(day);
+    // No finished read in the last 30 days: look back the full 30.
+    expect(linkedinCatchUpLookbackSeconds(now, null)).toBe(30 * day);
     expect(linkedinCatchUpLookbackSeconds(now, new Date(now.getTime() - 3 * 3_600_000))).toBe(day);
     expect(linkedinCatchUpLookbackSeconds(now, new Date(now.getTime() - 6 * day * 1_000))).toBe(6 * day);
     expect(linkedinCatchUpLookbackSeconds(now, new Date(now.getTime() - 45 * day * 1_000))).toBe(30 * day);
@@ -126,8 +139,8 @@ describe("LinkedIn card and Activity rendering", () => {
 
   it("renders the approved wording for each state", () => {
     expect(card({ kind: "not_connected", attemptFailed: false })).toContain("Searches skip LinkedIn until you connect.");
-    expect(card({ kind: "opening" })).toContain("Orbit is opening the sign-in");
-    const ready = card({ kind: "ready", liveUrl: LINK, expiresAt: minutes(30) });
+    expect(card({ kind: "opening", taskId: TASK })).toContain("Orbit is opening the sign-in");
+    const ready = card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: minutes(30) });
     expect(ready).toContain("Sign in before 12:30");
     expect(ready).toContain('target="_blank"');
     expect(ready).toContain("Don’t share the link");
@@ -137,7 +150,7 @@ describe("LinkedIn card and Activity rendering", () => {
   });
 
   it("renders the sign-in link only in the ready state", () => {
-    for (const state of [{ kind: "opening" as const }, { kind: "connected" as const, accountName: "Alex Morgan", lastReadAt: null }]) {
+    for (const state of [{ kind: "opening" as const, taskId: TASK }, { kind: "connected" as const, accountName: "Alex Morgan", lastReadAt: null }]) {
       expect(card(state)).not.toContain("live.browser-use.com");
     }
   });

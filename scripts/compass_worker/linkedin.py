@@ -707,13 +707,15 @@ class SearchRoutingAdapter:
                 cleanup_confirmed=collection.cleanup_confirmed,
             )
 
+        signed_out = self._stopped_for_sign_in(collection, control)
         if (
             remaining["maxPages"] < 1
             or remaining["maxDetailFetches"] < 1
             or remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS
         ):
             return AdapterResult(
-                status=collection.status if partial else "succeeded",
+                # A sign-out alone is the owner's to fix in Settings; it does not hold the search.
+                status="succeeded" if signed_out or not partial else collection.status,
                 cleanup_confirmed=collection.cleanup_confirmed,
                 summary=(
                     f"{collection.summary} Public-web search was skipped because the shared "
@@ -752,7 +754,6 @@ class SearchRoutingAdapter:
             **(semantic.checkpoint or {}),
             **task["checkpoint"],
         }
-        signed_out = self._stopped_for_sign_in(collection, control)
         if (semantic.status == "waiting_for_user" and signed_out and semantic.pause_worker is None
                 and semantic.cleanup_confirmed):
             # The assistant has nothing of its own to wait for: the LinkedIn
@@ -770,8 +771,10 @@ class SearchRoutingAdapter:
                     "public_web": {**public_result, "status": "blocked", "summary": public_summary},
                 },
             )
+        # A paused assistant (usage limit, expired sign-in) must keep its pause so
+        # the worker stops taking work; only other public-stage problems become a gap.
         if (collection.status == "succeeded" and semantic.status != "succeeded"
-                and semantic.cleanup_confirmed):
+                and semantic.cleanup_confirmed and semantic.pause_worker is None):
             public_status = "blocked" if semantic.status == "waiting_for_user" else "failed"
             return AdapterResult(
                 status="succeeded",

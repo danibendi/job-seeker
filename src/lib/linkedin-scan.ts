@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, desc, eq, inArray, isNotNull, like, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   agentTasks,
@@ -29,7 +29,7 @@ import {
 import { stableJsonHash } from "@/lib/agent-task-contract";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { markLinkedinSignedOut } from "@/lib/linkedin-connection-store";
-import { linkedinCatchUpLookbackSeconds } from "@/lib/linkedin-connection-state";
+import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinCatchUpLookbackSeconds } from "@/lib/linkedin-connection-state";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
@@ -227,17 +227,24 @@ async function stoppedBySignOut(run: Run, tx: Tx) {
   return Boolean(lane);
 }
 
-/** Start of the most recent settled read of this plan: a daily read, else the 30-day bootstrap. */
-async function lastSettledScanStart(run: Run, tx: Tx) {
-  const compatible = await tx.select().from(linkedinSearchRuns).where(and(
+/**
+ * Start of the most recent finished read of this plan in the last 30 days: a
+ * daily read or the bootstrap whose every lane was read to its end (or to the
+ * provider's cap) without a sign-in, configuration or browser stop. Pending
+ * descriptions do not count against it; they stay in the compatible backlog.
+ */
+async function lastFinishedReadStart(run: Run, tx: Tx) {
+  const since = new Date(run.scanStartedAt.getTime() - LINKEDIN_CATCH_UP_MAX_SECONDS * 1_000);
+  const [finished] = await tx.select({ scanStartedAt: linkedinSearchRuns.scanStartedAt }).from(linkedinSearchRuns).where(and(
     eq(linkedinSearchRuns.scopeKey, run.scopeKey),
     eq(linkedinSearchRuns.planHash, run.planHash),
     ne(linkedinSearchRuns.id, run.id),
-  )).orderBy(desc(linkedinSearchRuns.scanStartedAt)).limit(12);
-  for (const candidate of compatible) {
-    if (await runIsSettled(candidate, tx)) return candidate.scanStartedAt;
-  }
-  return null;
+    gte(linkedinSearchRuns.scanStartedAt, since),
+    sql`coalesce(${linkedinSearchRuns.stopReason}, '') not in ('authentication_required', 'configuration_required', 'browser_unavailable')`,
+    sql`exists (select 1 from ${linkedinSearchLanes} where ${linkedinSearchLanes.runId} = ${linkedinSearchRuns.id})`,
+    sql`not exists (select 1 from ${linkedinSearchLanes} where ${linkedinSearchLanes.runId} = ${linkedinSearchRuns.id} and not ${linkedinSearchLanes.exhausted} and coalesce(${linkedinSearchLanes.stopReason}, '') <> 'source_cap')`,
+  )).orderBy(desc(linkedinSearchRuns.scanStartedAt)).limit(1);
+  return finished?.scanStartedAt ?? null;
 }
 
 async function createFreshLanes(run: Run, normalizedPlan: ReturnType<typeof normalizedLinkedinScanPlan>, tx: Tx) {
@@ -245,7 +252,7 @@ async function createFreshLanes(run: Run, normalizedPlan: ReturnType<typeof norm
   // An interrupted read resumes its frontier. After a sign-out, finished lanes
   // would miss the days signed out, so every lane starts again and catches up.
   if (prior && !(await runIsSettled(prior, tx)) && !(await stoppedBySignOut(prior, tx))) return copyRunFrontier(run, prior, normalizedPlan, tx);
-  const lookbackSeconds = linkedinCatchUpLookbackSeconds(run.scanStartedAt, await lastSettledScanStart(run, tx));
+  const lookbackSeconds = linkedinCatchUpLookbackSeconds(run.scanStartedAt, await lastFinishedReadStart(run, tx));
   await tx.insert(linkedinSearchLanes).values(normalizedPlan.lanes.map((lane) => ({ runId: run.id, ...lane, lookbackSeconds })));
   if (lookbackSeconds === run.lookbackSeconds) return run;
   const [updated] = await tx.update(linkedinSearchRuns).set({ lookbackSeconds }).where(eq(linkedinSearchRuns.id, run.id)).returning();
@@ -398,7 +405,11 @@ export async function recordLinkedinScanStop(task: Task, input: LinkedinScanStop
   const run = await requireRun(task, input.track, input.plan_hash, tx);
   const now = new Date();
   // LinkedIn showed no signed-in account, a challenge or another account.
-  if (input.reason === "authentication_required") await markLinkedinSignedOut(tx, task.id, now);
+  if (input.reason === "authentication_required") {
+    const account = task.payload.linkedinAccount && typeof task.payload.linkedinAccount === "object" && !Array.isArray(task.payload.linkedinAccount)
+      ? task.payload.linkedinAccount as Record<string, unknown> : {};
+    await markLinkedinSignedOut(tx, task.id, typeof account.connectedAt === "string" ? account.connectedAt : null, now);
+  }
   if (input.detail_job_id) {
     const rows = await tx.select({ id: linkedinSearchDetails.id }).from(linkedinSearchDetails)
       .innerJoin(linkedinSearchRuns, eq(linkedinSearchDetails.runId, linkedinSearchRuns.id))

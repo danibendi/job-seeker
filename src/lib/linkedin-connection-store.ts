@@ -1,10 +1,11 @@
 import "server-only";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { activityLog, agentTasks, eventsOutbox, linkedinConnection } from "@/db/schema";
 import {
   isAllowedSigninLink,
+  LINKEDIN_SIGNIN_STOP_GRACE_MS,
   linkedinSigninWindowSeconds,
   normalizedAccountName,
   type LinkedinSigninOutcome,
@@ -54,16 +55,25 @@ export async function endSigninForTask(tx: Tx, task: Pick<TaskRow, "id" | "kind"
   if (task.kind === "linkedin_signin") await endLinkedinSignin(tx, task.id, outcome, now);
 }
 
+/**
+ * The task row is already locked by the task capability; the connection is
+ * locked second, the same order as owner Cancel. Waiting on that lock can
+ * outlast the lease, so the lease is checked again with database time.
+ */
 async function requireCurrentSession(tx: Tx, task: TaskRow) {
   if (task.kind !== "linkedin_signin") throw new WorkerHttpError("Capability is not available for this task kind", 403);
   const row = await lockLinkedinConnection(tx);
   if (row.signinTaskId !== task.id || row.signinOutcome !== null) throw new WorkerHttpError("This LinkedIn sign-in is no longer current", 409);
+  const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, task.id));
+  if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
   return row;
 }
 
 /** The worker hands over the hosted browser's live link. The window starts now. */
 export async function openLinkedinSignin(task: TaskRow, input: { live_url: string }, tx: Tx) {
-  await requireCurrentSession(tx, task);
+  const row = await requireCurrentSession(tx, task);
+  // One window per session: a second open cannot extend it.
+  if (row.signinReadyAt) throw new WorkerHttpError("This LinkedIn sign-in is already open", 409);
   if (!isAllowedSigninLink(input.live_url)) throw new WorkerHttpError("The sign-in link must be the provider's HTTPS live view", 400);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + signinWindowSeconds() * 1_000);
@@ -82,6 +92,14 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
   if (input.outcome === "connected") {
     const accountName = normalizedAccountName(input.account_name ?? "");
     if (!accountName) throw new WorkerHttpError("A connected sign-in needs the account name LinkedIn showed", 400);
+    // A sign-in seen after the window closed saves nothing. The worker may
+    // report a little after the window while it stops the browser.
+    const [onTime] = await tx.select({ ok: sql<boolean>`${linkedinConnection.signinReadyAt} is not null and ${linkedinConnection.signinExpiresAt} + make_interval(secs => ${LINKEDIN_SIGNIN_STOP_GRACE_MS / 1_000}) > clock_timestamp()` })
+      .from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID));
+    if (!onTime?.ok) {
+      await endLinkedinSignin(tx, task.id, "expired", now);
+      return { status: row.status, outcome: "expired" };
+    }
     await tx.update(linkedinConnection).set({
       status: "connected", accountName, connectedAt: now, signedOutAt: null,
       signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, updatedAt: now,
@@ -103,9 +121,15 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
  * LinkedIn showed no signed-in account, a challenge or another account during
  * a search. Searches skip LinkedIn until the owner signs in again.
  */
-export async function markLinkedinSignedOut(tx: Tx, taskId: string, now = new Date()) {
+export async function markLinkedinSignedOut(tx: Tx, taskId: string, connectedAt: string | null, now = new Date()) {
+  // Only the connection this search was admitted with: a search still running
+  // from before a reconnect must not sign out the new connection.
+  const generation = connectedAt ? new Date(connectedAt) : null;
+  const sameConnection = generation && !Number.isNaN(generation.getTime())
+    ? sql`date_trunc('milliseconds', ${linkedinConnection.connectedAt}) = ${generation.toISOString()}::timestamptz`
+    : isNull(linkedinConnection.connectedAt);
   const [updated] = await tx.update(linkedinConnection).set({ status: "signed_out", signedOutAt: now, updatedAt: now })
-    .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "connected"))).returning({ id: linkedinConnection.id });
+    .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "connected"), sameConnection)).returning({ id: linkedinConnection.id });
   if (!updated) return false;
   const payload = { task_id: taskId, signed_out_at: now.toISOString() };
   // A phone notifier can deliver this event; Home's Needs you works without one.
@@ -120,4 +144,18 @@ export async function linkedinSignInNeeded(db: ReturnType<typeof getDb>, sources
   const [row] = await db.select({ status: linkedinConnection.status }).from(linkedinConnection)
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "signed_out"))).limit(1);
   return Boolean(row);
+}
+
+/**
+ * Runs a sign-in tool call. A storage error can quote the query's parameters,
+ * which include the sign-in link, and the MCP server would return that message
+ * to the worker. Only this module's own fixed messages pass through.
+ */
+export async function withoutSigninSecrets<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof WorkerHttpError) throw new WorkerHttpError(error.message, error.status);
+    throw new WorkerHttpError("The LinkedIn sign-in could not be saved", 500);
+  }
 }

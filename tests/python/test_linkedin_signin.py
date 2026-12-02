@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.compass_worker import __main__ as worker_main
-from scripts.compass_worker.browser import BrowserError, CloudBrowser
+from scripts.compass_worker.browser import BrowserError, CloudBrowser, CloudLifecycleUncertain
 from scripts.compass_worker.client import TaskClaim
 from scripts.compass_worker.linkedin import SearchRoutingAdapter, expected_account_name
 from scripts.compass_worker.linkedin_signin import LinkedInSignin, left_sign_in, live_view_link, single_identity
@@ -41,10 +41,14 @@ class Clock:
 class Browser:
     """A hosted browser that answers probes from a script and records its lifecycle."""
 
-    def __init__(self, probes, *, cloud=True, desktop=None, control=None, cancel_after=None):
+    def __init__(self, probes, *, cloud=True, desktop=None, control=None, cancel_after=None,
+                 clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False):
         self.probes = list(probes)
+        self.clock, self.probe_cost = clock, probe_cost
+        self.login_error, self.stop_uncertain = login_error, stop_uncertain
+        self.process = None
         self.desktop = desktop
-        self.cloud = object() if cloud else None
+        self.cloud = type("Cloud", (), {"browser_id": None})() if cloud else None
         self.live_url = LIVE if cloud else None
         self.commands = []
         self.entered = self.exited = False
@@ -53,14 +57,24 @@ class Browser:
 
     def __enter__(self):
         self.entered = True
+        if self.cloud is not None:
+            self.cloud.browser_id = "browser-1"
         return self
 
     def __exit__(self, *_args):
         self.exited = True
+        if self.stop_uncertain:
+            raise CloudLifecycleUncertain("stop not confirmed", "browser-1")
+        if self.cloud is not None:
+            self.cloud.browser_id = None
 
     def command(self, op, **_arguments):
         self.commands.append(op)
+        if op == "login" and self.login_error:
+            raise BrowserError("LinkedIn browser: browser_navigation_failed")
         if op == "probe":
+            if self.clock is not None:
+                self.clock.now += self.probe_cost
             if self.cancel_after is not None and self.commands.count("probe") >= self.cancel_after:
                 self.control.cancelled = True
             return self.probes.pop(0) if self.probes else LOGIN_PAGE
@@ -149,6 +163,57 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertTrue(browser.exited)
         self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin"])
 
+    def test_a_sign_in_first_seen_after_the_window_does_not_count(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        # Each probe blocks for 70 s: the identity arrives after the window.
+        browser = Browser([SIGNED_IN], clock=clock, probe_cost=70)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_a_late_connected_finish_the_app_refuses_is_reported_as_expired(self):
+        clock = Clock()
+
+        class LateMcp(Mcp):
+            def call(self, name, **arguments):
+                value = super().call(name, **arguments)
+                return {"status": "not_connected", "outcome": "expired"} if name == "finish_linkedin_signin" else value
+
+        mcp = LateMcp()
+        result = adapter(Browser([SIGNED_IN]), mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_cleanup_is_attested_from_the_browser_not_the_code_path(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([], login_error=True)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "failed")
+        self.assertTrue(result.cleanup_confirmed)
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed"})])
+
+    def test_an_unconfirmed_stop_holds_the_session_for_the_owner(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([SIGNED_IN], stop_uncertain=True)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertFalse(result.cleanup_confirmed)
+        self.assertEqual(result.checkpoint["linkedin_signin"]["browser_id"], "browser-1")
+        # The account is not reported: the profile may not have saved it.
+        self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin"])
+
+    def test_switching_needs_a_sign_in_page_when_the_first_account_was_unreadable(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        unreadable = {**SIGNED_IN, "identities": []}
+        # Baseline reads nothing usable three times, then the old account appears.
+        browser = Browser([unreadable, unreadable, unreadable, SIGNED_IN, SIGNED_IN], desktop=unreadable)
+        adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        # After LinkedIn shows its sign-in page, the account that signs in counts.
+        mcp = Mcp()
+        browser = Browser([unreadable, unreadable, unreadable, LOGIN_PAGE, SIGNED_IN], desktop=unreadable)
+        adapter(browser, mcp, Clock()).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan"}))
+
     def test_local_browser_only_reads_the_signed_in_account(self):
         clock, mcp = Clock(), Mcp()
         browser = Browser([], cloud=False, desktop=SIGNED_IN)
@@ -219,6 +284,32 @@ class SignedOutSearchTest(unittest.TestCase):
         self.assertEqual(assistant.sources, ["public"])
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(result.result["public_web"]["status"], "blocked")
+
+    def test_no_public_budget_left_still_finishes_a_signed_out_search(self):
+        claim = self.search_claim(["linkedin", "public"])
+        claim.task["payload"]["budgets"] = {"maxPages": 1, "maxDetailFetches": 1, "maxDurationSeconds": 50}
+        result = self.routing(object()).run(claim, self.ProgressControl())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(result.result["public_web"]["reason"], "insufficient_remaining_budget")
+
+    def test_a_paused_assistant_keeps_its_pause_after_a_successful_linkedin_read(self):
+        from scripts.compass_worker.runner import AdapterResult
+
+        class Collected:
+            def run(self, claim, control):
+                return AdapterResult(status="succeeded", summary="Read LinkedIn.", cleanup_confirmed=True,
+                                     result={"status": "succeeded", "gap_recorded": True, "collection": {"pages": 2}},
+                                     checkpoint={"linkedin_collection": {"attempt": 1, "collected": True}})
+
+        class Assistant:
+            def run(self, claim, control):
+                return AdapterResult(status="waiting_for_user", summary="Usage limit.", cleanup_confirmed=True, pause_worker="usage_limit")
+
+        routing = SearchRoutingAdapter("https://synthetic.invalid", Assistant(), clock=lambda: 0.0)
+        routing.collector = Collected()
+        result = routing.run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertEqual(result.pause_worker, "usage_limit")
 
     def test_a_paused_assistant_still_holds_the_search(self):
         from scripts.compass_worker.runner import AdapterResult

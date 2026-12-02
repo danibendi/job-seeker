@@ -1,13 +1,13 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { and, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
 import { activityLog, agentTasks, agentWorkerContacts, linkedinConnection, linkedinSearchPages } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
 import { endLinkedinSignin, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
-import { linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
+import { LINKEDIN_SIGNIN_STOP_GRACE_MS, linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -16,27 +16,48 @@ type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 /** A message the card shows next to its button, for example when the assistant is offline. */
 export class LinkedinSigninUnavailable extends Error {}
 
-async function signinTask(tx: Tx, taskId: string | null): Promise<SigninTaskRef | null> {
+async function signinTask(tx: Tx, taskId: string | null, lock = false): Promise<SigninTaskRef | null> {
   if (!taskId) return null;
-  const [task] = await tx.select({ id: agentTasks.id, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt })
+  const query = tx.select({ id: agentTasks.id, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt })
     .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1);
+  const [task] = lock ? await query.for("update") : await query;
   return task ?? null;
 }
 
-/** Ends a session whose task stopped or whose window passed, so no stale link survives. */
+/**
+ * Locks a session's task row, then the connection: the order the worker's
+ * task tools use, so Cancel and settlement cannot deadlock with them.
+ */
+async function lockSession(tx: Tx, taskId: string) {
+  const task = await signinTask(tx, taskId, true);
+  const row = await lockLinkedinConnection(tx);
+  return { task, row, current: row.signinTaskId === taskId && row.signinOutcome === null };
+}
+
+/** Ends a session whose task stopped, whose worker went quiet, or whose window passed, so no stale link survives. */
 async function settleStaleSignin(tx: Tx, now: Date) {
-  const row = await readLinkedinConnection(tx);
-  if (!row?.signinTaskId || row.signinOutcome !== null) return;
-  const task = await signinTask(tx, row.signinTaskId);
-  const outcome = staleSigninOutcome(row, task, now);
-  if (!outcome) return;
-  const locked = await lockLinkedinConnection(tx);
-  if (locked.signinTaskId !== row.signinTaskId || locked.signinOutcome !== null) return;
+  const seen = await readLinkedinConnection(tx);
+  if (!seen?.signinTaskId || seen.signinOutcome !== null) return;
+  if (!staleSigninOutcome(seen, await signinTask(tx, seen.signinTaskId), now)) return;
+  const { task, row, current } = await lockSession(tx, seen.signinTaskId);
+  const outcome = current ? staleSigninOutcome(row, task, now) : null;
+  if (!outcome || !task) return;
   // Record why it ended before cancelling, which would otherwise record "cancelled".
-  await endLinkedinSignin(tx, row.signinTaskId, outcome, now);
-  if (task && (task.status === "queued" || task.status === "running")) {
-    await cancelAgentTask(task.id, "The LinkedIn sign-in window closed", now, tx);
+  await endLinkedinSignin(tx, task.id, outcome, now);
+  if (task.status === "queued" || task.status === "running") {
+    await cancelAgentTask(task.id, outcome === "expired" ? "The LinkedIn sign-in window closed" : "The LinkedIn sign-in worker stopped responding", now, tx);
   }
+}
+
+/**
+ * A worker that could not confirm its hosted browser stopped holds the session
+ * as waiting for the owner. The provider ends that browser at the latest two
+ * minutes after its window, so a new one waits until then.
+ */
+function cleanupPendingUntil(row: Awaited<ReturnType<typeof lockLinkedinConnection>>, task: SigninTaskRef | null) {
+  if (!task || task.status !== "waiting_for_user" || row.signinTaskId !== task.id) return null;
+  const end = row.signinExpiresAt ?? row.signinEndedAt;
+  return end ? new Date(end.getTime() + LINKEDIN_SIGNIN_STOP_GRACE_MS) : null;
 }
 
 export type LinkedinCard = { state: LinkedinCardState; assistantLabel: string };
@@ -75,9 +96,14 @@ export async function startLinkedinSignin(now = new Date()) {
     const [execution, workspace] = await Promise.all([getAgentExecutionSettings(tx), getWorkspace(tx)]);
     if (!execution.searchSources.includes("linkedin")) throw new LinkedinSigninUnavailable("Switch LinkedIn on as a search source first.");
     await settleStaleSignin(tx, now);
-    const row = await lockLinkedinConnection(tx);
-    const current = await signinTask(tx, row.signinTaskId);
+    const seen = await readLinkedinConnection(tx);
+    const { task: current, row } = seen?.signinTaskId ? await lockSession(tx, seen.signinTaskId) : { task: null, row: await lockLinkedinConnection(tx) };
     if (row.signinOutcome === null && current && (current.status === "queued" || current.status === "running")) return { taskId: current.id, created: false };
+    const pendingUntil = cleanupPendingUntil(row, current);
+    if (pendingUntil && pendingUntil > now) {
+      const minutes = Math.max(1, Math.ceil((pendingUntil.getTime() - now.getTime()) / 60_000));
+      throw new LinkedinSigninUnavailable(`The last sign-in browser hasn’t confirmed it closed. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`);
+    }
     if (!(await searchWorkerOnline(tx, execution.searchExecutor, now))) {
       throw new LinkedinSigninUnavailable(`${workspace.assistantLabel} is offline. Try again when it’s back.`);
     }
@@ -101,15 +127,17 @@ export async function startLinkedinSignin(now = new Date()) {
   });
 }
 
-/** Stops the current sign-in. The worker closes the hosted browser; nothing is saved. */
-export async function cancelLinkedinSignin(now = new Date()) {
+/**
+ * Stops the sign-in the owner's card showed. The worker closes the hosted
+ * browser; nothing is saved. A card left open from an earlier session cannot
+ * cancel a newer one.
+ */
+export async function cancelLinkedinSignin(taskId: string, now = new Date()) {
   return getDb().transaction(async (tx) => {
-    const row = await lockLinkedinConnection(tx);
-    if (!row.signinTaskId || row.signinOutcome !== null) return false;
-    const [task] = await tx.select({ id: agentTasks.id }).from(agentTasks)
-      .where(and(eq(agentTasks.id, row.signinTaskId), inArray(agentTasks.status, ["queued", "running", "waiting_for_user"]))).limit(1);
-    if (task) await cancelAgentTask(task.id, "Cancelled the LinkedIn sign-in", now, tx);
-    await endLinkedinSignin(tx, row.signinTaskId, "cancelled", now);
+    const { task, current } = await lockSession(tx, taskId);
+    if (!current || !task) return false;
+    if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Cancelled the LinkedIn sign-in", now, tx);
+    await endLinkedinSignin(tx, task.id, "cancelled", now);
     return true;
   });
 }
