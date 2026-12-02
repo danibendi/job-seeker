@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import { NO_EVALUATIONS, formatSearchWhen, searchListLength, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
+
+const now = new Date("2026-11-29T15:00:00Z");
+const task = (overrides: Partial<SearchRowTask> = {}): SearchRowTask => ({
+  id: "11111111-1111-4111-8111-111111111111", status: "succeeded", createdAt: new Date("2026-11-29T09:00:00Z"), leaseExpiresAt: null, result: {}, ...overrides,
+});
+
+describe("Activity search rows", () => {
+  it("describes each search in plain words, folding in its LinkedIn evaluations", () => {
+    expect(searchOutcome(task(), { total: 5, active: 0, succeeded: 5 }, null, now)).toMatchObject({ kind: "done", label: "Done · 5 roles checked" });
+    expect(searchOutcome(task(), { total: 1, active: 0, succeeded: 1 }, null, now).label).toBe("Done · 1 role checked");
+    expect(searchOutcome(task(), NO_EVALUATIONS, null, now).label).toBe("Done");
+    expect(searchOutcome(task(), { total: 14, active: 0, succeeded: 12 }, null, now).label).toBe("Done · 12 of 14 roles checked");
+    expect(searchOutcome(task(), { total: 3, active: 0, succeeded: 0 }, null, now).label).toBe("Done · 0 of 3 roles checked");
+    expect(searchOutcome(task(), { total: 14, active: 8, succeeded: 6 }, null, now)).toMatchObject({ kind: "checking", label: "Checking roles · 6 of 14" });
+    expect(searchOutcome(task({ result: { status: "partial", linkedin_continuation: { resume: true } } }), NO_EVALUATIONS, null, now).label).toBe("Partly done · continues next search");
+    expect(searchOutcome(task({ status: "failed" }), NO_EVALUATIONS, null, now)).toMatchObject({ tone: "bad", label: "Didn’t finish" });
+    expect(searchOutcome(task({ status: "cancelled" }), NO_EVALUATIONS, null, now).label).toBe("Cancelled");
+    expect(searchOutcome(task({ status: "waiting_for_user" }), NO_EVALUATIONS, "Orbit is paused", now).label).toBe("On hold");
+  });
+
+  it("says why a queued search waits, and treats a stopped run as waiting", () => {
+    expect(searchOutcome(task({ status: "queued" }), NO_EVALUATIONS, "Orbit is paused", now).label).toBe("Waiting · Orbit is paused");
+    expect(searchOutcome(task({ status: "queued" }), NO_EVALUATIONS, null, now).label).toBe("Waiting");
+    expect(searchOutcome(task({ status: "running", leaseExpiresAt: new Date("2026-11-29T15:05:00Z") }), NO_EVALUATIONS, null, now).label).toBe("Searching");
+    expect(searchOutcome(task({ status: "running", leaseExpiresAt: new Date("2026-11-29T14:00:00Z") }), NO_EVALUATIONS, null, now).kind).toBe("waiting");
+  });
+
+  it("labels the time relative to today in the workspace time zone", () => {
+    expect(formatSearchWhen(new Date("2026-11-29T14:12:00Z"), now, "Europe/London")).toBe("Today 14:12");
+    expect(formatSearchWhen(new Date("2026-11-28T09:00:00Z"), now, "Europe/London")).toBe("Yesterday 09:00");
+    expect(formatSearchWhen(new Date("2026-11-27T09:00:00Z"), now, "Europe/London")).toBe("Fri 27 Nov 09:00");
+    expect(formatSearchWhen(new Date("2025-12-30T09:00:00Z"), now, "Europe/London")).toBe("Tue 30 Dec 2025 09:00");
+    // 23:30 UTC on the 28th is already the 29th in Prague.
+    expect(formatSearchWhen(new Date("2026-11-28T23:30:00Z"), now, "Europe/Prague")).toBe("Today 00:30");
+  });
+
+  it("pages the list 20 at a time within a bound", () => {
+    expect(searchListLength(undefined)).toBe(20);
+    expect(searchListLength("40")).toBe(40);
+    expect(searchListLength("33")).toBe(40);
+    expect(searchListLength("-5")).toBe(20);
+    expect(searchListLength("100000")).toBe(500);
+  });
+});
