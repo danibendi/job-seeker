@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangle, CalendarClock, ChevronRight, FileText, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, FileText, LogIn, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { Score } from "@/components/score";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getTodayData } from "@/lib/data";
+import { getLinkedinSignInNeeded } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
@@ -18,13 +19,13 @@ export const dynamic = "force-dynamic";
 const REVIEW_ROWS = 5;
 
 export default async function HomePage() {
-  const data = await getTodayData();
+  const [data, linkedinSignIn] = await Promise.all([getTodayData(), getLinkedinSignInNeeded()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
   const now = new Date();
   const { hour } = zonedDateParts(now, data.timeZone);
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: data.timeZone, weekday: "long", day: "numeric", month: "long" }).format(now);
-  const needsYou = data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
+  const needsYou = data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0) + (linkedinSignIn ? 1 : 0);
   const review = data.jobs.slice(0, REVIEW_ROWS);
 
   const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
@@ -75,6 +76,11 @@ export default async function HomePage() {
             </span>
           </span>
         </div>)}
+        {linkedinSignIn && <Link className="row interactive" href="/settings?tab=search#linkedin">
+          <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><LogIn aria-hidden /></span>
+          <span style={{ minWidth: 0 }}><span className="title truncate">Sign in to LinkedIn again</span><span className="meta truncate">Searches skip LinkedIn until you do</span></span>
+          <ChevronRight className="chev" aria-hidden />
+        </Link>}
         {data.recentFailure && <Link className="row interactive" href="/activity?tab=runs">
           <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><AlertTriangle aria-hidden /></span>
           <span style={{ minWidth: 0 }}><span className="title truncate">{humanize(data.recentFailure.workflow)} failed</span><span className="meta">See what happened</span></span>

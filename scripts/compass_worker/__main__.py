@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .browser import linkedin_browser_configured
 from .client import CompassClient
 from .codex import CodexAdapter
 from .evaluation import ModelEffortProfile
@@ -61,10 +62,28 @@ def _tool_allowlist(name: str) -> tuple[str, ...]:
 def _task_kinds(name: str, default: str) -> tuple[str, ...]:
     raw = os.environ.get(name, default)
     kinds = tuple(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
-    allowed = {"question", "search", "linkedin_evaluate", "cv_tailor"}
+    allowed = {"question", "search", "linkedin_evaluate", "cv_tailor", "linkedin_signin"}
     if not kinds or any(kind not in allowed for kind in kinds):
-        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, and/or cv_tailor")
+        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, cv_tailor, and/or linkedin_signin")
     return kinds
+
+
+ALL_ASSISTANT_KINDS = ("search", "question", "linkedin_evaluate", "cv_tailor")
+
+
+def _with_signin(kinds: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    """A worker with a LinkedIn browser that runs searches also opens the owner's sign-ins.
+
+    The app hands a sign-in only to a claim that names ``linkedin_signin``, so a
+    worker without a LinkedIn browser (or an older worker) never receives one.
+    A sign-in uses no model, so it is added to an explicit kind list as well.
+    """
+    if not linkedin_browser_configured():
+        return kinds
+    base = kinds if kinds is not None else ALL_ASSISTANT_KINDS
+    if "search" not in base or "linkedin_signin" in base:
+        return base
+    return (*base, "linkedin_signin")
 
 
 def _codex_profiles() -> dict[str, ModelEffortProfile]:
@@ -123,11 +142,13 @@ def main(argv: list[str] | None = None) -> int:
         if executor == "api":
             configured_kinds = _task_kinds("COMPASS_API_TASK_KINDS", "question,cv_tailor,linkedin_evaluate")
         elif executor == "hermes":
-            configured_kinds = _task_kinds(
+            configured_kinds = _with_signin(_task_kinds(
                 "COMPASS_HERMES_TASK_KINDS", "question,cv_tailor,search,linkedin_evaluate"
-            )
+            ))
         elif executor == "codex" and os.environ.get("COMPASS_CODEX_TASK_KINDS"):
-            configured_kinds = _task_kinds("COMPASS_CODEX_TASK_KINDS", "")
+            configured_kinds = _with_signin(_task_kinds("COMPASS_CODEX_TASK_KINDS", ""))
+        elif executor == "codex":
+            configured_kinds = _with_signin(None)
         client = CompassClient(
             app_url, token, timeout_seconds=timeout, task_kinds=configured_kinds,
         )
@@ -254,7 +275,9 @@ def main(argv: list[str] | None = None) -> int:
                               f"effort={profile.reasoning or 'codex-default'}")
                     print(f"Codex CLI version: {adapter.cli_version or 'unknown'}")
             return 0
-        if executor == "hermes":
+        if executor in {"hermes", "codex"}:
+            # Fixed code reads LinkedIn and runs sign-in sessions for either
+            # assistant; the assistant handles public sites and everything else.
             from .linkedin import SearchRoutingAdapter
 
             adapter = SearchRoutingAdapter(app_url, adapter)

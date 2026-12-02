@@ -1,0 +1,138 @@
+// Pure rules for the owner's LinkedIn connection. The database code lives in
+// linkedin-connection.ts; everything here is deterministic and unit-tested.
+
+export const LINKEDIN_CONNECTION_STATUSES = ["not_connected", "connected", "signed_out"] as const;
+export type LinkedinConnectionStatus = (typeof LINKEDIN_CONNECTION_STATUSES)[number];
+export const LINKEDIN_SIGNIN_OUTCOMES = ["connected", "expired", "cancelled", "failed"] as const;
+export type LinkedinSigninOutcome = (typeof LINKEDIN_SIGNIN_OUTCOMES)[number];
+
+/** Only the provider's own live-view host may be shown as a sign-in link. */
+export const LINKEDIN_SIGNIN_LINK_HOSTS = ["live.browser-use.com"] as const;
+export const LINKEDIN_SIGNIN_DEFAULT_MINUTES = 30;
+export const LINKEDIN_CATCH_UP_MAX_SECONDS = 30 * 24 * 60 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** The sign-in window, 30 minutes unless an operator shortens it (1–30) for testing. */
+export function linkedinSigninWindowSeconds(raw: string | undefined) {
+  const minutes = raw === undefined || raw.trim() === "" ? LINKEDIN_SIGNIN_DEFAULT_MINUTES : Number(raw);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > LINKEDIN_SIGNIN_DEFAULT_MINUTES) {
+    throw new Error("COMPASS_LINKEDIN_SIGNIN_MINUTES must be a whole number from 1 to 30");
+  }
+  return minutes * 60;
+}
+
+/** A sign-in link must be an HTTPS URL on the provider's live-view host. */
+export function isAllowedSigninLink(value: string) {
+  if (value.length > 4_000 || /[\s]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      && (LINKEDIN_SIGNIN_LINK_HOSTS as readonly string[]).includes(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** The visible account name LinkedIn showed, normalized for storage. */
+export function normalizedAccountName(value: string) {
+  const name = value.replace(/\s+/g, " ").trim();
+  return name.length >= 1 && name.length <= 200 ? name : null;
+}
+
+export type LinkedinConnectionRow = {
+  status: string;
+  accountName: string | null;
+  signedOutAt: Date | null;
+  signinTaskId: string | null;
+  signinLiveUrl: string | null;
+  signinReadyAt: Date | null;
+  signinExpiresAt: Date | null;
+  signinOutcome: string | null;
+  signinEndedAt: Date | null;
+};
+
+export type SigninTaskRef = { id: string; status: string; leaseExpiresAt: Date | null };
+
+export type LinkedinCardState =
+  | { kind: "not_connected"; attemptFailed: boolean }
+  | { kind: "opening" }
+  | { kind: "ready"; liveUrl: string; expiresAt: Date }
+  | { kind: "connected"; accountName: string; lastReadAt: Date | null }
+  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean }
+  | { kind: "window_closed"; closedAt: Date };
+
+/** True while the sign-in session's task can still produce or use a link. */
+export function signinSessionActive(row: LinkedinConnectionRow | null, task: SigninTaskRef | null) {
+  return Boolean(row?.signinTaskId && task && task.id === row.signinTaskId && row.signinOutcome === null
+    && (task.status === "queued" || task.status === "running"));
+}
+
+/**
+ * The link is shown only to the signed-in owner, only while its worker holds a
+ * live lease, and only before the window closes.
+ */
+export function visibleSigninLink(row: LinkedinConnectionRow | null, task: SigninTaskRef | null, now: Date) {
+  if (!row || !signinSessionActive(row, task) || task?.status !== "running") return null;
+  if (!task.leaseExpiresAt || task.leaseExpiresAt <= now) return null;
+  if (!row.signinLiveUrl || !row.signinReadyAt || !row.signinExpiresAt || row.signinExpiresAt <= now) return null;
+  return isAllowedSigninLink(row.signinLiveUrl) ? { liveUrl: row.signinLiveUrl, expiresAt: row.signinExpiresAt } : null;
+}
+
+export function linkedinCardState(input: { row: LinkedinConnectionRow | null; task: SigninTaskRef | null; lastReadAt: Date | null; now: Date }): LinkedinCardState {
+  const { row, task, now } = input;
+  const link = visibleSigninLink(row, task, now);
+  if (link) return { kind: "ready", ...link };
+  if (signinSessionActive(row, task)) {
+    // A queued request past its deadline is expired by the reader before it gets here.
+    return { kind: "opening" };
+  }
+  const attemptFailed = row?.signinOutcome === "failed";
+  if (row?.status === "connected" && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
+  if (row?.status === "signed_out") return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed };
+  if (row?.signinOutcome === "expired" && (row.signinExpiresAt ?? row.signinEndedAt)) {
+    return { kind: "window_closed", closedAt: (row.signinExpiresAt ?? row.signinEndedAt) as Date };
+  }
+  return { kind: "not_connected", attemptFailed };
+}
+
+/** Whether a sign-in session should be ended now, and why. */
+export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: SigninTaskRef | null, now: Date): LinkedinSigninOutcome | null {
+  if (!row?.signinTaskId || row.signinOutcome !== null) return null;
+  if (!task || task.id !== row.signinTaskId) return "failed";
+  if (task.status === "cancelled") return "cancelled";
+  if (task.status !== "queued" && task.status !== "running") return "failed";
+  // The worker closes its own window. A request no worker opened in time, or a
+  // window the worker never closed, ends here instead.
+  if (row.signinExpiresAt && row.signinExpiresAt.getTime() + 2 * 60_000 <= now.getTime()) return "expired";
+  return null;
+}
+
+/**
+ * Search skips LinkedIn unless the owner's account is connected. Returns the
+ * sources a claimed search may use and the account name it must see.
+ */
+export function linkedinSearchAdmission(sources: readonly string[], row: Pick<LinkedinConnectionRow, "status" | "accountName"> | null) {
+  if (!sources.includes("linkedin")) return { sources: [...sources], skipped: null, expectedName: null };
+  if (row?.status === "connected" && row.accountName) return { sources: [...sources], skipped: null, expectedName: row.accountName };
+  return {
+    sources: sources.filter((source) => source !== "linkedin"),
+    skipped: (row?.status === "signed_out" ? "signed_out" : "not_connected") as "signed_out" | "not_connected",
+    expectedName: null,
+  };
+}
+
+/**
+ * A daily LinkedIn read looks back to the start of the last settled read of the
+ * same plan: at least one day, at most 30 days.
+ */
+export function linkedinCatchUpLookbackSeconds(scanStartedAt: Date, lastSettledScanStartedAt: Date | null) {
+  if (!lastSettledScanStartedAt) return DAY_SECONDS;
+  const gap = Math.ceil((scanStartedAt.getTime() - lastSettledScanStartedAt.getTime()) / 1_000);
+  return Math.min(LINKEDIN_CATCH_UP_MAX_SECONDS, Math.max(DAY_SECONDS, gap));
+}
+
+/** Whole days a daily read covers, for Activity. A read up to an hour over a day still counts as one day. */
+export function linkedinLookbackDays(lookbackSeconds: number) {
+  if (!Number.isFinite(lookbackSeconds) || lookbackSeconds <= DAY_SECONDS + 3_600) return 1;
+  return Math.min(30, Math.ceil(lookbackSeconds / DAY_SECONDS));
+}

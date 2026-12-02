@@ -23,7 +23,11 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `cv_tailor`. An app older than CV tailoring rejects a whole claim that names `cv_tailor`, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include it. The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, `cv_tailor`, and `linkedin_signin`. An app older than CV tailoring rejects a whole claim that names `cv_tailor`, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include it. The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does.
+
+`linkedin_signin` is handed only to a claim that names it; a worker that sends no list never receives one. Such a claim receives an open sign-in session before any other queued work, and also while the app has paused the worker for its model provider, because a sign-in uses no model. A sign-in request that no worker opened within its window is cancelled at the next claim.
+
+A claimed `search` whose sources include `linkedin` reflects the owner's LinkedIn connection at claim time. While connected, the payload gains `linkedinAccount.expectedName`, the account name saved at sign-in, which every LinkedIn page must show. Otherwise LinkedIn is removed from `sources` (and `execution.sources`), and `linkedinSkipped` says why: `not_connected` or `signed_out`. A search left with no source is cancelled with that reason and opens no browser.
 
 Idle response:
 
@@ -127,7 +131,22 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 - `verify_public_source` then `save_job` for a direct public employer/ATS vacancy;
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
 - `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;
-- `save_cv_tailoring` for a `cv_tailor` task's proposal.
+- `save_cv_tailoring` for a `cv_tailor` task's proposal;
+- `open_linkedin_signin` and `finish_linkedin_signin` for a `linkedin_signin` session.
+
+### LinkedIn sign-in sessions
+
+**Connect LinkedIn** in Settings queues a `linkedin_signin` task for the search executor, with `maxAttempts` 1 and a payload of `windowSeconds` (30 minutes unless the app sets `COMPASS_LINKEDIN_SIGNIN_MINUTES`) and `mode` (`connect`, or `switch` when an account is already connected). One session is current at a time.
+
+The worker opens LinkedIn's sign-in page in its configured hosted browser, created with resizing allowed, and calls `open_linkedin_signin` with `live_url`: the provider's HTTPS live view with `fit=1`. The app accepts only the provider's live-view host, stores the link on its connection record, starts the window and returns `expires_at` and `window_seconds`. It shows the link only on the owner's Settings card, and only while the task holds a live lease and the window is open. The link is a credential: it is never returned by another tool, written to a checkpoint, result, Activity, the Timeline or an outbox event, or logged, and it is erased when the session ends in any way (finish, cancel, failure, lease expiry or window end).
+
+The worker probes the page. A phone-sized live view can hide the account name, so once LinkedIn has left its sign-in pages the worker reads a desktop-sized LinkedIn Jobs page. With exactly one visible account (in `switch` mode, one different from the account already signed in when the browser opened) it stops the browser and confirms the stop, then calls `finish_linkedin_signin` with `outcome: "connected"` and `account_name`. When the window closes first it stops the browser and reports `outcome: "expired"`; on an error, `failed`. It then completes the task. Owner Cancel cancels the task; the worker sees the lost lease, stops the browser and reports nothing.
+
+### LinkedIn connection and coverage
+
+A `record_linkedin_scan_stop` with reason `authentication_required` (no signed-in account, a check, or a different account) marks the connection Signed out in the same transaction and emits a `linkedin_signed_out` outbox event. A plan the worker cannot build (no target roles or places) records `configuration_required` instead. Both block settlement and continuation, like `browser_unavailable`.
+
+A new daily (`fresh`) run looks back to the start of the most recent settled run of the same scope and plan, from one day to 30 days, and reports it as `lookback_seconds_at_start`. An unsettled previous run resumes its frontier, except one stopped by `authentication_required`: after a sign-out every lane starts again with the catch-up window, and that run's pending details stay in the compatible backlog.
 
 ### CV tailoring
 

@@ -44,6 +44,8 @@ import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
+import { endLinkedinSignin, endSigninForTask, readLinkedinConnection } from "@/lib/linkedin-connection-store";
+import { linkedinSearchAdmission, staleSigninOutcome } from "@/lib/linkedin-connection-state";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
@@ -376,7 +378,93 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
+    await endSigninForTask(tx, task, "failed", now);
   }
+}
+
+async function claimTask(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, input: ClaimInput, leaseSeconds: number, changes: Partial<typeof agentTasks.$inferInsert> = {}): Promise<AgentTaskClaim | null> {
+  const claimToken = randomBytes(32).toString("base64url");
+  const grantedAt = input.now ?? new Date();
+  const leaseExpiresAt = new Date(grantedAt.getTime() + leaseSeconds * 1_000);
+  const [claimed] = await store.update(agentTasks).set({
+    ...changes,
+    executor: candidate.executor,
+    externalRef: null,
+    status: "running",
+    startedAt: grantedAt,
+    attemptCount: candidate.attemptCount + 1,
+    claimedBy: input.workerId,
+    claimTokenHash: sha256OpaqueToken(claimToken),
+    leaseExpiresAt,
+    lastError: null,
+    updatedAt: grantedAt,
+  }).where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued"))).returning();
+  if (!claimed) return null;
+  if (claimed.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("in_progress"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(grantedAt) }).where(eq(requests.id, claimed.requestId));
+  await emitTaskEvent(store, input.executor === "hermes" ? "assistant" : "system", "agent_task_started", { task_id: claimed.id, kind: claimed.kind, executor: claimed.executor, attempt: claimed.attemptCount }, `Started ${claimed.kind.replaceAll("_", " ")} task.`);
+  return { task: publicTask(claimed), claimToken };
+}
+
+/**
+ * A LinkedIn sign-in is claimed before any other queued work, and only by a
+ * worker that names the kind (so an older worker never receives one). It opens
+ * no model, so a worker paused for its model provider can still take it.
+ */
+async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInput, leaseSeconds: number, now: Date): Promise<AgentTaskClaim | null> {
+  if (!input.kinds?.includes("linkedin_signin")) return null;
+  const candidates = await store.select().from(agentTasks).where(and(
+    eq(agentTasks.status, "queued"),
+    eq(agentTasks.kind, "linkedin_signin"),
+    eq(agentTasks.executor, input.executor),
+    lte(agentTasks.availableAt, now),
+  )).orderBy(asc(agentTasks.createdAt)).limit(5).for("update", { skipLocked: true });
+  if (!candidates.length) return null;
+  const connection = await readLinkedinConnection(store);
+  for (const candidate of candidates) {
+    const stale = connection?.signinTaskId === candidate.id
+      ? staleSigninOutcome(connection, candidate, now)
+      : "cancelled";
+    if (stale) {
+      // Replaced by a newer request, or no worker opened it within its window.
+      await store.update(agentTasks).set({ status: "cancelled", lastError: stale === "expired" ? "No worker opened the LinkedIn sign-in in time" : "Replaced by a newer LinkedIn sign-in", completedAt: now, updatedAt: now })
+        .where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued")));
+      await endLinkedinSignin(store, candidate.id, stale, now);
+      continue;
+    }
+    return claimTask(store, candidate, input, leaseSeconds);
+  }
+  return null;
+}
+
+/**
+ * Searches use LinkedIn only while the owner's account is connected. A search
+ * claimed while LinkedIn is not connected runs its other sources and opens no
+ * hosted browser; one with no other source is cancelled.
+ */
+async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date) {
+  if (candidate.kind !== "search" || !Array.isArray(payload.sources)) return { payload };
+  const sources = payload.sources.filter((source): source is string => typeof source === "string");
+  if (!sources.includes("linkedin")) return { payload };
+  const admission = linkedinSearchAdmission(sources, await readLinkedinConnection(store));
+  if (!admission.skipped) return { payload: { ...payload, linkedinAccount: { expectedName: admission.expectedName } } };
+  if (!admission.sources.length) {
+    const message = admission.skipped === "signed_out"
+      ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
+      : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
+    await store.update(agentTasks).set({ status: "cancelled", lastError: message, completedAt: now, updatedAt: now })
+      .where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued")));
+    if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, candidate.requestId));
+    await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${admission.skipped}` }, message);
+    return null;
+  }
+  const execution = payload.execution && typeof payload.execution === "object" && !Array.isArray(payload.execution)
+    ? payload.execution as Record<string, unknown> : null;
+  return { payload: {
+    ...payload,
+    sources: admission.sources,
+    ...(execution ? { execution: { ...execution, sources: admission.sources } } : {}),
+    linkedinSkipped: admission.skipped,
+  } };
 }
 
 type ClaimInput = {
@@ -484,6 +572,8 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
     // Read the clock after the lock wait, so contention cannot use up the lease.
     const now = input.now ?? new Date();
     await expireLeases(store, now);
+    const signin = await claimLinkedinSignin(store, input, leaseSeconds, now);
+    if (signin) return { claim: signin, pause: null };
     const [pause] = await store.select({ reason: agentWorkerPauses.reason, pausedAt: agentWorkerPauses.pausedAt }).from(agentWorkerPauses)
       .where(eq(agentWorkerPauses.workerId, input.workerId)).limit(1);
     if (pause) return { claim: null, pause };
@@ -495,12 +585,12 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         eq(agentTasks.status, "queued"),
         lte(agentTasks.availableAt, now),
         eq(agentTasks.executor, input.executor),
+        ne(agentTasks.kind, "linkedin_signin"),
         input.kinds ? inArray(agentTasks.kind, input.kinds) : undefined,
       )).orderBy(asc(agentTasks.availableAt), asc(agentTasks.createdAt)).limit(1).for("update", { skipLocked: true });
       if (!candidate) return { claim: null, pause: null };
       try {
         retainedBrowserUsage = retainLinkedinBrowserAttempts(candidate);
-        break;
       } catch (error) {
         const message = error instanceof Error ? error.message : "LinkedIn browser accounting needs verification";
         await store.update(agentTasks).set({ status: "waiting_for_user", lastError: message, updatedAt: now })
@@ -508,28 +598,14 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
           .where(eq(requests.id, candidate.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
+        continue;
       }
+      const admitted = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now);
+      if (!admitted) continue;
+      retainedBrowserUsage = { ...retainedBrowserUsage, payload: admitted.payload };
+      break;
     }
-    const claimToken = randomBytes(32).toString("base64url");
-    const grantedAt = input.now ?? new Date();
-    const leaseExpiresAt = new Date(grantedAt.getTime() + leaseSeconds * 1_000);
-    const [claimed] = await store.update(agentTasks).set({
-      ...retainedBrowserUsage,
-      executor: candidate.executor,
-      externalRef: null,
-      status: "running",
-      startedAt: grantedAt,
-      attemptCount: candidate.attemptCount + 1,
-      claimedBy: input.workerId,
-      claimTokenHash: sha256OpaqueToken(claimToken),
-      leaseExpiresAt,
-      lastError: null,
-      updatedAt: grantedAt,
-    }).where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued"))).returning();
-    if (!claimed) return { claim: null, pause: null };
-    if (claimed.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("in_progress"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(grantedAt) }).where(eq(requests.id, claimed.requestId));
-    await emitTaskEvent(store, input.executor === "hermes" ? "assistant" : "system", "agent_task_started", { task_id: claimed.id, kind: claimed.kind, executor: claimed.executor, attempt: claimed.attemptCount }, `Started ${claimed.kind.replaceAll("_", " ")} task.`);
-    return { claim: { task: publicTask(claimed), claimToken }, pause: null };
+    return { claim: await claimTask(store, candidate, input, leaseSeconds, retainedBrowserUsage), pause: null };
   });
 }
 
@@ -611,6 +687,8 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       }
     }
 
+    // finish_linkedin_signin records the outcome first; a completion without it ends the session.
+    await endSigninForTask(store, current, "failed", now);
     let storedResult = result;
     let tailoring: ReturnType<typeof cvTailoringOutcome> = null;
     if (current.kind === "cv_tailor") {
@@ -854,6 +932,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
+    if (!retry) await endSigninForTask(store, updated, "failed", now);
     if (updated.requestId) await store.update(requests).set(retry
       ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
       : { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(error), updatedAt: requestUpdatedUnlessSaved(now) }
@@ -890,6 +969,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
+    await endSigninForTask(store, updated, "failed", now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", "agent_task_waiting_for_user", { task_id: updated.id, kind: updated.kind }, `${updated.kind.replaceAll("_", " ")} task needs input.`);
     if (options.pauseWorker) {
@@ -932,6 +1012,7 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
   return inTransaction(tx, async (store) => {
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
+    await endSigninForTask(store, updated, "cancelled", now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);
@@ -946,6 +1027,7 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
       inArray(agentTasks.status, [...retryableStatuses]),
     )).limit(1).for("update");
     if (!current) throw new Error("Only a failed, cancelled or waiting task can be retried");
+    if (current.kind === "linkedin_signin") throw new Error("Start a new LinkedIn sign-in from Settings → Search");
     // CV tailoring obeys one run per role whichever screen retries it. Lock order
     // matches the worker's save: task row, then role lock, then request row.
     if (current.kind === "cv_tailor" && typeof current.payload.jobId === "string") {

@@ -8,7 +8,8 @@ const pending = new Map();
 const diagnosticMethods = new Set(['Target.getTargets', 'Target.createTarget',
   'Target.attachToTarget', 'Target.closeTarget', 'Page.enable', 'Page.navigate',
   'Network.enable', 'Network.setExtraHTTPHeaders', 'Emulation.setLocaleOverride',
-  'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest', 'Runtime.evaluate']);
+  'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest', 'Runtime.evaluate',
+  'Emulation.setDeviceMetricsOverride']);
 const blockedTypes = new Set(['Image', 'Media', 'Font']);
 const blockingTasks = new Set();
 let blockMedia = false;
@@ -280,7 +281,7 @@ const AUTH = String.raw`(() => {
     restrictionSurfaces.some(element => restriction.test(element.innerText || '')) ||
     (!legacyNav && !modernNav && restriction.test(text));
   return {authenticated: linkedinOrigin && !challenge && (Boolean(legacyNav) || modernAuthenticated),
-          challenge, identities, pathname: path, title: document.title,
+          challenge, identities, pathname: path, title: document.title, linkedin: linkedinOrigin,
           needsAccountMenu: linkedinOrigin && !challenge && Boolean(modernNav) &&
             modernNames.length === 0 && modernMeButtons === 1};
 })()`;
@@ -633,6 +634,13 @@ try {
         result = {loginPage: true};
       }
       else if (command.op === 'probe') result = await authenticate();
+      // After a sign-in on a phone-sized live view, read the account name the
+      // way searches do: a desktop-sized page of LinkedIn Jobs.
+      else if (command.op === 'desktop') {
+        await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+        await navigate('https://www.linkedin.com/jobs/');
+        result = await authenticate();
+      }
       else if (command.op === 'search') result = await search(command.url);
       else if (command.op === 'details' && /^\d{6,40}$/.test(command.jobId)) result = await details(command.jobId);
       else if (command.op === 'close') { await close(); emit({ok: true}); break; }

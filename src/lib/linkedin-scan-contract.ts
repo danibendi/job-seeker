@@ -82,7 +82,10 @@ export const linkedinScanDetailsSchema = z.object({
   if (new Set(input.job_ids).size !== input.job_ids.length) context.addIssue({ code: "custom", path: ["job_ids"], message: "Job IDs must be unique" });
 });
 
-export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget"] as const;
+// authentication_required means LinkedIn signed the account out (or showed another
+// account); it marks the connection Signed out. A worker that cannot plan its scan
+// (no target roles, no place) records configuration_required instead.
+export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget"] as const;
 export const linkedinScanStopSchema = z.object({
   track: linkedinScanTrackSchema.default("backfill"),
   plan_hash: z.string().length(64),
