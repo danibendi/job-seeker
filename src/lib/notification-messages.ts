@@ -51,7 +51,9 @@ function plainText(line: string) {
   return line.split(/(`[^`]*`)/).map((part) => part.startsWith("`") && part.endsWith("`") && part.length > 1
     ? part.slice(1, -1)
     : part
-      .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+      .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
+      // Underscores emphasise only at word boundaries, so ERR__CONNECTION__RESET stays as it is.
+      .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1$2")
       .replace(/(^|[^\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])/g, "$1$2")
       .replace(/(^|[^\w])_(?=\S)(.+?)(?<=\S)_(?!\w)/g, "$1$2")).join("");
 }
@@ -169,9 +171,26 @@ export function afterDelivery(
   const attempts = state.attempts + 1;
   if (outcome.transient.length && attempts < MAX_DELIVERY_ATTEMPTS) {
     const delay = RETRY_DELAYS_SECONDS[Math.min(attempts - 1, RETRY_DELAYS_SECONDS.length - 1)];
-    return { done: false as const, deliveredTo, attempts, nextAttemptAt: new Date(now.getTime() + delay * 1000) };
+    return { done: false as const, deliveredTo, retryTo: [...outcome.transient], attempts, nextAttemptAt: new Date(now.getTime() + delay * 1000) };
   }
-  return { done: true as const, deliveredTo, attempts, nextAttemptAt: null };
+  return { done: true as const, deliveredTo, retryTo: [] as string[], attempts, nextAttemptAt: null };
+}
+
+/**
+ * The devices one delivery round goes to. A device hears only of events from
+ * after it was turned on and that its scope and the switches allow now, and never
+ * gets the same message twice. A retry goes only to the devices whose previous
+ * attempt failed for the moment.
+ */
+export function owedDevices<Device extends { id: string; scope: string; createdAt: Date }>(
+  devices: readonly Device[],
+  message: { category: NotificationCategory; createdAt: Date; attempts: number; deliveredTo: readonly string[]; retryTo: readonly string[] },
+  switches: NotificationSwitches,
+) {
+  return devices.filter((device) => device.createdAt <= message.createdAt
+    && deviceReceives(device.scope, message.category, switches)
+    && !message.deliveredTo.includes(device.id)
+    && (message.attempts === 0 || message.retryTo.includes(device.id)));
 }
 
 export function deliveryOptions(category: NotificationCategory) {

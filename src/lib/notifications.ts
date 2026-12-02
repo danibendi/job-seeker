@@ -10,8 +10,8 @@ import {
   ALL_NOTIFICATION_SWITCHES,
   answerNotification,
   deliveryOptions,
-  deviceReceives,
   failedTaskNotification,
+  owedDevices,
   pausedWorkerNotification,
   searchNotification,
   tailoringNotification,
@@ -234,16 +234,12 @@ export async function dispatchNotifications(options: { now?: Date; fetcher?: typ
       await finish({ sentAt: now });
       continue;
     }
-    // A device hears only of events after it was turned on, and a retry goes only to
-    // devices that have not received the message yet.
-    const owed = devices.filter((device) => device.createdAt <= message.createdAt
-      && deviceReceives(device.scope, composed.category, switches)
-      && !message.deliveredTo.includes(device.id));
+    const owed = owedDevices(devices, { ...message, category: composed.category }, switches);
     const outcome = await deliverTo(owed, composed, undefined, options.fetcher);
     const next = afterDelivery({ attempts: message.attempts, deliveredTo: message.deliveredTo }, outcome, now);
     await finish({
       category: composed.category, title: composed.title, body: composed.body, url: composed.url,
-      attempts: next.attempts, deliveredTo: next.deliveredTo, delivered: next.deliveredTo.length,
+      attempts: next.attempts, deliveredTo: next.deliveredTo, retryTo: next.retryTo, delivered: next.deliveredTo.length,
       ...(next.done ? { sentAt: now } : { claimedAt: null, nextAttemptAt: next.nextAttemptAt }),
     });
     if (next.done) sent += 1;

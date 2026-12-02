@@ -375,6 +375,8 @@ export const pushMessages = pgTable("push_messages", {
   sentAt: timestamp("sent_at", { withTimezone: true }),
   /** Devices that already received it, so a retry reaches only the others. */
   deliveredTo: jsonb("delivered_to").$type<string[]>().notNull().default([]),
+  /** Devices whose last attempt failed for the moment: the only ones a retry goes to. */
+  retryTo: jsonb("retry_to").$type<string[]>().notNull().default([]),
   delivered: integer("delivered").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [

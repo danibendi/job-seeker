@@ -1,5 +1,5 @@
 {
-  "id": "0dbe9e59-19b1-40e6-80e4-779e23158e99",
+  "id": "06eac216-f585-4ee9-978f-5fe33dd3be39",
   "prevId": "199b4737-55e0-4c1f-94a7-58adf6528ba3",
   "version": "7",
   "dialect": "postgresql",
@@ -3518,6 +3518,13 @@
         },
         "delivered_to": {
           "name": "delivered_to",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "retry_to": {
+          "name": "retry_to",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,

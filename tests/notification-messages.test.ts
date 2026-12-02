@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   afterDelivery,
+  owedDevices,
   answerNotification,
   clip,
   deviceReceives,
@@ -83,6 +84,7 @@ describe("other notifications", () => {
     expect(firstLine("\n\n> quoted *text*")).toBe("quoted text");
     expect(firstLine("- Timed out with ERR_CONNECTION_RESET on __main__ and `snake_case_id`")).toBe("Timed out with ERR_CONNECTION_RESET on main and snake_case_id");
     expect(firstLine("_New_ role at **Northstar**, see `__init__`")).toBe("New role at Northstar, see __init__");
+    expect(firstLine("Saw ERR__CONNECTION__RESET and snake_case_name")).toBe("Saw ERR__CONNECTION__RESET and snake_case_name");
   });
 });
 
@@ -110,13 +112,38 @@ describe("delivery rounds", () => {
   const now = new Date("2030-01-01T00:00:00Z");
   it("retries only a device that failed for now, a little later", () => {
     const first = afterDelivery({ attempts: 0, deliveredTo: [] }, { delivered: ["phone"], transient: ["laptop"] }, now);
-    expect(first).toEqual({ done: false, deliveredTo: ["phone"], attempts: 1, nextAttemptAt: new Date("2030-01-01T00:00:30Z") });
+    expect(first).toEqual({ done: false, deliveredTo: ["phone"], retryTo: ["laptop"], attempts: 1, nextAttemptAt: new Date("2030-01-01T00:00:30Z") });
     const second = afterDelivery(first, { delivered: ["laptop"], transient: [] }, now);
-    expect(second).toEqual({ done: true, deliveredTo: ["phone", "laptop"], attempts: 2, nextAttemptAt: null });
+    expect(second).toEqual({ done: true, deliveredTo: ["phone", "laptop"], retryTo: [], attempts: 2, nextAttemptAt: null });
   });
 
   it("gives up after the third attempt and finishes when nothing failed for now", () => {
     expect(afterDelivery({ attempts: 2, deliveredTo: [] }, { delivered: [], transient: ["laptop"] }, now).done).toBe(true);
     expect(afterDelivery({ attempts: 0, deliveredTo: [] }, { delivered: [], transient: [] }, now)).toMatchObject({ done: true, attempts: 1 });
+  });
+});
+
+describe("devices owed a message", () => {
+  const event = new Date("2030-01-01T12:00:00Z");
+  const before = new Date("2030-01-01T11:00:00Z");
+  const after = new Date("2030-01-01T13:00:00Z");
+  const switches = { ...off, highFitJobs: true };
+  const devices = [
+    { id: "A", scope: "all", createdAt: before },
+    { id: "B", scope: "all", createdAt: before },
+    { id: "C", scope: "problems", createdAt: before },
+    { id: "D", scope: "all", createdAt: after },
+  ];
+  const message = { category: "high_fit" as const, createdAt: event, attempts: 0, deliveredTo: [] as string[], retryTo: [] as string[] };
+
+  it("first goes to every device that allows it and existed at the event", () => {
+    expect(owedDevices(devices, message, switches).map((device) => device.id)).toEqual(["A", "B"]);
+  });
+
+  it("retries only the device that failed, even if another became eligible meanwhile", () => {
+    const retry = { ...message, attempts: 1, deliveredTo: ["A"], retryTo: ["B"] };
+    const widened = devices.map((device) => device.id === "C" ? { ...device, scope: "all" } : device);
+    expect(owedDevices(widened, retry, switches).map((device) => device.id)).toEqual(["B"]);
+    expect(owedDevices(widened, retry, { ...switches, highFitJobs: false })).toEqual([]);
   });
 });

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS "push_messages" (
 	"claimed_at" timestamp with time zone,
 	"sent_at" timestamp with time zone,
 	"delivered_to" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"retry_to" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"delivered" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
