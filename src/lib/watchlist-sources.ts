@@ -1,0 +1,218 @@
+/**
+ * Watchlist sites whose job system publishes every open role in one public list.
+ *
+ * The list of job systems is built in, not a setting: a Watchlist address on
+ * Greenhouse, Lever or Ashby (or a careers page linking to one) is read in full
+ * by the app itself. Every other site is read by the assistant and may miss roles.
+ * This module only recognises addresses and parses lists; fetching happens behind
+ * the public-source guards in public-source-fetch.ts.
+ */
+
+export const FULL_LIST_SYSTEMS = ["greenhouse", "lever", "ashby"] as const;
+export type FullListSystem = (typeof FULL_LIST_SYSTEMS)[number];
+
+export const FULL_LIST_SYSTEM_LABELS: Record<FullListSystem, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby" };
+
+export type JobBoard = {
+  system: FullListSystem;
+  /** The board's own name in its job system, as the address gives it. */
+  board: string;
+  /** The public list the app reads. */
+  listUrl: string;
+};
+
+export type ListedRole = {
+  /** The job system's own stable ID for the role. */
+  externalId: string;
+  title: string;
+  location: string | null;
+  url: string;
+};
+
+/** At most this many roles are kept from one list; larger lists are cut, not refused. */
+export const MAX_LISTED_ROLES = 5_000;
+
+const GREENHOUSE_TOKEN = /^[A-Za-z0-9_-]{1,120}$/;
+const LEVER_SITE = /^[A-Za-z0-9._-]{1,120}$/;
+const ASHBY_NAME = /^[A-Za-z0-9._ -]{1,120}$/;
+const RESERVED_GREENHOUSE_PATHS = new Set(["embed", "v1", "jobs", "job_app", "api"]);
+
+function parseHttps(raw: string) {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function firstSegment(url: URL) {
+  const [segment] = url.pathname.split("/").filter(Boolean);
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+function greenhouse(token: string | null): JobBoard | null {
+  if (!token || !GREENHOUSE_TOKEN.test(token) || RESERVED_GREENHOUSE_PATHS.has(token.toLowerCase())) return null;
+  const board = token.toLowerCase();
+  return { system: "greenhouse", board, listUrl: `https://boards-api.greenhouse.io/v1/boards/${board}/jobs` };
+}
+
+function lever(site: string | null, eu: boolean): JobBoard | null {
+  if (!site || !LEVER_SITE.test(site)) return null;
+  return { system: "lever", board: site, listUrl: `https://api${eu ? ".eu" : ""}.lever.co/v0/postings/${encodeURIComponent(site)}?mode=json` };
+}
+
+function ashby(name: string | null): JobBoard | null {
+  if (!name || !ASHBY_NAME.test(name) || name.toLowerCase() === "api") return null;
+  return { system: "ashby", board: name, listUrl: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(name)}` };
+}
+
+/** Recognises a Greenhouse, Lever or Ashby board from one address. */
+export function jobBoardFromUrl(raw: string): JobBoard | null {
+  const url = parseHttps(raw);
+  if (!url) return null;
+  const host = url.hostname.toLowerCase();
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (host === "boards.greenhouse.io" || host === "job-boards.greenhouse.io" || host === "boards.eu.greenhouse.io" || host === "job-boards.eu.greenhouse.io") {
+    // Embedded boards name the board in ?for=; ordinary ones in the first path segment.
+    if (segments[0] === "embed") return greenhouse(url.searchParams.get("for"));
+    return greenhouse(firstSegment(url));
+  }
+  if (host === "boards-api.greenhouse.io" && segments[0] === "v1" && segments[1] === "boards") return greenhouse(segments[2] ?? null);
+  if (host === "jobs.lever.co" || host === "jobs.eu.lever.co") return lever(firstSegment(url), host === "jobs.eu.lever.co");
+  if ((host === "api.lever.co" || host === "api.eu.lever.co") && segments[0] === "v0" && segments[1] === "postings") {
+    return lever(segments[2] ? decodeURIComponent(segments[2]) : null, host === "api.eu.lever.co");
+  }
+  if (host === "jobs.ashbyhq.com") return ashby(firstSegment(url));
+  if (host === "api.ashbyhq.com" && segments[0] === "posting-api" && segments[1] === "job-board") {
+    return ashby(segments[2] ? decodeURIComponent(segments[2]) : null);
+  }
+  return null;
+}
+
+const LINK_ATTRIBUTE = /\b(?:href|src|action|data-src|data-url)\s*=\s*["']([^"'<>\s]{8,2000})["']/gi;
+const ABSOLUTE_SYSTEM_URL = /https?:\/\/(?:boards(?:-api)?|job-boards)(?:\.eu)?\.greenhouse\.io\/[^"'<>\s\\)]{1,500}|https?:\/\/(?:jobs|api)(?:\.eu)?\.lever\.co\/[^"'<>\s\\)]{1,500}|https?:\/\/(?:jobs|api)\.ashbyhq\.com\/[^"'<>\s\\)]{1,500}/gi;
+
+function decodeHtmlAttribute(value: string) {
+  return value.replace(/&amp;/gi, "&").replace(/&#x2F;/gi, "/").replace(/&#47;/g, "/");
+}
+
+/**
+ * Finds the job board a careers page links to or embeds. When a page names
+ * several boards, the one it links to most often wins; a page naming none gives null.
+ */
+export function jobBoardFromHtml(html: string, pageUrl: string): JobBoard | null {
+  const counts = new Map<string, { board: JobBoard; count: number; first: number }>();
+  const note = (candidate: string, position: number) => {
+    let resolved: string;
+    try {
+      resolved = new URL(decodeHtmlAttribute(candidate), pageUrl).href;
+    } catch {
+      return;
+    }
+    const board = jobBoardFromUrl(resolved);
+    if (!board) return;
+    const key = `${board.system}:${board.board.toLowerCase()}`;
+    const existing = counts.get(key);
+    if (existing) existing.count += 1;
+    else counts.set(key, { board, count: 1, first: position });
+  };
+  for (const match of html.matchAll(LINK_ATTRIBUTE)) note(match[1], match.index ?? 0);
+  // Embeds often build the address in a script, so plain absolute addresses count too.
+  for (const match of html.matchAll(ABSOLUTE_SYSTEM_URL)) note(match[0], match.index ?? 0);
+  const ranked = [...counts.values()].sort((left, right) => right.count - left.count || left.first - right.first);
+  return ranked[0]?.board ?? null;
+}
+
+function text(value: unknown, max: number) {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/\s+/g, " ").trim();
+  return cleaned ? cleaned.slice(0, max) : null;
+}
+
+function httpsUrl(value: unknown) {
+  if (typeof value !== "string" || value.length > 4_000) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    url.hash = "";
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function role(externalId: unknown, title: unknown, location: unknown, url: unknown): ListedRole | null {
+  const id = typeof externalId === "number" && Number.isSafeInteger(externalId) ? String(externalId) : text(externalId, 200);
+  const name = text(title, 500);
+  const link = httpsUrl(url);
+  if (!id || !name || !link) return null;
+  return { externalId: id, title: name, location: text(location, 1_000), url: link };
+}
+
+export class JobListFormatError extends Error {}
+
+/** Normalises one job system's public list. Roles a system marks as unlisted are left out. */
+export function parseJobList(system: FullListSystem, value: unknown): ListedRole[] {
+  const record = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  let roles: Array<ListedRole | null>;
+  if (system === "greenhouse") {
+    if (!record || !Array.isArray(record.jobs)) throw new JobListFormatError("The Greenhouse list has no jobs array");
+    roles = record.jobs.map((item) => {
+      const job = item && typeof item === "object" ? item as Record<string, unknown> : {};
+      const location = job.location && typeof job.location === "object" ? (job.location as Record<string, unknown>).name : null;
+      return role(job.id, job.title, location, job.absolute_url);
+    });
+  } else if (system === "lever") {
+    if (!Array.isArray(value)) throw new JobListFormatError("The Lever list is not an array");
+    roles = value.map((item) => {
+      const posting = item && typeof item === "object" ? item as Record<string, unknown> : {};
+      const categories = posting.categories && typeof posting.categories === "object" ? posting.categories as Record<string, unknown> : {};
+      const all = Array.isArray(categories.allLocations) ? categories.allLocations.filter((entry): entry is string => typeof entry === "string") : [];
+      return role(posting.id, posting.text, all.length > 1 ? all.join("; ") : categories.location, posting.hostedUrl);
+    });
+  } else {
+    if (!record || !Array.isArray(record.jobs)) throw new JobListFormatError("The Ashby list has no jobs array");
+    roles = record.jobs.map((item) => {
+      const job = item && typeof item === "object" ? item as Record<string, unknown> : {};
+      if (job.isListed === false) return null;
+      const secondary = Array.isArray(job.secondaryLocations)
+        ? job.secondaryLocations.map((entry) => entry && typeof entry === "object" ? (entry as Record<string, unknown>).location : null).filter((entry): entry is string => typeof entry === "string")
+        : [];
+      const location = typeof job.location === "string" ? [job.location, ...secondary].join("; ") : null;
+      return role(job.id, job.title, location, job.jobUrl);
+    });
+  }
+  const seen = new Set<string>();
+  const unique: ListedRole[] = [];
+  for (const entry of roles) {
+    if (!entry || seen.has(entry.externalId)) continue;
+    seen.add(entry.externalId);
+    unique.push(entry);
+    if (unique.length >= MAX_LISTED_ROLES) break;
+  }
+  return unique;
+}
+
+/** LinkedIn has its own search; the Watchlist skips its links. */
+export function isLinkedInUrl(raw: string) {
+  const url = parseHttps(raw);
+  return Boolean(url && /(^|\.)linkedin\.com$/i.test(url.hostname));
+}
+
+/** A role link the assistant reports, reduced to a stable ID: no fragment and no tracking parameters. */
+export function assistantRoleId(raw: string) {
+  const link = httpsUrl(raw);
+  if (!link) return null;
+  const url = new URL(link);
+  for (const key of [...url.searchParams.keys()]) {
+    if (/^(utm_|gh_src$|source$|ref$|src$|lever-source|lever-origin)/i.test(key)) url.searchParams.delete(key);
+  }
+  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  return url.href.slice(0, 1_000);
+}

@@ -106,7 +106,11 @@ function pinnedLookup(hostname: string, addresses: Awaited<ReturnType<typeof res
 
 type FetchedPage = { finalUrl: URL; status: number; contentType: string; body: Buffer };
 
-async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0): Promise<FetchedPage> {
+/** What one guarded fetch accepts: a vacancy or careers page by default, or a job system's JSON list. */
+type FetchOptions = { accept?: string; maxBytes?: number; userAgent?: string };
+
+async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0, options: FetchOptions = {}): Promise<FetchedPage> {
+  const maxBytes = options.maxBytes ?? MAX_BODY_BYTES;
   const addresses = await resolvePinnedAddress(initialUrl.hostname, deadline);
   timeRemaining(deadline);
   const body = await new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; data: Buffer }>((resolve, reject) => {
@@ -132,17 +136,17 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
       rejectUnauthorized: true,
       lookup: pinnedLookup(initialUrl.hostname, addresses),
       headers: {
-        Accept: "text/html,application/xhtml+xml",
+        Accept: options.accept ?? "text/html,application/xhtml+xml",
         "Accept-Encoding": "identity",
         "Cache-Control": "no-cache",
         Pragma: "no-cache",
-        "User-Agent": "JobSeekerSourceVerifier/1.0",
+        "User-Agent": options.userAgent ?? "JobSeekerSourceVerifier/1.0",
       },
     }, (response) => {
       const chunks: Buffer[] = [];
       let size = 0;
       const declared = Number(response.headers["content-length"] ?? 0);
-      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      if (Number.isFinite(declared) && declared > maxBytes) {
         response.destroy();
         fail(new PublicSourceFetchError("Source page exceeds the verification size limit"));
         return;
@@ -155,7 +159,7 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
       }
       response.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) {
+        if (size > maxBytes) {
           response.destroy();
           fail(new PublicSourceFetchError("Source page exceeds the verification size limit"));
           return;
@@ -183,7 +187,7 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
     if (!location) throw new PublicSourceFetchError("Source redirect did not provide a destination");
     const redirected = publicHttpsUrl(new URL(location, initialUrl).href);
     if (redirected.hostname !== initialUrl.hostname) throw new PublicSourceFetchError("Source redirect changed hostname");
-    return fetchPinnedHtml(redirected, deadline, redirects + 1);
+    return fetchPinnedHtml(redirected, deadline, redirects + 1, options);
   }
   const contentType = String(body.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
   return { finalUrl: initialUrl, status: body.status, contentType, body: body.data };
@@ -243,6 +247,63 @@ export function inspectStaticVacancyHtml(html: string, expectedTitle: string, ex
   return { titleMatched, companyMatched, applySignal, vacancySectionSignalCount };
 }
 
+/** Reads the JSON object literal that starts at `start` without evaluating any script. */
+function jsonObjectAt(text: string, start: number): unknown {
+  if (text[start] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  for (let index = start; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (character === "\\") index += 1;
+      else if (character === '"') inString = false;
+    } else if (character === '"') inString = true;
+    else if (character === "{") depth += 1;
+    else if (character === "}" && --depth === 0) {
+      try {
+        return JSON.parse(text.slice(start, index + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function isAshbyJobPage(url: URL) {
+  return url.hostname === "jobs.ashbyhq.com" && url.pathname.split("/").filter(Boolean).length >= 2;
+}
+
+function escapeHtml(value: string) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Ashby draws its job pages in the browser. The HTML its server sends carries the
+ * posting in a window.__appData data block rather than as visible text, so for an
+ * Ashby job page that block, from the same direct fetch, is inspected as the
+ * vacancy. Only a listed posting whose deadline has not passed gets an apply
+ * signal; anything else is left to fail the usual checks.
+ */
+export function ashbyPostingHtml(html: string, now = new Date()) {
+  const marker = html.indexOf("window.__appData");
+  if (marker < 0) return null;
+  const data = jsonObjectAt(html, html.indexOf("{", marker));
+  const record = data && typeof data === "object" ? data as Record<string, unknown> : {};
+  const posting = record.posting && typeof record.posting === "object" ? record.posting as Record<string, unknown> : null;
+  const organization = record.organization && typeof record.organization === "object" ? record.organization as Record<string, unknown> : {};
+  if (!posting || typeof posting.title !== "string" || typeof posting.descriptionHtml !== "string") return null;
+  const deadline = typeof posting.applicationDeadline === "string" ? posting.applicationDeadline.slice(0, 10) : null;
+  const open = posting.isListed === true && (!deadline || deadline >= now.toISOString().slice(0, 10));
+  return [
+    `<h1>${escapeHtml(posting.title)}</h1>`,
+    typeof organization.name === "string" ? `<p>${escapeHtml(organization.name)}</p>` : "",
+    typeof posting.locationName === "string" ? `<p>${escapeHtml(posting.locationName)}</p>` : "",
+    posting.descriptionHtml,
+    open ? "<p><a href=\"#application\">Apply for this job</a></p>" : "<p>This job is no longer accepting applications</p>",
+  ].join("\n");
+}
+
 export async function verifyPublicSource(input: {
   taskId: string;
   attempt: number;
@@ -256,7 +317,7 @@ export async function verifyPublicSource(input: {
   if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
   if (!new Set(["text/html", "application/xhtml+xml"]).has(fetched.contentType)) throw new PublicSourceFetchError("Source response is not HTML");
   const html = fetched.body.toString("utf8");
-  const inspection = inspectStaticVacancyHtml(html, input.expectedTitle, input.expectedCompany);
+  const inspection = inspectStaticVacancyHtml(isAshbyJobPage(fetched.finalUrl) ? ashbyPostingHtml(html) ?? html : html, input.expectedTitle, input.expectedCompany);
   return trustedPublicSourceReceiptSchema.parse({
     receipt_id: randomUUID(),
     authority: "server_direct_fetch",
@@ -278,4 +339,43 @@ export async function verifyPublicSource(input: {
     apply_signal: true,
     vacancy_section_signal_count: inspection.vacancySectionSignalCount,
   });
+}
+
+const MAX_JOB_LIST_BYTES = 25_000_000;
+const JOB_LIST_DEADLINE_MS = 15_000;
+
+function httpsFor(raw: string) {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new PublicSourceFetchError("Source URL is invalid");
+  }
+  if (url.protocol === "http:") url.protocol = "https:";
+  url.hash = "";
+  return publicHttpsUrl(url.href);
+}
+
+/**
+ * Reads a job system's public list of open roles behind the same guards as
+ * vacancy verification: HTTPS on a public address, pinned DNS, same-host
+ * redirects, a deadline and a size limit. Never called with model-chosen addresses.
+ */
+export async function fetchPublicJobList(listUrl: string, deadline = Date.now() + JOB_LIST_DEADLINE_MS): Promise<unknown> {
+  const fetched = await fetchPinnedHtml(httpsFor(listUrl), deadline, 0, { accept: "application/json", maxBytes: MAX_JOB_LIST_BYTES, userAgent: "JobSeekerWatchlist/1.0" });
+  if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
+  if (!/^application\/(?:[\w.+-]+\+)?json$/.test(fetched.contentType)) throw new PublicSourceFetchError("Source response is not JSON");
+  try {
+    return JSON.parse(fetched.body.toString("utf8"));
+  } catch {
+    throw new PublicSourceFetchError("Source response is not valid JSON");
+  }
+}
+
+/** Reads a careers page's static HTML behind the same guards, to look for a linked job board. */
+export async function fetchPublicPageHtml(url: string, deadline = Date.now() + FETCH_DEADLINE_MS) {
+  const fetched = await fetchPinnedHtml(httpsFor(url), deadline, 0, { userAgent: "JobSeekerWatchlist/1.0" });
+  if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
+  if (!new Set(["text/html", "application/xhtml+xml"]).has(fetched.contentType)) throw new PublicSourceFetchError("Source response is not HTML");
+  return { html: fetched.body.toString("utf8"), finalUrl: fetched.finalUrl.href };
 }

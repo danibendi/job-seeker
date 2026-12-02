@@ -45,6 +45,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -252,7 +253,9 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
         maxDurationSeconds: execution.maxDurationSeconds,
       },
     };
-    const payload = { ...(input.payload ?? {}), ...snapshot,
+    // The due Watchlist sites are frozen with the search, so a retry checks the same sites.
+    const watchlist = execution.searchSources.includes(WATCHLIST_SOURCE) ? { watchlist: await freezeDueWatchlistSites(store) } : {};
+    const payload = { ...(input.payload ?? {}), ...snapshot, ...watchlist,
       browserBudgetsUsd: { ...DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD }, browserSpendUsd: 0 };
     const [request] = await store.insert(requests).values({
       text: input.text ?? (input.purpose === "search_now" ? "Run a job search now" : "Run the scheduled job search"),
@@ -596,6 +599,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
             evaluation_failed: existing.result?.evaluation_failed ?? 0,
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_continuation") ? { linkedin_continuation: existing.result.linkedin_continuation } : {}),
+            ...(existing.result && Object.hasOwn(existing.result, "watchlist_coverage") ? { watchlist_coverage: existing.result.watchlist_coverage } : {}),
           }
         : existing.kind === "cv_tailor" ? { ...result, cv_tailoring: existing.result?.cv_tailoring } : result;
       if (existing.resultHash !== stableJsonHash(replayResult)) throw new Error("Task was already completed with a different result");
@@ -628,7 +632,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
         }).from(agentTasks).where(and(eq(agentTasks.parentTaskId, current.id), eq(agentTasks.kind, "linkedin_evaluate"))),
         linkedinCoverageForTaskCompletion(current, store),
       ]);
-      storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}) };
+      // The app, not the worker, says which Watchlist sites this search covered.
+      const watchlistCoverage = await finishWatchlistForTask(store, current, now);
+      storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}), ...(watchlistCoverage ? { watchlist_coverage: watchlistCoverage } : {}) };
       if (coverage) {
         const policy = await lockEffectiveSearchPolicy(store);
         const continuation = linkedinContinuation({ result, coverage, payload: current.payload, currentPolicyHash: policy.policyHash });
@@ -854,6 +860,8 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
+    // A search that stops for good leaves its unchecked Watchlist sites marked as such.
+    if (!retry) await finishWatchlistForTask(store, updated, now);
     if (updated.requestId) await store.update(requests).set(retry
       ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
       : { status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(error), updatedAt: requestUpdatedUnlessSaved(now) }

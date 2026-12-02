@@ -181,6 +181,32 @@ try {
  const [tailored]=await db`select t.status,t.base_content_md,r.status request_status,r.payload->>'outcome' outcome,v.content_md,v.version from cv_tailorings t join requests r on r.id=t.request_id join cv_variants v on v.id=t.cv_variant_id where t.request_id=${tailorRequest.id}`;
  check(tailored?.status==='proposed'&&tailored.base_content_md===cvText&&tailored.request_status==='answered'&&tailored.outcome==='proposed','proposal, CV copy and request outcome recorded together');
  check(tailored.content_md===cvText&&tailored.version===cv.version,'the CV variant itself is unchanged');
+ // Watchlist sites: the app reads full lists before the model starts; the model reports other sites and decisions.
+ // No outside network: one address does not resolve and the app refuses to fetch the other, so it goes to the assistant.
+ const [unreachable]=await db`insert into watchlist_items(label,url,kind,cadence) values('Synthetic unreachable careers',${`https://careers-${marker}.invalid/jobs`},'company','daily') returning id`;
+ const [assistantSite]=await db`insert into watchlist_items(label,url,kind,cadence) values('Synthetic assistant careers',${`https://127.0.0.1/careers/${marker}`},'company','daily') returning id`;
+ await db`update agent_execution_settings set search_executor=${executor},search_sources='{watchlist}'`;
+ const queued=await mcp('request_search',{});
+ const searchGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['search']})).data;
+ check(searchGrant.task?.id===queued.task?.id&&searchGrant.task.payload.watchlist.dueSites.length===2,'a search freezes its due Watchlist sites');
+ const prepared=await operation(searchGrant.task.id,'watchlist',searchGrant.claim_token);
+ check(prepared.status===200&&prepared.data.failed===1&&prepared.data.assistant_sites===1&&prepared.data.remaining===0,'the worker step records an unresolvable site and hands the other to the assistant');
+ check((await operation(searchGrant.task.id,'watchlist',old.claim_token)).status===403,'another attempt cannot run the Watchlist step');
+ const searchIdentity={task_id:searchGrant.task.id,attempt:searchGrant.task.attemptCount};
+ const searchContext=await mcp('get_task_context',searchIdentity,searchGrant.claim_token,'/api/worker/mcp');
+ check(searchContext.watchlist?.sites_to_read?.[0]?.site_id===assistantSite.id&&searchContext.watchlist.prepared===true,'task context names the site for the assistant to read');
+ const reported=await mcp('record_watchlist_site',{...searchIdentity,site_id:assistantSite.id,outcome:'checked',note:'Synthetic page with two roles.',roles:[{title:'Synthetic Design Lead',url:'https://careers.example/jobs/1?utm_source=x'},{title:'Synthetic Analyst'}]},searchGrant.claim_token,'/api/worker/mcp');
+ check(reported.outcome==='recorded'&&reported.new_roles?.length===2,'the assistant report records each role it saw as new');
+ check((await mcp('record_watchlist_site',{...searchIdentity,site_id:assistantSite.id,outcome:'failed',reason:'Later'},searchGrant.claim_token,'/api/worker/mcp')).outcome==='already_recorded','a second report for the same site keeps the first');
+ check((await mcp('record_watchlist_site',{...searchIdentity,site_id:unreachable.id,outcome:'checked',roles:[]},searchGrant.claim_token,'/api/worker/mcp')).error,'the assistant cannot report a site it was not asked to read');
+ const decided=await mcp('record_watchlist_decisions',{...searchIdentity,decisions:[{role_id:reported.new_roles[0].role_id,decision:'not_fit',reason:'Synthetic'},{role_id:reported.new_roles[1].role_id,decision:'saved'}]},searchGrant.claim_token,'/api/worker/mcp');
+ check(decided.recorded===1&&decided.problems?.length===1,'a saved decision needs the job that save_job returned');
+ const savedDecision=await mcp('record_watchlist_decisions',{...searchIdentity,decisions:[{role_id:reported.new_roles[1].role_id,decision:'saved',job_id:job.job_id},{role_id:reported.new_roles[0].role_id,decision:'saved',job_id:job.job_id}]},searchGrant.claim_token,'/api/worker/mcp');
+ check(savedDecision.recorded===1&&savedDecision.already_decided===1,'a saved role links its job, and a decided role keeps its first decision');
+ check((await operation(searchGrant.task.id,'complete',searchGrant.claim_token,{result:{summary:'Synthetic Watchlist search.'}})).status===200,'the Watchlist search completes');
+ const [{result:searchResult}]=await db`select result from agent_tasks where id=${searchGrant.task.id}`;
+ const coverage=searchResult.watchlist_coverage;
+ check(coverage?.due===2&&coverage.read_by_assistant===1&&coverage.failed===1&&coverage.not_fit===1&&coverage.saved===1&&coverage.still_to_look_at===0,'the app derives the search\'s Watchlist coverage');
  console.log(JSON.stringify({schema:'job-seeker.protocol-verification',at:new Date().toISOString(),status:'passed',checks},null,2));
 } catch(error) {
  console.error(JSON.stringify({status:'failed',checks,error:error instanceof assert.AssertionError?error.message:'Verification operation failed; inspect private server logs.'},null,2));

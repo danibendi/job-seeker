@@ -57,6 +57,26 @@ Claim response:
 
 The app atomically changes one eligible queued task to running before returning the capability. An executor must not start an external runtime before this durable claim. A Hermes card is optional bookkeeping created after claim; it is not the app task or the ownership boundary.
 
+## Watchlist sites before the model starts
+
+`POST /api/worker/tasks/{task_id}/watchlist`
+
+```json
+{"claim_token":"opaque-attempt-capability"}
+```
+
+A `search` task whose `payload.sources` includes `watchlist` carries `payload.watchlist.dueSites`: the Watchlist sites that were due when the search was queued (a new site at once, a daily site once per local day, a weekly site seven days after its last good check; failed checks do not count; LinkedIn links are skipped; at most 40, oldest check first). The list is frozen with the search, so a retry checks the same sites.
+
+Before running the model, trusted worker code calls this operation with the attempt capability. The app itself reads the full public job list of each due site on Greenhouse, Lever or Ashby, recognised by its address or by a careers page that links to or embeds such a board, through the same guards as `verify_public_source`: HTTPS on a public DNS name, pinned addresses, same-host redirects, a deadline and a size limit. It records one check per site and every role it saw, and marks the other sites for the assistant (at most eight per search; the rest wait for the next search). An address that does not resolve is recorded as failed without the assistant. The job systems are built into `src/lib/watchlist-sources.ts`, not a setting. The model never reads those lists.
+
+Each call stops starting new reads after about ten seconds and returns counts without addresses:
+
+```json
+{"full_list_checked":2,"failed":0,"assistant_sites":1,"deferred":0,"remaining":0}
+```
+
+The worker repeats the call while `remaining` is above zero. An app without this route answers 404; the worker logs it and continues, and the due sites end as not checked. Upgrade the app before workers, as for any new operation.
+
 ## Lease renewal and cancellation
 
 `POST /api/worker/tasks/{task_id}/renew`
@@ -127,7 +147,14 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 - `verify_public_source` then `save_job` for a direct public employer/ATS vacancy;
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
 - `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;
-- `save_cv_tailoring` for a `cv_tailor` task's proposal.
+- `save_cv_tailoring` for a `cv_tailor` task's proposal;
+- `record_watchlist_site` and `record_watchlist_decisions` for a search with Watchlist sites.
+
+### Watchlist sites
+
+A search with the `watchlist` source gets a `watchlist` context section: `roles_to_screen` (at most 80 undecided roles still listed at their site's latest good check, oldest first, each with `role_id`, site, title, place and link), `roles_waiting_for_later_searches`, `sites_to_read` (sites the app marked for the assistant) and `prepared` (false until the worker step has finished). The model reads each site in `sites_to_read` directly and reports it once with `record_watchlist_site`: outcome `checked` with up to 300 roles it saw (title, link, place) and a one-sentence note, or `failed` with a short reason. The reply names the roles that are new to the site. The model screens roles by title and place first, saves those that fit through `verify_public_source` and `save_job` (the search's maximum new jobs applies), and records each decision with `record_watchlist_decisions`: `saved` with the job ID `save_job` returned, or `not_fit` with a short reason. A role that is already decided keeps its first decision; undecided roles wait for the next search.
+
+The app derives each site's outcome. When a search completes or finally fails, a frozen site with no check from it is recorded as `not_checked`, and a completed search's result gets an app-derived `watchlist_coverage` (due, full lists read, read by the assistant, failed, not checked, waiting for the next search, new roles, saved, not fit, still to look at). Only full-list sites are read completely; a site the assistant read may miss roles. `verify_public_source` and `save_job` accept a search with the `watchlist` source as they do with `public`. Ashby job pages are drawn in the browser, so for an Ashby job page the server inspects the posting in the page's own data block from the same direct fetch; only a listed posting whose deadline has not passed carries an apply signal.
 
 ### CV tailoring
 
@@ -156,4 +183,4 @@ Home and Activity derive assistant availability from these contact timestamps al
 
 Protocol version 1 permits additive response fields. Workers ignore unknown task fields, reject unknown task kinds they did not advertise, and fail closed on missing identity, capability, lease, or required context. New required request fields, changed meanings, or removed fields require a new protocol version. Health and verification output should record the app protocol version and installed worker package version.
 
-Public web model search is currently exploratory. It has no completeness denominator and does not advance a configured-source watermark. Source-registry enumeration, durable per-source cursors, overlap windows, and incremental completeness remain future work; no adapter may report them as implemented.
+Public web model search is currently exploratory. It has no completeness denominator and does not advance a configured-source watermark. Watchlist sites on Greenhouse, Lever and Ashby are the only sources read as complete lists, one list per due check; other Watchlist sites are read by the assistant and may miss roles. Durable per-source cursors, overlap windows, and incremental completeness for other sources remain future work; no adapter may report them as implemented.

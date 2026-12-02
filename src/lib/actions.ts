@@ -718,7 +718,7 @@ export async function saveAgentExecution(form: FormData) {
     return value;
   };
   const sources = form.getAll("searchSources").map(String);
-  if (sources.some((source) => !["public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
+  if (sources.some((source) => !["watchlist", "public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
   await updateAgentExecutionSettings({ searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) });
   revalidateSettings();
 }

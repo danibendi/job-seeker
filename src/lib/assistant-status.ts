@@ -129,13 +129,13 @@ function safeTimeZone(timeZone: string) {
   return isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
 }
 
-function shiftIsoDate(isoDate: string, days: number) {
+export function shiftIsoDate(isoDate: string, days: number) {
   const date = new Date(`${isoDate}T12:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
 
-function calendarDayDiff(fromIsoDate: string, toIsoDate: string) {
+export function calendarDayDiff(fromIsoDate: string, toIsoDate: string) {
   const from = Date.parse(`${fromIsoDate}T12:00:00Z`);
   const to = Date.parse(`${toIsoDate}T12:00:00Z`);
   return Math.round((to - from) / 86_400_000);
