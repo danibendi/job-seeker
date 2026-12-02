@@ -163,8 +163,11 @@ class CloudBrowser:
                 total = value.get("totalItems") if isinstance(value, dict) else None
                 if not isinstance(items, list) or type(total) is not int or total < 0:
                     raise CloudLifecycleUncertain("The provider returned an unreadable browser list; inspect it before another sign-in")
-                ids = [item.get("id") for item in items if isinstance(item, dict)]
-                if (total_seen is not None and total != total_seen) or any(item_id in seen for item_id in ids):
+                ids = [item.get("id") if isinstance(item, dict) else None for item in items]
+                if any(not isinstance(item_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item_id) for item_id in ids):
+                    raise CloudLifecycleUncertain("The provider returned a browser without a usable ID; inspect it before another sign-in")
+                if ((total_seen is not None and total != total_seen) or len(set(ids)) != len(ids)
+                        or any(item_id in seen for item_id in ids)):
                     stable = False
                     break
                 total_seen = total
@@ -203,9 +206,12 @@ class CloudBrowser:
             if metadata.get("purpose") != "compass-linkedin-signin":
                 continue
             browser_id = item.get("id")
-            if not isinstance(browser_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", browser_id):
-                raise CloudLifecycleUncertain("A previous sign-in browser has no usable ID; inspect the provider before retrying")
-            authorized()
+            try:
+                authorized()
+            except BrowserError:
+                # A live predecessor this worker may no longer stop: the app must
+                # keep its deadline, so this is not a confirmed cleanup.
+                raise CloudLifecycleUncertain("A previous sign-in browser is still running", browser_id) from None
             try:
                 self.request("PATCH", "/browsers/" + browser_id, {"action": "stop"})
                 state = self.request("GET", "/browsers/" + browser_id)

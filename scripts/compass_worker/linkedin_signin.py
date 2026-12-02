@@ -12,6 +12,7 @@ a checkpoint, result or summary. The session ends when its window closes.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import math
 import re
 import time
@@ -65,6 +66,20 @@ def left_sign_in(auth) -> bool:
         return False
     path = auth.get("pathname")
     return isinstance(path, str) and path not in {"", "/"}
+
+
+def _claimed_at(task) -> float:
+    """The server's claim time (wall clock), so time the worker's computer slept
+    before this code ran still counts. Without it, no allocation is allowed."""
+    value = task.get("startedAt") if isinstance(task, dict) else None
+    if isinstance(value, str) and len(value) <= 64:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                return parsed.timestamp()
+        except ValueError:
+            pass
+    return 0.0
 
 
 def _window_seconds(payload) -> int:
@@ -184,7 +199,8 @@ class LinkedInSignin:
             browser = self.browser_factory(control=control, minutes=min(60, math.ceil(window / 60) + 2),
                                            allow_resizing=True)
             if browser.cloud is not None and hasattr(browser.cloud, "allocate_by"):
-                browser.cloud.allocate_by = (time.monotonic() + ALLOCATE_WITHIN_SECONDS, time.time() + ALLOCATE_WITHIN_SECONDS)
+                browser.cloud.allocate_by = (time.monotonic() + ALLOCATE_WITHIN_SECONDS,
+                                             _claimed_at(claim.task) + ALLOCATE_WITHIN_SECONDS)
             if browser.cloud is None:
                 # A local browser has no live view. Its operator signs in (or
                 # switches account) on that computer before connecting; this

@@ -497,6 +497,45 @@ class LinkedInAccountTest(unittest.TestCase):
         with self.assertRaises(CloudLifecycleUncertain):
             cloud.start()
 
+    def test_the_allocation_window_counts_from_the_servers_claim(self):
+        from datetime import datetime, timedelta, timezone
+        from scripts.compass_worker.linkedin_signin import _claimed_at
+        long_ago = (datetime.now(timezone.utc) - timedelta(seconds=190)).isoformat().replace("+00:00", "Z")
+        claimed = _claimed_at({"startedAt": long_ago})
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        import time as real_time
+        cloud.allocate_by = (real_time.monotonic() + 60, claimed + 60)
+        calls = []
+        cloud.request = lambda method, path, body=None: calls.append(path) or {"totalItems": 0, "items": []}
+        with self.assertRaises(BrowserError):
+            cloud.stop_leftover_signins(Control())
+        self.assertEqual(calls, [])
+        self.assertEqual(_claimed_at({}), 0.0)
+
+    def test_a_live_predecessor_it_may_no_longer_stop_is_not_clean(self):
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        control = Control()
+
+        def request(method, path, body=None):
+            control.cancelled = True  # Authority lost while listing.
+            return {"totalItems": 1, "items": [{"id": "old", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
+
+        cloud.request = request
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins(control)
+
+    def test_duplicate_or_unusable_ids_are_not_trusted(self):
+        pages = iter([
+            {"totalItems": 2, "items": [{"id": "a", "profileId": "p9", "status": "active"}, {"id": "a", "profileId": "p9", "status": "active"}]},
+            {"totalItems": 1, "items": [{"id": "a", "profileId": "p9", "status": "active"}]},
+        ])
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: next(pages)
+        cloud.stop_leftover_signins()  # Re-read after the duplicate, then nothing to stop.
+        cloud.request = lambda method, path, body=None: {"totalItems": 1, "items": [{"profileId": "profile-1", "status": "active"}]}
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
     def test_a_cancelled_session_allocates_no_browser(self):
         from scripts.compass_worker.browser import LinkedInBrowser
         started = []
