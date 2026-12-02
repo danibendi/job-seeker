@@ -27,6 +27,8 @@ MIN_WINDOW_SECONDS = 60
 PROBE_SECONDS = 4.0
 MAX_DESKTOP_CHECKS = 3
 MAX_PROBE_FAILURES = 8
+# The app's cleanup deadline assumes the hosted browser starts within this of the claim.
+ALLOCATE_WITHIN_SECONDS = 60
 
 
 def live_view_link(url) -> str:
@@ -181,6 +183,8 @@ class LinkedInSignin:
         try:
             browser = self.browser_factory(control=control, minutes=min(60, math.ceil(window / 60) + 2),
                                            allow_resizing=True)
+            if browser.cloud is not None and hasattr(browser.cloud, "allocate_by"):
+                browser.cloud.allocate_by = (time.monotonic() + ALLOCATE_WITHIN_SECONDS, time.time() + ALLOCATE_WITHIN_SECONDS)
             if browser.cloud is None:
                 # A local browser has no live view. Its operator signs in (or
                 # switches account) on that computer before connecting; this

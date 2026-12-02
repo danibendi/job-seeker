@@ -451,6 +451,52 @@ class LinkedInAccountTest(unittest.TestCase):
             cloud.stop_leftover_signins(control)
         self.assertEqual(calls, [])
 
+    def test_a_late_or_suspended_worker_neither_sweeps_nor_allocates(self):
+        import time as real_time
+        calls = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: calls.append(path) or {"totalItems": 0, "items": []}
+        # The wall clock passed the allocation window (for example while the computer slept).
+        cloud.allocate_by = (real_time.monotonic() + 60, real_time.time() - 1)
+        with self.assertRaises(BrowserError):
+            cloud.stop_leftover_signins(Control())
+        self.assertEqual(calls, [])
+
+    def test_a_list_that_changes_while_read_is_read_again(self):
+        pages = iter([
+            {"totalItems": 101, "items": [{"id": f"x{i}", "profileId": "p9", "status": "active", "metadata": {}} for i in range(100)]},
+            {"totalItems": 100, "items": []},
+            {"totalItems": 1, "items": [{"id": "old", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]},
+        ])
+        stopped = []
+
+        def request(method, path, body=None):
+            if path.startswith("/browsers?"):
+                return next(pages)
+            if method == "PATCH":
+                stopped.append(path)
+                return {}
+            return {"status": "stopped"}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual(stopped, ["/browsers/old"])
+
+    def test_an_interrupted_provider_response_is_a_failed_request(self):
+        from http.client import IncompleteRead
+
+        class Opener:
+            def open(self, request, timeout):
+                raise IncompleteRead(b"partial")
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.opener = Opener()
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.start()
+
     def test_a_cancelled_session_allocates_no_browser(self):
         from scripts.compass_worker.browser import LinkedInBrowser
         started = []

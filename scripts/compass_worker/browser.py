@@ -9,6 +9,7 @@ browser profile that holds the sign-in.
 from __future__ import annotations
 
 import argparse
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,11 @@ class CloudBrowser:
         # Only a sign-in session lets the live view fit the browser to a phone.
         # The provider advises against it otherwise because it is less stealthy.
         self.allow_resizing = allow_resizing is True
+        # A sign-in browser may only be allocated shortly after its claim, so the
+        # app's cleanup deadline (window plus four minutes from claim) holds.
+        # Both clocks are checked: the monotonic one ignores clock changes and
+        # the wall clock counts time the worker's computer spent asleep.
+        self.allocate_by = None
         self.browser_id = None
         self.opener = build_opener(_NoRedirectHandler())
         self.usage = {}
@@ -105,7 +111,7 @@ class CloudBrowser:
             if allocating and error.code >= 500:
                 raise CloudLifecycleUncertain("Cloud browser allocation is uncertain; inspect the provider before retrying") from None
             raise BrowserError(f"Browser Use returned HTTP {error.code}") from None
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             if allocating:
                 raise CloudLifecycleUncertain("Cloud browser allocation is uncertain; inspect the provider before retrying") from None
             raise BrowserError("Browser Use request failed; an uncertain allocation must be inspected before retry") from None
@@ -134,25 +140,45 @@ class CloudBrowser:
         self.usage = {key: value.get(key) for key in SAFE_USAGE}
         return value
 
+    def allocation_open(self):
+        if self.allocate_by is None:
+            return True
+        monotonic_deadline, wall_deadline = self.allocate_by
+        return time.monotonic() <= monotonic_deadline and time.time() <= wall_deadline
+
     def _active_browsers(self):
-        """Every running browser on the account, or CloudLifecycleUncertain when the list is incomplete."""
-        found, page = [], 1
-        while page <= 20:
-            try:
-                value = self.request("GET", f"/browsers?pageSize=100&pageNumber={page}&filterBy=active")
-            except BrowserError:
-                raise CloudLifecycleUncertain("Could not list the provider's running browsers; inspect it before another sign-in") from None
-            items = value.get("items") if isinstance(value, dict) else None
-            total = value.get("totalItems") if isinstance(value, dict) else None
-            if not isinstance(items, list) or type(total) is not int or total < 0:
-                raise CloudLifecycleUncertain("The provider returned an unreadable browser list; inspect it before another sign-in")
-            found.extend(items)
-            if len(found) >= total or not items:
-                if len(found) < total:
+        """Every running browser on the account, or CloudLifecycleUncertain when the list is incomplete.
+
+        A list that changes while it is read (a different total or a repeated
+        ID) is read again from the start, at most three times.
+        """
+        for _attempt in range(3):
+            found, seen, total_seen, page, stable = [], set(), None, 1, True
+            while page <= 20:
+                try:
+                    value = self.request("GET", f"/browsers?pageSize=100&pageNumber={page}&filterBy=active")
+                except BrowserError:
+                    raise CloudLifecycleUncertain("Could not list the provider's running browsers; inspect it before another sign-in") from None
+                items = value.get("items") if isinstance(value, dict) else None
+                total = value.get("totalItems") if isinstance(value, dict) else None
+                if not isinstance(items, list) or type(total) is not int or total < 0:
+                    raise CloudLifecycleUncertain("The provider returned an unreadable browser list; inspect it before another sign-in")
+                ids = [item.get("id") for item in items if isinstance(item, dict)]
+                if (total_seen is not None and total != total_seen) or any(item_id in seen for item_id in ids):
+                    stable = False
                     break
-                return found
-            page += 1
-        raise CloudLifecycleUncertain("The provider's browser list was incomplete; inspect it before another sign-in")
+                total_seen = total
+                seen.update(ids)
+                found.extend(items)
+                if len(found) >= total:
+                    return found
+                if not items:
+                    stable = False
+                    break
+                page += 1
+            if stable:
+                break
+        raise CloudLifecycleUncertain("The provider's browser list kept changing or was incomplete; inspect it before another sign-in")
 
     def stop_leftover_signins(self, control=None):
         """Stop, and confirm stopped, any sign-in browser still running on this profile.
@@ -166,6 +192,8 @@ class CloudBrowser:
         def authorized():
             if control is not None and control.cancelled:
                 raise BrowserError("Compass lease lost")
+            if not self.allocation_open():
+                raise BrowserError("The sign-in started too long ago to open a browser")
 
         authorized()
         for item in self._active_browsers():
@@ -261,6 +289,8 @@ class LinkedInBrowser:
                     self.cloud.stop_leftover_signins(self.control)
                 if self.control and self.control.cancelled:
                     raise BrowserError("Compass lease lost")
+                if hasattr(self.cloud, "allocation_open") and not self.cloud.allocation_open():
+                    raise BrowserError("The sign-in started too long ago to open a browser")
                 session = self.cloud.start()
                 self.endpoint = session["cdpUrl"]
                 self.live_url = session.get("liveUrl")
