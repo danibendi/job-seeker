@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ashbyPostingHtml, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
-import { assistantRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
+import { assistantRoleId, companyMatchesSite, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
 
 describe("full-list sites are recognised by address", () => {
   it("reads Greenhouse, Lever and Ashby boards and their job pages as the board's list", () => {
@@ -71,6 +71,20 @@ describe("job lists are parsed into stable roles", () => {
     expect(assistantRoleId("http://careers.northwind.example/jobs/42")).toBeNull();
     expect(isLinkedInUrl("https://www.linkedin.com/jobs/view/123")).toBe(true);
     expect(isLinkedInUrl("https://careers.northwind.example")).toBe(false);
+  });
+});
+
+describe("what counts as a complete list", () => {
+  it("names every board found but not read, including boards over the cap, and unreadable entries", () => {
+    expect(listCoverageGap(1, 1, 0, 0)).toBeNull();
+    expect(listCoverageGap(MAX_BOARDS_PER_PAGE + 1, MAX_BOARDS_PER_PAGE, 0, 0)).toBe("1 of the site's 4 job lists was not read");
+    expect(listCoverageGap(2, 2, 1, 3)).toBe("1 of the site's 2 job lists was not read; 3 roles in the list could not be read");
+  });
+
+  it("ties a saved job to a Watchlist site only through the site's own employer", () => {
+    expect(companyMatchesSite("Mozilla Corporation", { label: "Mozilla careers", url: "https://www.mozilla.org/en-US/careers/listings/" })).toBe(true);
+    expect(companyMatchesSite("OpenTable", { label: "Restaurant platform jobs", url: "https://job-boards.greenhouse.io/opentable" })).toBe(true);
+    expect(companyMatchesSite("Northwind Labs", { label: "Mozilla careers", url: "https://www.mozilla.org/careers" })).toBe(false);
   });
 });
 

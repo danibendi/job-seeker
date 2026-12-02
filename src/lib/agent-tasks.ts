@@ -219,6 +219,7 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
     assertSearchSourcesConfigured(execution.searchSources);
     const search = settingsFromRow(settingsRow);
     const executor = input.executor ?? execution.searchExecutor;
+    assertWatchlistExecutor(executor, execution.searchSources);
     const scopeKey = input.scopeKey ?? searchScopeKey(search, execution.searchSources);
     await store.execute(sql`select pg_advisory_xact_lock(hashtext(${`owner:agent-search:${scopeKey}`}))`);
 
@@ -279,6 +280,13 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
     );
     return { ...enqueued, request, coalesced: false };
   });
+}
+
+/** The direct model API cannot read sites or record Watchlist decisions, so it cannot run Watchlist searches. */
+export function assertWatchlistExecutor(executor: string, sources: readonly string[]) {
+  if (executor === "api" && sources.includes(WATCHLIST_SOURCE)) {
+    throw new Error("The direct model API cannot check Watchlist sites. Choose Codex or Hermes for searches, or switch Watchlist sites off.");
+  }
 }
 
 export function assertSearchSourcesConfigured(sources: readonly string[]) {

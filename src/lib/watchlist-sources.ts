@@ -259,3 +259,30 @@ export function assistantRoleId(raw: string) {
   url.pathname = url.pathname.replace(/\/+$/, "") || "/";
   return url.href.slice(0, 1_000);
 }
+
+/**
+ * What a full-list read missed, or null when it read everything: boards found
+ * but not read (over the cap or failed) and entries that could not be parsed.
+ */
+export function listCoverageGap(found: number, read: number, failed: number, unreadable: number) {
+  const skipped = found - read + failed;
+  const gaps = [
+    ...(skipped > 0 ? [`${skipped} of the site's ${found} job lists ${skipped === 1 ? "was" : "were"} not read`] : []),
+    ...(unreadable > 0 ? [`${unreadable} ${unreadable === 1 ? "role" : "roles"} in the list could not be read`] : []),
+  ];
+  return gaps.length ? gaps.join("; ") : null;
+}
+
+/** Lower-case letters and digits only, for comparing titles and names. */
+export function comparableTitle(value: string) {
+  return value.normalize("NFKD").replace(/\p{M}+/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** Whether a saved job's employer is the Watchlist site's: its name in the site's label or address. */
+export function companyMatchesSite(company: string, site: { label: string; url: string }) {
+  const name = comparableTitle(company).replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|co|labs|technologies|group|careers)\b/g, " ").replace(/\s+/g, " ").trim();
+  if (!name) return false;
+  // The address counts with its path, where Greenhouse, Lever and Ashby put the board's name.
+  const address = site.url.toLowerCase().replace(/^https?:\/\//, "").replace(/[?#].*$/, "").replace(/[^a-z0-9]/g, "");
+  return ` ${comparableTitle(site.label)} `.includes(` ${name} `) || address.includes(name.replace(/ /g, ""));
+}

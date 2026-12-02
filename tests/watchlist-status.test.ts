@@ -87,6 +87,11 @@ describe("the report in each Watchlist row", () => {
     });
   });
 
+  it("does not call a first partial read that found nothing an empty site", () => {
+    const empty = check({ complete: false, openCount: 0, newCount: 0, error: "4 roles in the list could not be read" });
+    expect(watchlistRowView(row({ latest: empty, latestGood: empty, goodChecks: 1 }))).toMatchObject({ headline: { text: "First check: no roles could be read" } });
+  });
+
   it("keeps last results but drops next checks while Watchlist sites is off", () => {
     const latest = check({});
     const view = watchlistRowView(row({ latest, latestGood: latest, goodChecks: 2, enabled: false, pending: 3 }));

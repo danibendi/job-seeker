@@ -195,7 +195,8 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
   let headline: string;
   if (first) {
     meta = `first check ${day}${savedCount ? ` · ${savedCount} saved` : fresh ? ` · ${fresh} new` : " · nothing open"}`;
-    headline = open === 0 ? "First check: no open roles" : fresh === open ? `First check: all ${open} are new` : `First check: ${fresh} of ${open} are new`;
+    headline = open === 0 ? (latest.complete || latest.method === "assistant" ? "First check: no open roles" : "First check: no roles could be read")
+      : fresh === open ? `First check: all ${open} are new` : `First check: ${fresh} of ${open} are new`;
   } else if (fresh > 0) {
     meta = `checked ${day} · ${fresh} new${savedCount ? `, ${savedCount} saved` : ""}`;
     const since = input.previousGood ? relativeDay(input.previousGood.checkedAt, now, timeZone) : null;

@@ -3,11 +3,11 @@ import "server-only";
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { activityLog, agentTasks, jobs, notificationPreferences, watchlistChecks, watchlistItems, watchlistRoles } from "@/db/schema";
+import { activityLog, agentTasks, companies, jobs, notificationPreferences, watchlistChecks, watchlistItems, watchlistRoles } from "@/db/schema";
 import { sha256OpaqueToken, type AgentTaskGrant } from "@/lib/agent-task-contract";
 import { fetchPublicJobList, fetchPublicPageHtml, PublicSourceFetchError } from "@/lib/public-source-fetch";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
-import { assistantRoleId, isLinkedInUrl, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, MAX_BOARDS_PER_PAGE, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
+import { assistantRoleId, comparableTitle, companyMatchesSite, isLinkedInUrl, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
 import { isWatchlistSiteDue, type WatchlistCadence, type WatchlistCheckMethod, type WatchlistCheckView } from "@/lib/watchlist-status";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { getWorkspace } from "@/lib/workspace";
@@ -151,7 +151,8 @@ async function readSite(site: FrozenWatchlistSite): Promise<SiteResult> {
     // A careers page that links to or embeds full-list boards is read as those boards.
     try {
       const page = await fetchPublicPageHtml(site.url, Math.min(deadline, Date.now() + 10_000));
-      boards = jobBoardsFromHtml(page.html, page.finalUrl).slice(0, MAX_BOARDS_PER_PAGE);
+      // Every board found counts towards completeness; only the reads are capped below.
+      boards = jobBoardsFromHtml(page.html, page.finalUrl);
     } catch (error) {
       if (!(error instanceof PublicSourceFetchError)) throw error;
       // An address that does not exist cannot be read by anyone, and one the guards
@@ -179,12 +180,7 @@ async function readSite(site: FrozenWatchlistSite): Promise<SiteResult> {
     }
   }
   if (failedBoards === read.length) return { siteId: site.id, method: "full_list", system: read[0].system, error: listFailureReason(firstError), checkedAt: new Date() };
-  const skippedBoards = boards.length - read.length + failedBoards;
-  const gaps = [
-    ...(skippedBoards ? [`${skippedBoards} of the site's ${boards.length} job lists ${skippedBoards === 1 ? "was" : "were"} not read`] : []),
-    ...(unreadable ? [`${unreadable} ${unreadable === 1 ? "role" : "roles"} in the list could not be read`] : []),
-  ];
-  return { siteId: site.id, method: "full_list", system: read[0].system, roles, gap: gaps.length ? gaps.join("; ") : null, checkedAt: new Date() };
+  return { siteId: site.id, method: "full_list", system: read[0].system, roles, gap: listCoverageGap(boards.length, read.length, failedBoards, unreadable), checkedAt: new Date() };
 }
 
 /** Inserts roles that are new to a site and refreshes the ones it listed before. Returns how many were new. */
@@ -404,7 +400,9 @@ export async function recordAssistantSiteCheck(task: TaskRow, input: z.infer<typ
   const fresh = input.outcome === "checked" ? await upsertRoles(tx, site.id, check.id, checkedAt, [...roles.values()]) : 0;
   await tx.update(watchlistChecks).set({ newCount: input.outcome === "checked" ? fresh : null }).where(eq(watchlistChecks.id, check.id));
   if (input.outcome === "checked") await linkSavedWatchlistRoles(tx, { siteId: site.id }, task.id, checkedAt);
-  return { outcome: "recorded", check_id: check.id, open: roles.size, new_roles: await rolesFirstSeenBy(tx, check.id, site.label) };
+  const newRoles = await rolesFirstSeenBy(tx, check.id, site.label);
+  await requireLiveLease(tx, task.id);
+  return { outcome: "recorded", check_id: check.id, open: roles.size, new_roles: newRoles };
 }
 
 export const watchlistDecisionsSchema = z.object({
@@ -432,8 +430,15 @@ export async function rememberSearchJob(tx: Tx, task: TaskRow, jobId: string) {
   await tx.update(agentTasks).set({ checkpoint: task.checkpoint, updatedAt: new Date() }).where(eq(agentTasks.id, task.id));
 }
 
-function comparableTitle(value: string) {
-  return value.normalize("NFKD").replace(/\p{M}+/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** Waiting on row locks can outlast the lease; never commit for an expired attempt. */
+async function requireLiveLease(tx: Tx, taskId: string) {
+  const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, taskId));
+  if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
+}
+
+/** A vacancy link without its fragment, tracking parameters or trailing slash. */
+function canonicalLink(value: string) {
+  return assistantRoleId(value) ?? value;
 }
 
 /** Records what the search decided about Watchlist roles: saved (with the saved job) or not a fit. */
@@ -442,7 +447,11 @@ export async function recordWatchlistDecisions(task: TaskRow, input: z.infer<typ
   const ids = [...new Set(input.decisions.map((decision) => decision.role_id))];
   const roles = new Map((await tx.select().from(watchlistRoles).where(inArray(watchlistRoles.id, ids)).for("update")).map((role) => [role.id, role]));
   const jobIds = [...new Set(input.decisions.flatMap((decision) => decision.job_id ? [decision.job_id] : []))];
-  const savedJobs = new Map(jobIds.length ? (await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title }).from(jobs).where(inArray(jobs.id, jobIds))).map((row) => [row.id, row]) : []);
+  const savedJobs = new Map(jobIds.length ? (await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, company: companies.name }).from(jobs)
+    .innerJoin(companies, eq(companies.id, jobs.companyId)).where(inArray(jobs.id, jobIds))).map((row) => [row.id, row]) : []);
+  const siteIds = [...new Set([...roles.values()].map((role) => role.watchlistItemId))];
+  const sites = new Map(siteIds.length ? (await tx.select({ id: watchlistItems.id, label: watchlistItems.label, url: watchlistItems.url }).from(watchlistItems)
+    .where(inArray(watchlistItems.id, siteIds))).map((row) => [row.id, row]) : []);
   const savedBySearch = new Set(searchJobIds(task));
   const result = { recorded: 0, already_decided: 0, unknown_roles: [] as string[], problems: [] as string[] };
   const now = new Date();
@@ -458,9 +467,14 @@ export async function recordWatchlistDecisions(task: TaskRow, input: z.infer<typ
     }
     // A saved role names a job with the role's own vacancy link, or a job save_job
     // returned to this search under the role's own title. Any job this search saved is not enough.
+    // A role with its own link matches only that vacancy. A role known by title
+    // only matches a job this search saved with that title at the site's employer.
     const job = decision.job_id ? savedJobs.get(decision.job_id) : undefined;
-    const sameLink = job !== undefined && !role.externalId.startsWith("title:") && job.url === role.url;
-    const sameRole = job !== undefined && savedBySearch.has(job.id) && comparableTitle(job.title) === comparableTitle(role.title);
+    const titleOnly = role.externalId.startsWith("title:");
+    const sameLink = job !== undefined && !titleOnly && canonicalLink(job.url) === canonicalLink(role.url);
+    const site = sites.get(role.watchlistItemId);
+    const sameRole = job !== undefined && titleOnly && savedBySearch.has(job.id) && comparableTitle(job.title) === comparableTitle(role.title)
+      && site !== undefined && companyMatchesSite(job.company, site);
     if (decision.decision === "saved" && !sameLink && !sameRole) {
       result.problems.push(`${decision.role_id}: saved needs the job_id that save_job returned for this role (its link or its title)`);
       continue;
@@ -472,6 +486,7 @@ export async function recordWatchlistDecisions(task: TaskRow, input: z.infer<typ
     role.decision = decision.decision;
     result.recorded += 1;
   }
+  await requireLiveLease(tx, task.id);
   return result;
 }
 
@@ -517,6 +532,8 @@ export async function watchlistTaskContext(task: TaskRow, tx: Tx) {
 
 export type WatchlistCoverage = {
   due: number;
+  /** Frozen with the search but removed from the Watchlist before it ended. */
+  removed: number;
   full_lists_read: number;
   partly_read: number;
   read_by_assistant: number;
@@ -557,7 +574,8 @@ export async function finishWatchlistForTask(tx: Tx, task: TaskRow, now = new Da
     rolesToScreen(tx, 0),
   ]);
   return {
-    due: frozenSiteIds(task).length,
+    due: sites.length,
+    removed: frozenSiteIds(task).length - sites.length,
     full_lists_read: checks.filter((check) => check.method === "full_list" && check.outcome === "checked" && check.complete).length,
     partly_read: checks.filter((check) => check.method === "full_list" && check.outcome === "checked" && !check.complete).length,
     read_by_assistant: checks.filter((check) => check.method === "assistant" && check.outcome === "checked").length,
