@@ -9,7 +9,7 @@ const OFF: SearchSchedule = { enabled: false, frequency: "weekdays", time: "09:0
 const WEEKDAYS: SearchSchedule = { ...OFF, enabled: true };
 
 function check(overrides: Partial<WatchlistCheckView>): WatchlistCheckView {
-  return { id: "c1", checkedAt: new Date("2026-12-02T09:02:00Z"), method: "full_list", outcome: "checked", openCount: 38, newCount: 2, error: null, noteMd: null, ...overrides };
+  return { id: "c1", checkedAt: new Date("2026-12-02T09:02:00Z"), method: "full_list", outcome: "checked", complete: true, openCount: 38, newCount: 2, error: null, noteMd: null, ...overrides };
 }
 
 function row(overrides: Partial<WatchlistRowInput>): WatchlistRowInput {
@@ -75,6 +75,16 @@ describe("the report in each Watchlist row", () => {
     });
     const missed = check({ outcome: "not_checked", method: "assistant", openCount: null, newCount: null });
     expect(watchlistRowView(row({ latest: missed }))).toMatchObject({ meta: { text: "not checked today" }, headline: { text: "The search ended before Orbit read this site at 09:02" }, when: "No good check yet · the next search tries again" });
+  });
+
+  it("never calls a list read in part a full list, and says when a site waits for the next search", () => {
+    const partial = check({ complete: false, error: "1 of the site's 2 job lists was not read" });
+    expect(watchlistRowView(row({ latest: partial, latestGood: partial, goodChecks: 2 }))).toMatchObject({ coverage: "38 open roles read · 1 of the site's 2 job lists was not read" });
+    const deferred = check({ id: "c2", outcome: "deferred", method: "assistant", openCount: null, newCount: null });
+    expect(watchlistRowView(row({ latest: deferred, latestGood: check({ id: "c0", checkedAt: new Date("2026-11-30T09:00:00Z") }), goodChecks: 1 }))).toMatchObject({
+      meta: { text: "waits for the next search", warn: false },
+      headline: { text: "The last search had more sites than it reads at once; this one waits for the next" },
+    });
   });
 
   it("keeps last results but drops next checks while Watchlist sites is off", () => {

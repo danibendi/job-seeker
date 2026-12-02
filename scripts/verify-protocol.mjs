@@ -190,7 +190,8 @@ try {
  await db`update agent_execution_settings set search_executor=${executor},search_sources='{watchlist}'`;
  const queued=await mcp('request_search',{});
  const searchGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['search']})).data;
- check(searchGrant.task?.id===queued.task?.id&&searchGrant.task.payload.watchlist.dueSites.length===3,'a search freezes its due Watchlist sites');
+ check(searchGrant.task?.id===queued.task?.id&&searchGrant.task.payload.watchlist.dueSiteIds.length===3,'a search freezes its due Watchlist sites');
+ check(!JSON.stringify(searchGrant).includes('127.0.0.1')&&!JSON.stringify(searchGrant).includes('example.com'),'the claimed task carries site IDs, not addresses');
  const prepared=await operation(searchGrant.task.id,'watchlist',searchGrant.claim_token);
  check(prepared.status===200&&prepared.data.failed===2&&prepared.data.assistant_sites===1&&prepared.data.remaining===0,'the worker step records unresolvable and unsafe addresses and hands the other site to the assistant');
  const [{error:loopbackError}]=await db`select error from watchlist_checks where task_id=${searchGrant.task.id} and watchlist_item_id=${loopback.id}`;
@@ -199,6 +200,7 @@ try {
  const searchIdentity={task_id:searchGrant.task.id,attempt:searchGrant.task.attemptCount};
  const searchContext=await mcp('get_task_context',searchIdentity,searchGrant.claim_token,'/api/worker/mcp');
  check(searchContext.watchlist?.sites_to_read?.[0]?.site_id===assistantSite.id&&searchContext.watchlist.prepared===true,'task context names the site for the assistant to read');
+ check(!JSON.stringify(searchContext).includes('127.0.0.1'),'a guard-refused address appears nowhere in the model\'s context');
  const reported=await mcp('record_watchlist_site',{...searchIdentity,site_id:assistantSite.id,outcome:'checked',note:'Synthetic page with three roles.',roles:[{title:'Synthetic Design Lead',url:'https://careers.example/jobs/1?utm_source=x'},{title:'Synthetic Analyst'},{title:'Synthetic verification engineer',url:`https://example.com/jobs/${marker}`}]},searchGrant.claim_token,'/api/worker/mcp');
  check(reported.outcome==='recorded'&&reported.new_roles?.length===2,'the assistant report records each role it saw, and a role already saved is linked to its job');
  check((await mcp('record_watchlist_site',{...searchIdentity,site_id:assistantSite.id,outcome:'failed',reason:'Later'},searchGrant.claim_token,'/api/worker/mcp')).outcome==='already_recorded','a second report for the same site keeps the first');

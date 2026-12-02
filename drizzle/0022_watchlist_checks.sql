@@ -10,12 +10,14 @@ CREATE TABLE IF NOT EXISTS "watchlist_checks" (
 	"method" varchar(20) NOT NULL,
 	"job_system" varchar(20),
 	"outcome" varchar(20) NOT NULL,
+	"complete" boolean DEFAULT false NOT NULL,
 	"open_count" integer,
 	"new_count" integer,
 	"error" text,
 	"note_md" text
 );
 --> statement-breakpoint
+ALTER TABLE "watchlist_checks" ADD COLUMN IF NOT EXISTS "complete" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "watchlist_roles" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"watchlist_item_id" uuid NOT NULL,

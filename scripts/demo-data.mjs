@@ -289,8 +289,8 @@ async function insertDirectoriesAndSettings(tx, data) {
     [uuid(30, 7), uuid(12, 2), at(anchor, { days: -5 }), "assistant", null, "checked", 3, 0, null, "Offer-stage role remains listed; two unrelated engineering roles were ignored."],
   ];
   for (const [id, item, checkedAt, method, system, outcome, open, fresh, error, note] of checks) {
-    await tx`insert into watchlist_checks (id, watchlist_item_id, task_id, checked_at, method, job_system, outcome, open_count, new_count, error, note_md) values
-      (${id}, ${item}, null, ${checkedAt}, ${method}, ${system}, ${outcome}, ${open}, ${fresh}, ${error}, ${note})`;
+    await tx`insert into watchlist_checks (id, watchlist_item_id, task_id, checked_at, method, job_system, outcome, complete, open_count, new_count, error, note_md) values
+      (${id}, ${item}, null, ${checkedAt}, ${method}, ${system}, ${outcome}, ${method === "full_list" && outcome === "checked"}, ${open}, ${fresh}, ${error}, ${note})`;
   }
   const roleTitles = ["Brand Designer", "Senior Frontend Engineer", "Data Platform Engineer", "Account Executive", "Customer Success Manager", "Site Reliability Engineer", "Finance Business Partner", "Recruiting Coordinator"];
   const roles = [

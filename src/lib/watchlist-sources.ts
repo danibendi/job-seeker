@@ -19,6 +19,8 @@ export type JobBoard = {
   board: string;
   /** The public list the app reads. */
   listUrl: string;
+  /** Identifies the list itself (system, region and board), so two boards never share role IDs. */
+  key: string;
 };
 
 export type ListedRole = {
@@ -63,17 +65,17 @@ function firstSegment(url: URL) {
 function greenhouse(token: string | null): JobBoard | null {
   if (!token || !GREENHOUSE_TOKEN.test(token) || RESERVED_GREENHOUSE_PATHS.has(token.toLowerCase())) return null;
   const board = token.toLowerCase();
-  return { system: "greenhouse", board, listUrl: `https://boards-api.greenhouse.io/v1/boards/${board}/jobs` };
+  return { system: "greenhouse", board, listUrl: `https://boards-api.greenhouse.io/v1/boards/${board}/jobs`, key: `greenhouse:${board}` };
 }
 
 function lever(site: string | null, eu: boolean): JobBoard | null {
   if (!site || !LEVER_SITE.test(site)) return null;
-  return { system: "lever", board: site, listUrl: `https://api${eu ? ".eu" : ""}.lever.co/v0/postings/${encodeURIComponent(site)}?mode=json` };
+  return { system: "lever", board: site, listUrl: `https://api${eu ? ".eu" : ""}.lever.co/v0/postings/${encodeURIComponent(site)}?mode=json`, key: `lever${eu ? "-eu" : ""}:${site.toLowerCase()}` };
 }
 
 function ashby(name: string | null): JobBoard | null {
   if (!name || !ASHBY_NAME.test(name) || name.toLowerCase() === "api") return null;
-  return { system: "ashby", board: name, listUrl: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(name)}` };
+  return { system: "ashby", board: name, listUrl: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(name)}`, key: `ashby:${name.toLowerCase()}` };
 }
 
 /** Recognises a Greenhouse, Lever or Ashby board from one address. */
@@ -125,10 +127,9 @@ export function jobBoardsFromHtml(html: string, pageUrl: string): JobBoard[] {
     }
     const board = jobBoardFromUrl(resolved);
     if (!board) return;
-    const key = `${board.system}:${board.board.toLowerCase()}`;
-    const existing = counts.get(key);
+    const existing = counts.get(board.key);
     if (existing) existing.count += 1;
-    else counts.set(key, { board, count: 1, first: position });
+    else counts.set(board.key, { board, count: 1, first: position });
   };
   for (const match of html.matchAll(LINK_ATTRIBUTE)) note(match[1], match.index ?? 0);
   // Embeds often build the address in a script, so plain absolute addresses count too.

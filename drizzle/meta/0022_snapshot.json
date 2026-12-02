@@ -3799,6 +3799,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "complete": {
+          "name": "complete",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "open_count": {
           "name": "open_count",
           "type": "integer",

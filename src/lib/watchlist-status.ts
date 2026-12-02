@@ -6,7 +6,7 @@ import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
 export type WatchlistCadence = "daily" | "weekly";
 export const WATCHLIST_CHECK_METHODS = ["full_list", "assistant"] as const;
 export type WatchlistCheckMethod = (typeof WATCHLIST_CHECK_METHODS)[number];
-export const WATCHLIST_CHECK_OUTCOMES = ["checked", "failed", "not_checked"] as const;
+export const WATCHLIST_CHECK_OUTCOMES = ["checked", "failed", "not_checked", "deferred"] as const;
 export type WatchlistCheckOutcome = (typeof WATCHLIST_CHECK_OUTCOMES)[number];
 export const WATCHLIST_ROLE_DECISIONS = ["pending", "saved", "not_fit"] as const;
 export type WatchlistRoleDecision = (typeof WATCHLIST_ROLE_DECISIONS)[number];
@@ -78,6 +78,8 @@ export type WatchlistCheckView = {
   checkedAt: Date;
   method: WatchlistCheckMethod;
   outcome: WatchlistCheckOutcome;
+  /** Every role on the site's full lists was read; only then is it called a full list. */
+  complete: boolean;
   openCount: number | null;
   newCount: number | null;
   error: string | null;
@@ -137,10 +139,10 @@ function checkedWhen(check: WatchlistCheckView, now: Date, timeZone: string) {
 
 function coverageText(check: WatchlistCheckView | null, assistantLabel: string) {
   if (!check) return null;
-  // A list with entries that could not be read is not called complete.
-  if (check.method === "full_list") return check.outcome === "checked" && check.error
-    ? `${plural(check.openCount ?? 0, "open role")} read · ${check.error}`
-    : `Full list of ${plural(check.openCount ?? 0, "open role")}`;
+  // A list read only in part is not called a full list, and says what was missed.
+  if (check.method === "full_list") return check.complete
+    ? `Full list of ${plural(check.openCount ?? 0, "open role")}`
+    : `${plural(check.openCount ?? 0, "open role")} read${check.error ? ` · ${check.error}` : ""}`;
   return `Read by ${assistantLabel} · may miss roles`;
 }
 
@@ -166,12 +168,15 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
     const time = formatTime(latest.checkedAt, zone(timeZone));
     const reason = latest.outcome === "failed"
       ? (latest.error ?? "The check failed")
-      : `The search ended before ${latest.method === "assistant" ? `${assistantLabel} read this site` : "this site was checked"}`;
+      : latest.outcome === "deferred"
+        ? "The last search had more sites than it reads at once; this one waits for the next"
+        : `The search ended before ${latest.method === "assistant" ? `${assistantLabel} read this site` : "this site was checked"}`;
     const lastGood = latestGood ? `Last good check ${relativeDay(latestGood.checkedAt, now, timeZone)}` : "No good check yet";
+    const deferred = latest.outcome === "deferred";
     return {
       kind: "report",
-      meta: { text: latest.outcome === "failed" ? `couldn't check ${day}` : `not checked ${day}`, warn: true },
-      headline: { text: `${reason} ${day === "today" ? "at" : `${day} at`} ${time}`, warn: true },
+      meta: { text: latest.outcome === "failed" ? `couldn't check ${day}` : deferred ? "waits for the next search" : `not checked ${day}`, warn: !deferred },
+      headline: { text: deferred ? reason : `${reason} ${day === "today" ? "at" : `${day} at`} ${time}`, warn: true },
       saved: [],
       notFit: null,
       pending,

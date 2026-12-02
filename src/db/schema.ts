@@ -262,6 +262,8 @@ export const watchlistChecks = pgTable("watchlist_checks", {
   method: varchar("method", { length: 20 }).notNull(),
   jobSystem: varchar("job_system", { length: 20 }),
   outcome: varchar("outcome", { length: 20 }).notNull(),
+  /** True only when every role on the site's full lists was read; only such a check may retire roles. */
+  complete: boolean("complete").notNull().default(false),
   openCount: integer("open_count"),
   newCount: integer("new_count"),
   error: text("error"),

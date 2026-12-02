@@ -4,13 +4,13 @@ import { assistantRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobB
 
 describe("full-list sites are recognised by address", () => {
   it("reads Greenhouse, Lever and Ashby boards and their job pages as the board's list", () => {
-    expect(jobBoardFromUrl("https://job-boards.greenhouse.io/Northwind")).toEqual({ system: "greenhouse", board: "northwind", listUrl: "https://boards-api.greenhouse.io/v1/boards/northwind/jobs" });
+    expect(jobBoardFromUrl("https://job-boards.greenhouse.io/Northwind")).toEqual({ system: "greenhouse", board: "northwind", listUrl: "https://boards-api.greenhouse.io/v1/boards/northwind/jobs", key: "greenhouse:northwind" });
     expect(jobBoardFromUrl("https://boards.greenhouse.io/northwind/jobs/4012345")?.board).toBe("northwind");
     expect(jobBoardFromUrl("https://boards.greenhouse.io/embed/job_board?for=northwind")?.board).toBe("northwind");
     expect(jobBoardFromUrl("https://boards-api.greenhouse.io/v1/boards/northwind/jobs")?.board).toBe("northwind");
-    expect(jobBoardFromUrl("https://jobs.lever.co/northwind/6a1f-uuid")).toEqual({ system: "lever", board: "northwind", listUrl: "https://api.lever.co/v0/postings/northwind?mode=json" });
-    expect(jobBoardFromUrl("https://jobs.eu.lever.co/northwind")?.listUrl).toBe("https://api.eu.lever.co/v0/postings/northwind?mode=json");
-    expect(jobBoardFromUrl("https://jobs.ashbyhq.com/Northwind/0d9c-uuid")).toEqual({ system: "ashby", board: "Northwind", listUrl: "https://api.ashbyhq.com/posting-api/job-board/Northwind" });
+    expect(jobBoardFromUrl("https://jobs.lever.co/northwind/6a1f-uuid")).toEqual({ system: "lever", board: "northwind", listUrl: "https://api.lever.co/v0/postings/northwind?mode=json", key: "lever:northwind" });
+    expect(jobBoardFromUrl("https://jobs.eu.lever.co/northwind")).toMatchObject({ listUrl: "https://api.eu.lever.co/v0/postings/northwind?mode=json", key: "lever-eu:northwind" });
+    expect(jobBoardFromUrl("https://jobs.ashbyhq.com/Northwind/0d9c-uuid")).toEqual({ system: "ashby", board: "Northwind", listUrl: "https://api.ashbyhq.com/posting-api/job-board/Northwind", key: "ashby:northwind" });
   });
 
   it("leaves other systems, embed scripts without a board and unknown hosts to the assistant", () => {
@@ -27,7 +27,9 @@ describe("full-list sites are recognised by address", () => {
     expect(jobBoardFromHtml(`<script src="https://boards.greenhouse.io/embed/job_board/js?for=northwind"></script>`, "https://northwind.example/careers")?.board).toBe("northwind");
     expect(jobBoardFromHtml("<p>No board here</p>", "https://northwind.example/careers")).toBeNull();
     // Every board a page links to is read, so roles split across boards are all counted.
-    expect(jobBoardsFromHtml(page, "https://northwind.example/careers").map((board) => `${board.system}:${board.board}`)).toEqual(["ashby:northwind", "greenhouse:oldboard"]);
+    expect(jobBoardsFromHtml(page, "https://northwind.example/careers").map((board) => board.key)).toEqual(["ashby:northwind", "greenhouse:oldboard"]);
+    // The same slug on Lever's global and EU sites is two boards.
+    expect(jobBoardsFromHtml(`<a href="https://jobs.lever.co/acme">A</a><a href="https://jobs.eu.lever.co/acme">B</a>`, "https://acme.example/").map((board) => board.key)).toEqual(["lever:acme", "lever-eu:acme"]);
   });
 });
 

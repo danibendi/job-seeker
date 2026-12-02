@@ -665,10 +665,11 @@ class SearchRoutingAdapter:
                 cleanup_confirmed=collection.cleanup_confirmed,
             )
 
-        if (
-            remaining["maxPages"] < 1
-            or remaining["maxDetailFetches"] < 1
-            or remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS
+        # Watchlist screening reads no result pages, so only time can rule it out;
+        # page and detail allowances gate public discovery alone.
+        if remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS or (
+            "watchlist" not in sources
+            and (remaining["maxPages"] < 1 or remaining["maxDetailFetches"] < 1)
         ):
             return AdapterResult(
                 status=collection.status if partial else "succeeded",
