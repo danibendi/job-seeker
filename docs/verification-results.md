@@ -66,6 +66,31 @@ An independent browser pass confirmed the pause, hold, resume and single complet
 
 Not tested: unattended operation and whether it fits the ChatGPT subscription terms, a real usage-limit response from the provider, an expired sign-in, LinkedIn collection, and a worker installed on a separate host.
 
+## Watchlist sites, 2 December 2026
+
+An attended run on the [fictional demo](../examples/demo/README.md) checked that each search reads the due Watchlist sites and reports on each. The app ran as a Next.js development server against a new local PostgreSQL 18 database, behind a private HTTPS address; a production build ran the protocol harness and the tour capture against separate disposable databases. Searches ran through the queued worker with Codex CLI 0.171.0, GPT-6.2 Sol at medium effort, signed in with a ChatGPT subscription; every model call below is real. Schedules and notifications stayed off. The Watchlist held real public career sites; their roles were screened against the fictional candidate. Browser checks used Chromium through Playwright at 390 × 844.
+
+| Flow | Result |
+| --- | --- |
+| Prerequisite: **Search now** with the public source, before this change | Saved a live London service-design role (81 s, 8 web searches, 1 server verification, 1 save). An earlier attempt saved nothing. |
+| Full list: a Greenhouse board (64 roles) | The worker step read the board's list itself: 64 open roles, the same count as the board's own list at that moment. Codex screened all 64 and recorded each decision (33 s); none fit the fictional profile. |
+| Only new: that check moved back a day and one recorded role deleted | The row said "1 new since yesterday"; the role was screened. |
+| Careers page linking to Ashby | The app found the Ashby board on the careers page and read it in full: 31 roles, as on the board. |
+| Careers page on another system | The first run showed that Codex's page reader gave role titles without their links, and the assistant reported the page as unreadable. Roles may now be reported without a link; the rerun recorded 39 roles "read by Orbit · may miss roles" with the assistant's note, and screened all 39. |
+| Address that does not exist | Recorded by the app as "The site's address was not found" without the assistant; the other due sites were checked in the same search. |
+| Not due: a weekly site checked two days earlier | Not frozen into the search and not checked again. |
+| Too many new roles | A 129-role first check: 80 roles screened, 49 waited and were screened by the next search. |
+| A role already saved by web search | A 95-role board held a London role the web search had saved earlier. The app linked it to that job as saved; no job was saved twice (12 jobs, no repeated link or company/title/place key). |
+| Web search unchanged: Watchlist sites off, public search on | Saved two live London roles (141 s, 13 web searches, 3 verifications, 2 saves). No Watchlist check was recorded and the result carried no Watchlist coverage. |
+
+A live Ashby job page passed the server's vacancy verification through the posting in its data block; the previous code refused the same page as too small. The protocol harness passed all 80 checks on a fresh database, including the worker step, guard-refused and unresolvable addresses, assistant reports, saved-decision rules and the derived coverage; one check fetches the reserved `example.com` page. The migration applied twice to the populated demo database and to a fresh database, which stayed neutral with Watchlist sites off. 175 TypeScript and 193 Python tests, type checking, lint (no errors) and the production build passed.
+
+At 390 px over the private HTTPS address, every Watchlist state rendered without page errors or horizontal overflow: a first check with roles still to look at, new since yesterday, nothing new, read by the assistant, could not check, not checked yet, and the line shown while Watchlist sites is off. A saved role's link opened its job.
+
+An independent review by GPT-6.2 Sol found eleven issues in the first revision, all fixed before release: among them a guard-refused address that would have reached the model's browser, a context section that older direct-API workers rejected, malformed board addresses, saved decisions that could name an unrelated job, and retries that kept an earlier failure.
+
+Not tested: Hermes and the direct API with Watchlist sites, a scheduled search, LinkedIn together with Watchlist sites, other job systems such as Workday, and a role saved from a Watchlist list end to end (no live role on the boards used fitted the fictional profile; the save path is the one the public search used above).
+
 ## Dependency security update, 24 November 2026
 
 `npm audit --omit=dev` flagged six packages with 18 advisories: Next.js (critical), the MCP server SDK, Zod, sharp, nanoid and source-map-js. The update moves to Next.js 15.5.29, MCP server SDK 2.3.1, Zod 4.6.7, sharp 0.35.5, nanoid 3.3.20 and source-map-js 1.2.4, each within its current major version. The production scan now reports no vulnerabilities.
