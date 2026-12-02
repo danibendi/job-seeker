@@ -5,6 +5,7 @@ import { getDb } from "@/db";
 import { activityLog, agentTasks, eventsOutbox, linkedinConnection } from "@/db/schema";
 import {
   isAllowedSigninLink,
+  LINKEDIN_SIGNIN_CANCEL_STOP_MS,
   LINKEDIN_SIGNIN_STOP_GRACE_MS,
   linkedinSigninWindowSeconds,
   normalizedAccountName,
@@ -56,6 +57,36 @@ export async function endSigninForTask(tx: Tx, task: Pick<TaskRow, "id" | "kind"
 }
 
 /**
+ * A cancelled session's browser: none if no worker ever claimed it; a live
+ * worker stops it within its next lease renewal. A worker that stopped renewing
+ * keeps the full deadline, because its browser may still run until the provider
+ * closes it.
+ */
+export async function cancelSigninCleanup(tx: Tx, task: Pick<TaskRow, "id" | "kind" | "startedAt" | "status" | "leaseExpiresAt">, now = new Date()) {
+  if (task.kind !== "linkedin_signin") return;
+  const neverClaimed = task.status === "queued" || !task.startedAt;
+  const liveWorker = task.status === "running" && task.leaseExpiresAt !== null && task.leaseExpiresAt > now;
+  if (!neverClaimed && !liveWorker) return;
+  const until = neverClaimed ? null : new Date(now.getTime() + LINKEDIN_SIGNIN_CANCEL_STOP_MS);
+  await tx.update(linkedinConnection).set({
+    signinCleanupUntil: until === null ? null : sql`least(coalesce(${linkedinConnection.signinCleanupUntil}, ${until.toISOString()}::timestamptz), ${until.toISOString()}::timestamptz)`,
+    updatedAt: now,
+  }).where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, task.id)));
+}
+
+/** A claimed session may run a hosted browser until this deadline unless the worker reports its stop. */
+export async function startSigninCleanup(tx: Tx, taskId: string, until: Date, now = new Date()) {
+  await tx.update(linkedinConnection).set({ signinCleanupUntil: until, updatedAt: now })
+    .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, taskId)));
+}
+
+/** Erase a link whose window has passed, keeping the session for a timely finish. */
+export async function eraseExpiredSigninLink(tx: Tx) {
+  await tx.update(linkedinConnection).set({ signinLiveUrl: null })
+    .where(and(eq(linkedinConnection.id, WORKSPACE_ID), sql`${linkedinConnection.signinLiveUrl} is not null`, sql`${linkedinConnection.signinExpiresAt} <= clock_timestamp()`));
+}
+
+/**
  * The task row is already locked by the task capability; the connection is
  * locked second, the same order as owner Cancel. Waiting on that lock can
  * outlast the lease, so the lease is checked again with database time.
@@ -74,6 +105,9 @@ export async function openLinkedinSignin(task: TaskRow, input: { live_url: strin
   const row = await requireCurrentSession(tx, task);
   // One window per session: a second open cannot extend it.
   if (row.signinReadyAt) throw new WorkerHttpError("This LinkedIn sign-in is already open", 409);
+  // A request that waited past its own deadline opens no new window.
+  const [inTime] = await tx.select({ ok: sql<boolean>`${linkedinConnection.signinExpiresAt} > clock_timestamp()` }).from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID));
+  if (!inTime?.ok) throw new WorkerHttpError("This LinkedIn sign-in request has expired", 409);
   if (!isAllowedSigninLink(input.live_url)) throw new WorkerHttpError("The sign-in link must be the provider's HTTPS live view", 400);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + signinWindowSeconds() * 1_000);
@@ -94,15 +128,16 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
     if (!accountName) throw new WorkerHttpError("A connected sign-in needs the account name LinkedIn showed", 400);
     // A sign-in seen after the window closed saves nothing. The worker may
     // report a little after the window while it stops the browser.
-    const [onTime] = await tx.select({ ok: sql<boolean>`${linkedinConnection.signinReadyAt} is not null and ${linkedinConnection.signinExpiresAt} + make_interval(secs => ${LINKEDIN_SIGNIN_STOP_GRACE_MS / 1_000}) > clock_timestamp()` })
+    const [onTime] = await tx.select({ ok: sql<boolean>`${linkedinConnection.signinExpiresAt} + make_interval(secs => ${LINKEDIN_SIGNIN_STOP_GRACE_MS / 1_000}) > clock_timestamp()` })
       .from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID));
     if (!onTime?.ok) {
       await endLinkedinSignin(tx, task.id, "expired", now);
+      await tx.update(linkedinConnection).set({ signinCleanupUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
       return { status: row.status, outcome: "expired" };
     }
     await tx.update(linkedinConnection).set({
       status: "connected", accountName, connectedAt: now, signedOutAt: null,
-      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, updatedAt: now,
+      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, signinCleanupUntil: null, updatedAt: now,
     }).where(eq(linkedinConnection.id, WORKSPACE_ID));
     const payload = { task_id: task.id, previous_status: row.status };
     await tx.insert(eventsOutbox).values({ type: "linkedin_connected", payload });
@@ -110,6 +145,8 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
     return { status: "connected" };
   }
   await endLinkedinSignin(tx, task.id, input.outcome, now);
+  // The worker reports only after it confirmed the browser stopped.
+  await tx.update(linkedinConnection).set({ signinCleanupUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
   await tx.insert(activityLog).values({
     actor: "system", type: input.outcome === "expired" ? "linkedin_signin_expired" : "linkedin_signin_failed", payload: { task_id: task.id },
     message: input.outcome === "expired" ? "The LinkedIn sign-in closed before anyone signed in. Nothing was saved." : "The LinkedIn sign-in could not be completed.",

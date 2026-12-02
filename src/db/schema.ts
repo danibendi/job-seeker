@@ -518,6 +518,9 @@ export const linkedinConnection = pgTable("linkedin_connection", {
   signinExpiresAt: timestamp("signin_expires_at", { withTimezone: true }),
   signinOutcome: varchar("signin_outcome", { length: 20 }),
   signinEndedAt: timestamp("signin_ended_at", { withTimezone: true }),
+  // Latest time a hosted browser from the last session can still be running.
+  // No new session starts before it, unless the worker confirmed the stop.
+  signinCleanupUntil: timestamp("signin_cleanup_until", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

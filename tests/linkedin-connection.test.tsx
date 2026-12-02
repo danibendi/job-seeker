@@ -20,6 +20,7 @@ import {
   type LinkedinConnectionRow,
   type SigninTaskRef,
   requestedSearchSources,
+  signinCleanupDeadline,
 } from "@/lib/linkedin-connection-state";
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -84,10 +85,12 @@ describe("LinkedIn card state", () => {
     expect(staleSigninOutcome(open, { ...running, status: "cancelled" }, now)).toBe("cancelled");
     expect(staleSigninOutcome(open, { ...running, status: "failed" }, now)).toBe("failed");
     expect(staleSigninOutcome(open, null, now)).toBe("failed");
-    // A queued request ends exactly at its deadline; an open window gets the stop grace.
+    // A queued request, or a claimed one never opened, ends exactly at its deadline; an open window gets the stop grace.
     expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-0.1) }, { ...running, status: "queued", leaseExpiresAt: null }, now)).toBe("expired");
-    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-1) }, running, now)).toBeNull();
-    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-3) }, running, now)).toBe("expired");
+    expect(staleSigninOutcome({ ...open, signinExpiresAt: minutes(-0.1) }, running, now)).toBe("expired");
+    expect(staleSigninOutcome({ ...open, signinReadyAt: minutes(-29), signinExpiresAt: minutes(-1) }, running, now)).toBeNull();
+    expect(signinCleanupDeadline(now, 1_800).getTime() - now.getTime()).toBe((1_800 + 240) * 1_000);
+    expect(staleSigninOutcome({ ...open, signinReadyAt: minutes(-30), signinExpiresAt: minutes(-3) }, running, now)).toBe("expired");
     // A running session whose worker stopped renewing its lease ends at once.
     expect(staleSigninOutcome(open, { ...running, leaseExpiresAt: minutes(-1) }, now)).toBe("failed");
     expect(staleSigninOutcome({ ...open, signinOutcome: "connected" }, null, now)).toBeNull();

@@ -12,6 +12,17 @@ export const LINKEDIN_SIGNIN_DEFAULT_MINUTES = 30;
 export const LINKEDIN_CATCH_UP_MAX_SECONDS = 30 * 24 * 60 * 60;
 /** Time a worker may take to stop the hosted browser after its window closes. */
 export const LINKEDIN_SIGNIN_STOP_GRACE_MS = 2 * 60_000;
+/** After an owner Cancel, a live worker notices on its next renewal and stops the browser. */
+export const LINKEDIN_SIGNIN_CANCEL_STOP_MS = 90_000;
+
+/**
+ * Upper bound on how long a hosted browser from a session claimed now can run:
+ * the worker asks the provider for the window plus up to three minutes, from
+ * allocation just after the claim; one more minute covers that delay.
+ */
+export function signinCleanupDeadline(claimedAt: Date, windowSeconds: number) {
+  return new Date(claimedAt.getTime() + (windowSeconds + 240) * 1_000);
+}
 const DAY_SECONDS = 24 * 60 * 60;
 
 /** The sign-in window, 30 minutes unless an operator shortens it (1–30) for testing. */
@@ -108,7 +119,7 @@ export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: Sign
   if (!row.signinExpiresAt) return null;
   // A request no worker opened in time ends at its deadline. An open window
   // gets a short grace for the worker to stop the browser and report.
-  const grace = task.status === "running" ? LINKEDIN_SIGNIN_STOP_GRACE_MS : 0;
+  const grace = task.status === "running" && row.signinReadyAt ? LINKEDIN_SIGNIN_STOP_GRACE_MS : 0;
   if (row.signinExpiresAt.getTime() + grace <= now.getTime()) return "expired";
   return null;
 }

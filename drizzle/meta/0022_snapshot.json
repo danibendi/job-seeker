@@ -1,5 +1,5 @@
 {
-  "id": "c93c0186-c7fb-419d-b4a5-a060213aab78",
+  "id": "a3dec9ad-bb51-4e6e-9bb9-d3717861444c",
   "prevId": "199b4737-55e0-4c1f-94a7-58adf6528ba3",
   "version": "7",
   "dialect": "postgresql",
@@ -2146,6 +2146,12 @@
         },
         "signin_ended_at": {
           "name": "signin_ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signin_cleanup_until": {
+          "name": "signin_cleanup_until",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

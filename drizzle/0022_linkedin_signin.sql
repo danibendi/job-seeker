@@ -15,9 +15,12 @@ CREATE TABLE IF NOT EXISTS "linkedin_connection" (
 	"signin_expires_at" timestamp with time zone,
 	"signin_outcome" varchar(20),
 	"signin_ended_at" timestamp with time zone,
+	"signin_cleanup_until" timestamp with time zone,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+-- Pre-release builds of this migration created the table without this column.
+ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "signin_cleanup_until" timestamp with time zone;--> statement-breakpoint
 DO $$ BEGIN
   ALTER TABLE "linkedin_connection" ADD CONSTRAINT "linkedin_connection_signin_task_id_agent_tasks_id_fk" FOREIGN KEY ("signin_task_id") REFERENCES "public"."agent_tasks"("id") ON DELETE set null ON UPDATE no action;
 EXCEPTION WHEN duplicate_object THEN NULL;

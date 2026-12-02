@@ -44,8 +44,8 @@ import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
-import { endLinkedinSignin, endSigninForTask, readLinkedinConnection } from "@/lib/linkedin-connection-store";
-import { linkedinSearchAdmission, requestedSearchSources, staleSigninOutcome } from "@/lib/linkedin-connection-state";
+import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
+import { linkedinSearchAdmission, requestedSearchSources, signinCleanupDeadline, staleSigninOutcome } from "@/lib/linkedin-connection-state";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
@@ -431,7 +431,13 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
       await endLinkedinSignin(store, candidate.id, stale, now);
       continue;
     }
-    return claimTask(store, candidate, input, leaseSeconds);
+    const claimed = await claimTask(store, candidate, input, leaseSeconds);
+    if (claimed) {
+      const window = candidate.payload.windowSeconds;
+      const windowSeconds = typeof window === "number" && Number.isInteger(window) && window > 0 && window <= 1_800 ? window : 1_800;
+      await startSigninCleanup(store, candidate.id, signinCleanupDeadline(now, windowSeconds), now);
+    }
+    return claimed;
   }
   return null;
 }
@@ -1010,9 +1016,12 @@ export async function resumeAgentWorker(workerId: string, tx?: AgentTaskTransact
 
 export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
+    const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt })
+      .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1).for("update");
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
     await endSigninForTask(store, updated, "cancelled", now);
+    if (before) await cancelSigninCleanup(store, before, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);

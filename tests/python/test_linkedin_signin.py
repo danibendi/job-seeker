@@ -42,7 +42,8 @@ class Browser:
     """A hosted browser that answers probes from a script and records its lifecycle."""
 
     def __init__(self, probes, *, cloud=True, desktop=None, control=None, cancel_after=None,
-                 clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False):
+                 clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False, start_uncertain=False):
+        self.start_uncertain = start_uncertain
         self.probes = list(probes)
         self.clock, self.probe_cost = clock, probe_cost
         self.login_error, self.stop_uncertain = login_error, stop_uncertain
@@ -57,6 +58,8 @@ class Browser:
 
     def __enter__(self):
         self.entered = True
+        if self.start_uncertain:
+            raise CloudLifecycleUncertain("allocation returned no usable ID")
         if self.cloud is not None:
             self.cloud.browser_id = "browser-1"
         return self
@@ -84,12 +87,15 @@ class Browser:
 
 
 class Mcp:
-    def __init__(self, window_seconds=120):
+    def __init__(self, window_seconds=120, clock=None, open_delay=0.0):
         self.calls = []
         self.window_seconds = window_seconds
+        self.clock, self.open_delay = clock, open_delay
 
     def call(self, name, **arguments):
         self.calls.append((name, arguments))
+        if name == "open_linkedin_signin" and self.clock is not None:
+            self.clock.now += self.open_delay
         if name == "open_linkedin_signin":
             return {"expires_at": "2030-01-01T00:00:00Z", "window_seconds": self.window_seconds}
         return {"status": "ok"}
@@ -213,6 +219,39 @@ class LinkedInSigninTest(unittest.TestCase):
         browser = Browser([unreadable, unreadable, unreadable, LOGIN_PAGE, SIGNED_IN], desktop=unreadable)
         adapter(browser, mcp, Clock()).run(signin_claim(mode="switch"), Control())
         self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan"}))
+
+    def test_an_uncertain_allocation_never_attests_cleanup(self):
+        clock, mcp = Clock(), Mcp()
+        result = adapter(Browser([], start_uncertain=True), mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertFalse(result.cleanup_confirmed)
+        self.assertEqual(mcp.calls, [])
+
+    def test_the_window_starts_before_the_link_is_handed_over(self):
+        clock = Clock()
+        mcp = Mcp(window_seconds=60, clock=clock, open_delay=20)
+        # The app answers open after 20 s; the account appears 64 s after open began.
+        browser = Browser([LOGIN_PAGE] * 10 + [SIGNED_IN])
+        adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+
+    def test_a_challenge_on_a_signed_in_page_is_not_a_sign_in_page_when_switching(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        captcha = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/jobs/", "linkedin": True}
+        browser = Browser([SIGNED_IN, captcha, SIGNED_IN, SIGNED_IN])
+        adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+
+    def test_local_browser_honours_the_apps_verdict(self):
+        clock = Clock()
+
+        class LateMcp(Mcp):
+            def call(self, name, **arguments):
+                value = super().call(name, **arguments)
+                return {"status": "not_connected", "outcome": "expired"} if name == "finish_linkedin_signin" else value
+
+        result = adapter(Browser([], cloud=False, desktop=SIGNED_IN), LateMcp(), clock).run(signin_claim(), Control())
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
 
     def test_local_browser_only_reads_the_signed_in_account(self):
         clock, mcp = Clock(), Mcp()
