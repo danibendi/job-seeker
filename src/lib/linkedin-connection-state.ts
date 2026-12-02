@@ -12,8 +12,13 @@ export const LINKEDIN_SIGNIN_DEFAULT_MINUTES = 30;
 export const LINKEDIN_CATCH_UP_MAX_SECONDS = 30 * 24 * 60 * 60;
 /** Time a worker may take to stop the hosted browser after its window closes. */
 export const LINKEDIN_SIGNIN_STOP_GRACE_MS = 2 * 60_000;
-/** After an owner Cancel, a live worker notices on its next renewal and stops the browser. */
-export const LINKEDIN_SIGNIN_CANCEL_STOP_MS = 90_000;
+/**
+ * After an owner Cancel, the cancelled worker loses its authority within one
+ * lease (120 s); an allocation it had already requested resolves within the
+ * provider request timeout (35 s). After this, a new session's worker sees and
+ * stops any browser it left, and the cancelled worker can start no other.
+ */
+export const LINKEDIN_SIGNIN_CANCEL_STOP_MS = 180_000;
 
 /**
  * Upper bound on how long a hosted browser from a session claimed now can run:

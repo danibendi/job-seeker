@@ -134,18 +134,41 @@ class CloudBrowser:
         self.usage = {key: value.get(key) for key in SAFE_USAGE}
         return value
 
-    def stop_leftover_signins(self):
+    def _active_browsers(self):
+        """Every running browser on the account, or CloudLifecycleUncertain when the list is incomplete."""
+        found, page = [], 1
+        while page <= 20:
+            try:
+                value = self.request("GET", f"/browsers?pageSize=100&pageNumber={page}&filterBy=active")
+            except BrowserError:
+                raise CloudLifecycleUncertain("Could not list the provider's running browsers; inspect it before another sign-in") from None
+            items = value.get("items") if isinstance(value, dict) else None
+            total = value.get("totalItems") if isinstance(value, dict) else None
+            if not isinstance(items, list) or type(total) is not int or total < 0:
+                raise CloudLifecycleUncertain("The provider returned an unreadable browser list; inspect it before another sign-in")
+            found.extend(items)
+            if len(found) >= total or not items:
+                if len(found) < total:
+                    break
+                return found
+            page += 1
+        raise CloudLifecycleUncertain("The provider's browser list was incomplete; inspect it before another sign-in")
+
+    def stop_leftover_signins(self, control=None):
         """Stop, and confirm stopped, any sign-in browser still running on this profile.
 
         A worker that crashed, or one cancelled before it noticed, can leave one
         behind. Two browsers must never share the profile, so a new sign-in
-        starts only after the provider confirms the old ones are gone.
+        starts only after the provider confirms the old ones are gone. A worker
+        that has lost its own authority stops nothing: the browser it would
+        find may be the owner's newer session.
         """
-        value = self.request("GET", "/browsers?pageSize=100&filterBy=active")
-        items = value.get("items") if isinstance(value, dict) else None
-        if not isinstance(items, list):
-            raise BrowserError("Browser Use returned no browser list")
-        for item in items:
+        def authorized():
+            if control is not None and control.cancelled:
+                raise BrowserError("Compass lease lost")
+
+        authorized()
+        for item in self._active_browsers():
             if not isinstance(item, dict) or item.get("profileId") != self.profile_id or item.get("status") == "stopped":
                 continue
             metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
@@ -154,6 +177,7 @@ class CloudBrowser:
             browser_id = item.get("id")
             if not isinstance(browser_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", browser_id):
                 raise CloudLifecycleUncertain("A previous sign-in browser has no usable ID; inspect the provider before retrying")
+            authorized()
             try:
                 self.request("PATCH", "/browsers/" + browser_id, {"action": "stop"})
                 state = self.request("GET", "/browsers/" + browser_id)
@@ -229,10 +253,12 @@ class LinkedInBrowser:
     def __enter__(self):
         try:
             if self.cloud:
+                # A worker paused between claim and allocation must not sweep or
+                # start a browser for a session that was cancelled meanwhile.
+                if self.control and self.control.cancelled:
+                    raise BrowserError("Compass lease lost")
                 if getattr(self.cloud, "allow_resizing", False):
-                    self.cloud.stop_leftover_signins()
-                # A worker paused between claim and allocation must not start a
-                # browser for a session that was cancelled meanwhile.
+                    self.cloud.stop_leftover_signins(self.control)
                 if self.control and self.control.cancelled:
                     raise BrowserError("Compass lease lost")
                 session = self.cloud.start()

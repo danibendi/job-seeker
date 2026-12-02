@@ -383,7 +383,7 @@ class LinkedInAccountTest(unittest.TestCase):
 
     def test_a_new_sign_in_first_stops_leftover_sign_in_browsers_on_the_profile(self):
         calls = []
-        listing = {"items": [
+        listing = {"totalItems": 3, "items": [
             {"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}},
             {"id": "search", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin"}},
             {"id": "other-profile", "profileId": "profile-2", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}},
@@ -405,16 +405,57 @@ class LinkedInAccountTest(unittest.TestCase):
     def test_an_unconfirmed_leftover_stop_blocks_the_new_browser(self):
         cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
         cloud.request = lambda method, path, body=None: (
-            {"items": [{"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
+            {"totalItems": 1, "items": [{"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
             if path.startswith("/browsers?") else {"status": "active"})
         with self.assertRaises(CloudLifecycleUncertain):
             cloud.stop_leftover_signins()
+
+    def test_the_sweep_reads_every_page(self):
+        stopped = []
+        unrelated = [{"id": f"x{i}", "profileId": "profile-9", "status": "active", "metadata": {}} for i in range(100)]
+        match = {"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}
+
+        def request(method, path, body=None):
+            if path.startswith("/browsers?"):
+                return {"totalItems": 101, "items": unrelated if "pageNumber=1&" in path else [match]}
+            if method == "PATCH":
+                stopped.append(path)
+                return {}
+            return {"status": "stopped"}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual(stopped, ["/browsers/old-signin"])
+
+    def test_an_unreadable_list_is_uncertain_not_clean(self):
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+
+        def failing(method, path, body=None):
+            raise BrowserError("Browser Use returned HTTP 503")
+
+        cloud.request = failing
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+        cloud.request = lambda method, path, body=None: {"items": "nonsense"}
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_a_cancelled_worker_stops_nothing(self):
+        calls = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: calls.append(path) or {"totalItems": 0, "items": []}
+        control = Control()
+        control.cancelled = True
+        with self.assertRaises(BrowserError):
+            cloud.stop_leftover_signins(control)
+        self.assertEqual(calls, [])
 
     def test_a_cancelled_session_allocates_no_browser(self):
         from scripts.compass_worker.browser import LinkedInBrowser
         started = []
         cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
-        cloud.stop_leftover_signins = lambda: None
+        cloud.stop_leftover_signins = lambda control=None: None
         cloud.start = lambda: started.append(True) or {"id": "x", "cdpUrl": "wss://x", "liveUrl": LIVE}
         control = Control()
         control.cancelled = True
