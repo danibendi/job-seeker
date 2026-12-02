@@ -61,7 +61,7 @@ export default async function OperatorPage({ searchParams }: { searchParams: Pro
     {tab === "tasks" && <TaskRefresh active={moving || heldWork || ownerAction || hasAssistant} intervalMs={moving ? 5_000 : (heldWork || ownerAction) ? 30_000 : 60_000} />}
     <HashScroll />
     <AppBar title="Operator" back="/more" />
-    <div className="scroller" role="tablist" aria-label="View" style={{ marginBottom: 10 }}>{tabs.map((option) => <Link key={option.id} role="tab" aria-selected={tab === option.id} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "tasks" ? "/operator" : `/operator?tab=${option.id}`}>{option.label}</Link>)}</div>
+    <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{tabs.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "tasks" ? "/operator" : `/operator?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
     {tab === "tasks" && <AgentTaskList tasks={data.tasks} timeZone={timeZone} workerPauses={data.workerPauses} heldExecutors={data.heldExecutors} offlineSiblingExecutors={data.offlineSiblingExecutors} registeredExecutors={data.registeredExecutors} dismissedRequestIds={data.dismissedRequestIds} interruptedTaskIds={data.interruptedTaskIds} />}
 

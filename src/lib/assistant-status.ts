@@ -400,6 +400,9 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
 
   const offlineExecutors: Array<{ executor: AgentWorkerExecutor; lastSeenAt: Date | null }> = [];
   const pausedExecutorPauses: WorkerPauseRef[] = [];
+  // Resume on Activity lifts usage-limit pauses only. Offer it whenever such a
+  // pause helps hold an executor, even when another pause or problem leads the headline.
+  let usageLimitHeld = false;
 
   for (const executor of chosenList) {
     const workers = coveredWorkers.filter((worker) => worker.executor === executor);
@@ -429,12 +432,9 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
         .filter((pause): pause is WorkerPauseRef => Boolean(pause))
         .sort((left, right) => left.pausedAt.getTime() - right.pausedAt.getTime());
       if (pauses[0]) pausedExecutorPauses.push(pauses[0]);
+      if (pauses.some((pause) => pause.reason === "usage_limit")) usageLimitHeld = true;
     }
   }
-
-  // Resume on Activity lifts usage-limit pauses only. Offer it whenever such a
-  // pause holds an executor, even when another problem leads the headline.
-  const usageLimitHeld = pausedExecutorPauses.some((pause) => pause.reason === "usage_limit");
 
   if (offlineExecutors.length > 0) {
     offlineExecutors.sort((left, right) => {

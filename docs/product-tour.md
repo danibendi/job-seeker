@@ -40,7 +40,7 @@ The interview list brings together dates, companies, stages, and outcomes. Each 
 
 ## See what agents are doing
 
-Activity shows what the assistant is doing in plain words: its status, a timeline, each search with its outcome (such as “Done · 13 roles checked”), and your requests. When the assistant stops at its subscription usage limit, **Resume** on the status row starts it again and reruns the held search.
+Activity shows what the assistant is doing in plain words: its status, a timeline, each search with its outcome (such as “Done · 13 roles checked”), and your requests. When the assistant stops at its subscription usage limit, **Resume** on the status row starts it again and reruns the held search, unless retry checks refuse it (for example when LinkedIn browser usage is unconfirmed); that search stays on hold for the operator in **Operator → Tasks**.
 
 ![Agent activity: each search with its time and outcome](screenshots/activity.png)
 

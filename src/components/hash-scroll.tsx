@@ -10,7 +10,12 @@ import { useEffect } from "react";
  */
 export function HashScroll() {
   useEffect(() => {
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    let id: string;
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      return; // A malformed fragment such as #%E0 names no element.
+    }
     if (!id) return;
     const frame = window.requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
     return () => window.cancelAnimationFrame(frame);

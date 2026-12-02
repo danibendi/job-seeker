@@ -42,7 +42,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
   return <>
     <AppBar title="Settings" back="/more" />
-    <div className="scroller settings-tabs" role="tablist" aria-label="Section">{TABS.map((option) => <Link key={option.id} role="tab" aria-selected={tab === option.id} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "general" ? "/settings" : `/settings?tab=${option.id}`}>{option.label}</Link>)}</div>
+    <nav className="scroller settings-tabs" aria-label="Section">{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "general" ? "/settings" : `/settings?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
     {tab === "general" && <SaveForm action={saveGeneralSettings} className="card card-pad settings-card">
       <h2>General</h2>

@@ -74,7 +74,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
     <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
     <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} />} />
     <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />
-    <div className="scroller" role="tablist" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} role="tab" aria-selected={tab === option.id} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</div>
+    <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
     {tab === "timeline" && (grouped.size ? <div className="card card-pad">{[...grouped.entries()].map(([day, events]) => <div key={day}>
       <div className="overline timeline-day">{day}</div>

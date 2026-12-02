@@ -97,7 +97,7 @@ JOB_SEEKER_DEMO_URL=http://localhost:3000 node --env-file=.env.local scripts/dem
 
 The script refuses a database that does not hold the fictional workspace. It queues one `linkedin_evaluate` task per case and starts no worker. A worker for that executor then evaluates them; **Activity → Timeline** shows each decision, and only the eligible role enters the job list.
 
-`tests/fixtures/codex-usage-limit.py` stands in for the Codex CLI when testing what happens at a subscription usage limit. With `COMPASS_CODEX_BIN` pointing at it, the first claimed task waits for the owner, the worker is paused, and later tasks stay queued until the worker is resumed: by **Resume** on Activity's status row, which also requeues the held task, or by **Resume worker** in **Operator → Tasks**.
+`tests/fixtures/codex-usage-limit.py` stands in for the Codex CLI when testing what happens at a subscription usage limit. With `COMPASS_CODEX_BIN` pointing at it, the first claimed task waits for the owner, the worker is paused, and later tasks stay queued until the worker is resumed: by **Resume** on Activity's status row, which also requeues the held task unless retry checks refuse it, or by **Resume worker** in **Operator → Tasks**.
 
 ## Capture the product tour
 

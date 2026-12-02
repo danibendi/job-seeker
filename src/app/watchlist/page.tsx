@@ -26,7 +26,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
   const visible = rows.filter((row) => row.kind === kind).sort((a, b) => (b.lastCheckedAt ? 1 : 0) - (a.lastCheckedAt ? 1 : 0) || a.label.localeCompare(b.label));
   return <>
     <AppBar title="Watchlist" back="/more" actions={<AddSource kind={kind} />} />
-    <div className="scroller" role="tablist" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} role="tab" aria-selected={kind === option.id} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</div>
+    <nav className="scroller" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} aria-current={kind === option.id ? "page" : undefined} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</nav>
     {visible.length ? <div>{visible.map((item) => {
       const url = safeHttpUrl(item.url);
       return <Disclosure key={item.id} title={item.label} meta={<span className="cluster" style={{ gap: 6 }}><span className="pill outline">{item.cadence}</span><span className="faint tiny">{item.lastCheckedAt ? `checked ${daysAgo(item.lastCheckedAt)}` : "not checked yet"}</span></span>}>

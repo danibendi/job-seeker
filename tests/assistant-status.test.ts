@@ -233,6 +233,20 @@ describe("assistant status derivation", () => {
     }));
     expect(mixed).toMatchObject({ state: "offline", resumable: true });
 
+    // An older sign-in pause on one worker must not hide a newer usage limit on its sibling.
+    const siblings = computeAssistantStatus(baseInput({
+      registeredWorkers: [{ id: "codex-a", executor: "codex" }, { id: "codex-b", executor: "codex" }],
+      workerContacts: [
+        { workerId: "codex-a", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:30Z") },
+        { workerId: "codex-b", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:30Z") },
+      ],
+      workerPauses: [
+        { workerId: "codex-a", executor: "codex", reason: "login_required", pausedAt: new Date("2026-11-26T09:00:00Z") },
+        { workerId: "codex-b", executor: "codex", reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") },
+      ],
+    }));
+    expect(siblings).toMatchObject({ state: "paused", meta: expect.stringContaining("Sign-in required"), resumable: true });
+
     // Another fresh unpaused worker for the same executor keeps the assistant available/working
     const now = new Date("2026-11-26T10:20:00Z");
     const redundantUnpaused = computeAssistantStatus(baseInput({
