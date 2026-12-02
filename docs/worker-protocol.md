@@ -152,6 +152,10 @@ Home and Activity derive assistant availability from these contact timestamps al
 - A running task whose lease has already expired is presented read-only as interrupted (and its linked request as waiting) until `expireLeases` recovers it on the next claim.
 - A scheduled search is reported as missed once an hour has passed after its due time without a matching `agent_schedule_occurrences` row or a subsequent successful search; offline takes precedence over a missed search.
 
+## Notifications
+
+Completion, a proposal saved with `save_cv_tailoring`, final failure, waiting for a person and a worker pause can each cause the app to send the owner a phone notification after its transaction commits. Each is keyed to the task and attempt, so a replayed or retried call never repeats a message. Workers take no part: nothing in this protocol changes, and a worker must not try to notify the owner itself.
+
 ## Compatibility
 
 Protocol version 1 permits additive response fields. Workers ignore unknown task fields, reject unknown task kinds they did not advertise, and fail closed on missing identity, capability, lease, or required context. New required request fields, changed meanings, or removed fields require a new protocol version. Health and verification output should record the app protocol version and installed worker package version.

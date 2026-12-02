@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { createECDH } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseEnvFile } from "./lib/env-file.mjs";
@@ -73,6 +74,29 @@ function verifyWorkerRegistry(value) {
   } catch {
     return check("worker_automation", "failed", "Worker registry is not valid JSON");
   }
+}
+
+function verifyPhoneNotifications(env) {
+  const publicKey = env.WEB_PUSH_VAPID_PUBLIC_KEY?.trim();
+  const privateKey = env.WEB_PUSH_VAPID_PRIVATE_KEY?.trim();
+  if (!publicKey && !privateKey) return check("phone_notifications", "disabled", "No sender keys are configured");
+  try {
+    const point = Buffer.from(publicKey ?? "", "base64url");
+    const scalar = Buffer.from(privateKey ?? "", "base64url");
+    const ecdh = createECDH("prime256v1");
+    ecdh.setPrivateKey(Buffer.concat([Buffer.alloc(Math.max(0, 32 - scalar.length)), scalar]));
+    if (point.length !== 65 || !ecdh.getPublicKey().equals(point)) return check("phone_notifications", "failed", "Sender keys are malformed or do not belong together");
+  } catch {
+    return check("phone_notifications", "failed", "Sender keys are malformed or do not belong together");
+  }
+  // The app's own rule: the first mailto: address or https:// URL among these.
+  const contact = [env.WEB_PUSH_CONTACT, env.JOB_SEEKER_APP_URL, env.COMPASS_APP_URL].some((candidate) => {
+    const value = candidate?.trim();
+    if (!value) return false;
+    if (/^mailto:[^\s@]+@[^\s@]+$/i.test(value)) return true;
+    try { return new URL(value).protocol === "https:"; } catch { return false; }
+  });
+  return check("phone_notifications", "passed", contact ? "Sender keys and a sender contact are configured" : "Sender keys are configured; set WEB_PUSH_CONTACT to a mailto: address or https:// URL to give push services a contact");
 }
 
 async function verifyDatabase(env) {
@@ -188,6 +212,7 @@ async function main() {
     env.LINKEDIN_COLLECTOR_TOKEN
       ? check("linkedin_collector", env.LINKEDIN_COLLECTOR_TOKEN.length >= 32 ? "passed" : "failed", env.LINKEDIN_COLLECTOR_TOKEN.length >= 32 ? "Collector credential is configured" : "Collector credential is too short")
       : check("linkedin_collector", "disabled", "LinkedIn collection is not configured"),
+    verifyPhoneNotifications(env),
   ];
   checks.push(...await verifyDatabase(env));
   const appUrl = options.url || env.JOB_SEEKER_APP_URL || env.COMPASS_APP_URL || "";
