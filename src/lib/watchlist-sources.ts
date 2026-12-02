@@ -46,14 +46,18 @@ function parseHttps(raw: string) {
   }
 }
 
-function firstSegment(url: URL) {
-  const [segment] = url.pathname.split("/").filter(Boolean);
+/** Decodes one path segment; malformed percent-encoding gives null rather than an error. */
+function decodeSegment(segment: string | undefined) {
   if (!segment) return null;
   try {
     return decodeURIComponent(segment);
   } catch {
     return null;
   }
+}
+
+function firstSegment(url: URL) {
+  return decodeSegment(url.pathname.split("/").filter(Boolean)[0]);
 }
 
 function greenhouse(token: string | null): JobBoard | null {
@@ -83,14 +87,14 @@ export function jobBoardFromUrl(raw: string): JobBoard | null {
     if (segments[0] === "embed") return greenhouse(url.searchParams.get("for"));
     return greenhouse(firstSegment(url));
   }
-  if (host === "boards-api.greenhouse.io" && segments[0] === "v1" && segments[1] === "boards") return greenhouse(segments[2] ?? null);
+  if (host === "boards-api.greenhouse.io" && segments[0] === "v1" && segments[1] === "boards") return greenhouse(decodeSegment(segments[2]));
   if (host === "jobs.lever.co" || host === "jobs.eu.lever.co") return lever(firstSegment(url), host === "jobs.eu.lever.co");
   if ((host === "api.lever.co" || host === "api.eu.lever.co") && segments[0] === "v0" && segments[1] === "postings") {
-    return lever(segments[2] ? decodeURIComponent(segments[2]) : null, host === "api.eu.lever.co");
+    return lever(decodeSegment(segments[2]), host === "api.eu.lever.co");
   }
   if (host === "jobs.ashbyhq.com") return ashby(firstSegment(url));
   if (host === "api.ashbyhq.com" && segments[0] === "posting-api" && segments[1] === "job-board") {
-    return ashby(segments[2] ? decodeURIComponent(segments[2]) : null);
+    return ashby(decodeSegment(segments[2]));
   }
   return null;
 }
@@ -102,11 +106,15 @@ function decodeHtmlAttribute(value: string) {
   return value.replace(/&amp;/gi, "&").replace(/&#x2F;/gi, "/").replace(/&#47;/g, "/");
 }
 
+/** At most this many boards are read for one careers page. */
+export const MAX_BOARDS_PER_PAGE = 3;
+
 /**
- * Finds the job board a careers page links to or embeds. When a page names
- * several boards, the one it links to most often wins; a page naming none gives null.
+ * Finds the job boards a careers page links to or embeds, most linked first.
+ * Every board found is read, so a page splitting its roles across boards is
+ * still read in full; a page naming none gives an empty list.
  */
-export function jobBoardFromHtml(html: string, pageUrl: string): JobBoard | null {
+export function jobBoardsFromHtml(html: string, pageUrl: string): JobBoard[] {
   const counts = new Map<string, { board: JobBoard; count: number; first: number }>();
   const note = (candidate: string, position: number) => {
     let resolved: string;
@@ -125,8 +133,12 @@ export function jobBoardFromHtml(html: string, pageUrl: string): JobBoard | null
   for (const match of html.matchAll(LINK_ATTRIBUTE)) note(match[1], match.index ?? 0);
   // Embeds often build the address in a script, so plain absolute addresses count too.
   for (const match of html.matchAll(ABSOLUTE_SYSTEM_URL)) note(match[0], match.index ?? 0);
-  const ranked = [...counts.values()].sort((left, right) => right.count - left.count || left.first - right.first);
-  return ranked[0]?.board ?? null;
+  return [...counts.values()].sort((left, right) => right.count - left.count || left.first - right.first).map((entry) => entry.board);
+}
+
+/** The board a careers page links to most, or null. */
+export function jobBoardFromHtml(html: string, pageUrl: string): JobBoard | null {
+  return jobBoardsFromHtml(html, pageUrl)[0] ?? null;
 }
 
 function text(value: unknown, max: number) {
@@ -157,8 +169,26 @@ function role(externalId: unknown, title: unknown, location: unknown, url: unkno
 
 export class JobListFormatError extends Error {}
 
-/** Normalises one job system's public list. Roles a system marks as unlisted are left out. */
-export function parseJobList(system: FullListSystem, value: unknown): ListedRole[] {
+export type ParsedJobList = {
+  roles: ListedRole[];
+  /** Entries that could not be read as a role, or were cut at the size cap: the list is then not complete. */
+  unreadable: number;
+};
+
+function lastPathSegment(value: unknown) {
+  if (typeof value !== "string") return null;
+  try {
+    return new URL(value).pathname.split("/").filter(Boolean).at(-1) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalises one job system's public list. Roles a system marks as unlisted are
+ * left out on purpose; entries that cannot be read are counted, never hidden.
+ */
+export function parseJobList(system: FullListSystem, value: unknown): ParsedJobList {
   const record = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   let roles: Array<ListedRole | null>;
   if (system === "greenhouse") {
@@ -185,18 +215,30 @@ export function parseJobList(system: FullListSystem, value: unknown): ListedRole
         ? job.secondaryLocations.map((entry) => entry && typeof entry === "object" ? (entry as Record<string, unknown>).location : null).filter((entry): entry is string => typeof entry === "string")
         : [];
       const location = typeof job.location === "string" ? [job.location, ...secondary].join("; ") : null;
-      return role(job.id, job.title, location, job.jobUrl);
+      // The posting's own ID is the last part of its link when the list leaves it out.
+      return role(job.id ?? lastPathSegment(job.jobUrl), job.title, location, job.jobUrl);
     });
   }
+  const unlisted = system === "ashby" && record && Array.isArray(record.jobs)
+    ? record.jobs.filter((item) => item && typeof item === "object" && (item as Record<string, unknown>).isListed === false).length
+    : 0;
   const seen = new Set<string>();
   const unique: ListedRole[] = [];
+  let unreadable = 0;
   for (const entry of roles) {
-    if (!entry || seen.has(entry.externalId)) continue;
+    if (!entry) {
+      unreadable += 1;
+      continue;
+    }
+    if (seen.has(entry.externalId)) continue;
     seen.add(entry.externalId);
+    if (unique.length >= MAX_LISTED_ROLES) {
+      unreadable += 1;
+      continue;
+    }
     unique.push(entry);
-    if (unique.length >= MAX_LISTED_ROLES) break;
   }
-  return unique;
+  return { roles: unique, unreadable: Math.max(0, unreadable - unlisted) };
 }
 
 /** LinkedIn has its own search; the Watchlist skips its links. */

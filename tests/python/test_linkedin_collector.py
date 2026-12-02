@@ -1142,6 +1142,15 @@ class SearchRoutingBudgetTest(unittest.TestCase):
         self.assertTrue(result.checkpoint["linkedin_collection"]["collected"])
         self.assertTrue(result.checkpoint["public_web"]["complete"])
 
+    def test_linkedin_with_watchlist_still_runs_the_semantic_stage(self) -> None:
+        hermes = self.Hermes()
+        adapter = SearchRoutingAdapter("https://synthetic.invalid", hermes, clock=self.clock(0, 30))
+        adapter.collector = self.Collector()
+
+        adapter.run(claim(max_seconds=1200, sources=["linkedin", "watchlist"]), Control())
+
+        self.assertEqual(len(hermes.claims), 1)
+
     def test_mixed_search_skips_semantic_stage_when_time_is_insufficient(self) -> None:
         hermes = self.Hermes()
         collector = self.Collector(pages=2, details=3)

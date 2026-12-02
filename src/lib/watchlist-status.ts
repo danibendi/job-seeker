@@ -137,7 +137,10 @@ function checkedWhen(check: WatchlistCheckView, now: Date, timeZone: string) {
 
 function coverageText(check: WatchlistCheckView | null, assistantLabel: string) {
   if (!check) return null;
-  if (check.method === "full_list") return `Full list of ${plural(check.openCount ?? 0, "open role")}`;
+  // A list with entries that could not be read is not called complete.
+  if (check.method === "full_list") return check.outcome === "checked" && check.error
+    ? `${plural(check.openCount ?? 0, "open role")} read · ${check.error}`
+    : `Full list of ${plural(check.openCount ?? 0, "open role")}`;
   return `Read by ${assistantLabel} · may miss roles`;
 }
 

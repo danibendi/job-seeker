@@ -128,7 +128,9 @@ function taskContextSections(context: FullTaskContext): Record<TaskContextSectio
 }
 
 function describeSections(sections: Record<TaskContextSectionName, unknown>) {
-  return TASK_CONTEXT_SECTION_NAMES.map((name): SectionDescriptor => {
+  // The watchlist section exists only for a search with Watchlist sites, so a
+  // worker that predates it never meets an unknown section on other tasks.
+  return TASK_CONTEXT_SECTION_NAMES.filter((name) => name !== "watchlist" || sections.watchlist !== null).map((name): SectionDescriptor => {
     const value = sections[name];
     const encoded = json(value);
     return {

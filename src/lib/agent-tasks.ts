@@ -379,6 +379,7 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
+    if (failed) await finishWatchlistForTask(tx, task, now);
   }
 }
 
@@ -940,6 +941,7 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
   return inTransaction(tx, async (store) => {
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
+    await finishWatchlistForTask(store, updated, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);

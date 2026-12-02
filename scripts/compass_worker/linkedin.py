@@ -574,7 +574,8 @@ class SearchRoutingAdapter:
         sources = claim.task.get("payload", {}).get("sources", [])
         if claim.task.get("kind") != "search" or "linkedin" not in sources:
             return self.hermes.run(claim, control)
-        if "public" not in sources:
+        # Watchlist roles and sites need the semantic stage just as public search does.
+        if "public" not in sources and "watchlist" not in sources:
             return self.collector.run(claim, control)
 
         initial = {

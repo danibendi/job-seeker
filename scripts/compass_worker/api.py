@@ -28,7 +28,7 @@ from .runner import AdapterResult, TaskControl
 
 _SUPPORTED_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate"}
 _CONTEXT_SECTIONS = {
-    "core", "task", "request", "snapshot", "strategy", "cvs", "learning", "related_jobs",
+    "core", "task", "request", "snapshot", "strategy", "cvs", "learning", "related_jobs", "watchlist",
 }
 _MAX_RESPONSE_BYTES = 2_000_000
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ashbyPostingHtml, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
-import { assistantRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, JobListFormatError, parseJobList } from "../src/lib/watchlist-sources";
+import { assistantRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
 
 describe("full-list sites are recognised by address", () => {
   it("reads Greenhouse, Lever and Ashby boards and their job pages as the board's list", () => {
@@ -14,7 +14,8 @@ describe("full-list sites are recognised by address", () => {
   });
 
   it("leaves other systems, embed scripts without a board and unknown hosts to the assistant", () => {
-    for (const url of ["https://careers.northwind.example/jobs", "https://boards.greenhouse.io/embed/job_board", "https://northwind.wd3.myworkdayjobs.com/External", "https://apply.workable.com/northwind/", "not a url", "ftp://jobs.lever.co/northwind"]) {
+    for (const url of ["https://careers.northwind.example/jobs", "https://boards.greenhouse.io/embed/job_board", "https://northwind.wd3.myworkdayjobs.com/External", "https://apply.workable.com/northwind/", "not a url", "ftp://jobs.lever.co/northwind",
+      "https://api.lever.co/v0/postings/%E0%A4%A", "https://api.ashbyhq.com/posting-api/job-board/%E0%A4%A", "https://jobs.ashbyhq.com/%E0%A4%A"]) {
       expect(jobBoardFromUrl(url), url).toBeNull();
     }
   });
@@ -25,6 +26,8 @@ describe("full-list sites are recognised by address", () => {
     expect(jobBoardFromHtml(page, "https://northwind.example/careers")?.system).toBe("ashby");
     expect(jobBoardFromHtml(`<script src="https://boards.greenhouse.io/embed/job_board/js?for=northwind"></script>`, "https://northwind.example/careers")?.board).toBe("northwind");
     expect(jobBoardFromHtml("<p>No board here</p>", "https://northwind.example/careers")).toBeNull();
+    // Every board a page links to is read, so roles split across boards are all counted.
+    expect(jobBoardsFromHtml(page, "https://northwind.example/careers").map((board) => `${board.system}:${board.board}`)).toEqual(["ashby:northwind", "greenhouse:oldboard"]);
   });
 });
 
@@ -34,14 +37,26 @@ describe("job lists are parsed into stable roles", () => {
       { id: 101, title: " Design  Lead ", location: { name: "London" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/101#apply" },
       { id: 101, title: "Duplicate", location: { name: "London" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/101" },
       { id: 102, title: "No link" },
-    ] })).toEqual([{ externalId: "101", title: "Design Lead", location: "London", url: "https://job-boards.greenhouse.io/northwind/jobs/101" }]);
-    expect(parseJobList("lever", [{ id: "a1", text: "Service Designer", categories: { location: "Amsterdam", allLocations: ["Amsterdam", "Remote"] }, hostedUrl: "https://jobs.lever.co/northwind/a1" }]))
+    ] })).toEqual({ roles: [{ externalId: "101", title: "Design Lead", location: "London", url: "https://job-boards.greenhouse.io/northwind/jobs/101" }], unreadable: 1 });
+    expect(parseJobList("lever", [{ id: "a1", text: "Service Designer", categories: { location: "Amsterdam", allLocations: ["Amsterdam", "Remote"] }, hostedUrl: "https://jobs.lever.co/northwind/a1" }]).roles)
       .toEqual([{ externalId: "a1", title: "Service Designer", location: "Amsterdam; Remote", url: "https://jobs.lever.co/northwind/a1" }]);
+    // Unlisted postings are left out on purpose; a posting without an id falls back to its link.
     expect(parseJobList("ashby", { jobs: [
       { id: "b1", title: "Design Ops", location: "Remote - Europe", secondaryLocations: [{ location: "London" }], isListed: true, jobUrl: "https://jobs.ashbyhq.com/northwind/b1" },
       { id: "b2", title: "Hidden", location: "London", isListed: false, jobUrl: "https://jobs.ashbyhq.com/northwind/b2" },
+      { title: "No id", location: "London", jobUrl: "https://jobs.ashbyhq.com/northwind/b4" },
       { id: "b3", title: "Plain HTTP", location: "London", jobUrl: "http://jobs.ashbyhq.com/northwind/b3" },
-    ] })).toEqual([{ externalId: "b1", title: "Design Ops", location: "Remote - Europe; London", url: "https://jobs.ashbyhq.com/northwind/b1" }]);
+    ] })).toEqual({ roles: [
+      { externalId: "b1", title: "Design Ops", location: "Remote - Europe; London", url: "https://jobs.ashbyhq.com/northwind/b1" },
+      { externalId: "b4", title: "No id", location: "London", url: "https://jobs.ashbyhq.com/northwind/b4" },
+    ], unreadable: 1 });
+  });
+
+  it("counts roles cut at the size cap as unread, so the list is not called complete", () => {
+    const jobs = Array.from({ length: MAX_LISTED_ROLES + 2 }, (_, index) => ({ id: index + 1, title: `Role ${index}`, location: { name: "London" }, absolute_url: `https://job-boards.greenhouse.io/northwind/jobs/${index + 1}` }));
+    const parsed = parseJobList("greenhouse", { jobs });
+    expect(parsed.roles).toHaveLength(MAX_LISTED_ROLES);
+    expect(parsed.unreadable).toBe(2);
   });
 
   it("refuses a response that is not the system's list shape", () => {
@@ -58,18 +73,27 @@ describe("job lists are parsed into stable roles", () => {
 });
 
 describe("Ashby job pages", () => {
-  const page = (posting: Record<string, unknown>) => `<html><body><div id="root"></div><script>window.__appData = ${JSON.stringify({ organization: { name: "Northwind" }, posting })};
+  const page = (posting: Record<string, unknown>) => `<html><body><div id="root">window.__appData = {"posting":{"title":"Decoy"}}</div><script nonce="x">
+      window.__appData = ${JSON.stringify({ organization: { name: "Northwind" }, posting: { id: "0d9c", ...posting } })};
     window.__other = {"a":"}"};</script></body></html>`;
+  const url = new URL("https://jobs.ashbyhq.com/northwind/0d9c");
   const description = `<h2>About the role</h2><p>${"Lead design operations across product teams. ".repeat(12)}</p><h2>Requirements</h2><p>${"Experience running design programmes and rituals. ".repeat(12)}</p>`;
 
   it("inspects the posting from the page's data block, with an apply signal only while it is listed", () => {
-    const listed = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, locationName: "London", descriptionHtml: description, applicationDeadline: null }));
+    const now = new Date("2026-12-02T18:00:00Z");
+    const listed = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, locationName: "London", descriptionHtml: description, applicationDeadline: null }), url, now);
     expect(listed).not.toBeNull();
     expect(inspectStaticVacancyHtml(listed!, "Design Operations Lead", "Northwind").applySignal).toBe(true);
-    const closed = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: false, descriptionHtml: description }));
+    const closed = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: false, descriptionHtml: description }), url, now);
     expect(() => inspectStaticVacancyHtml(closed!, "Design Operations Lead", "Northwind")).toThrow();
-    const past = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description, applicationDeadline: "2020-01-01" }));
-    expect(() => inspectStaticVacancyHtml(past!, "Design Operations Lead", "Northwind")).toThrow();
+    for (const deadline of ["2020-01-01", "2026-12-02T09:00:00Z"]) {
+      const past = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description, applicationDeadline: deadline }), url, now);
+      expect(() => inspectStaticVacancyHtml(past!, "Design Operations Lead", "Northwind"), deadline).toThrow();
+    }
+    const today = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description, applicationDeadline: "2026-12-02" }), url, now);
+    expect(inspectStaticVacancyHtml(today!, "Design Operations Lead", "Northwind").applySignal).toBe(true);
+    // The posting must be the one the address names.
+    expect(ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description }), new URL("https://jobs.ashbyhq.com/northwind/other"), now)).toBeNull();
     expect(ashbyPostingHtml("<html>No data</html>")).toBeNull();
   });
 });

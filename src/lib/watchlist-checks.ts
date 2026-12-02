@@ -1,13 +1,13 @@
 import "server-only";
 
-import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { activityLog, agentTasks, jobs, notificationPreferences, watchlistChecks, watchlistItems, watchlistRoles } from "@/db/schema";
 import { sha256OpaqueToken, type AgentTaskGrant } from "@/lib/agent-task-contract";
 import { fetchPublicJobList, fetchPublicPageHtml, PublicSourceFetchError } from "@/lib/public-source-fetch";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
-import { assistantRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, JobListFormatError, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
+import { assistantRoleId, isLinkedInUrl, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, MAX_BOARDS_PER_PAGE, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
 import { isWatchlistSiteDue, type WatchlistCadence, type WatchlistCheckMethod, type WatchlistCheckView } from "@/lib/watchlist-status";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { getWorkspace } from "@/lib/workspace";
@@ -36,7 +36,7 @@ export type FrozenWatchlistSite = { id: string; label: string; url: string; cade
 export type WatchlistTaskPayload = { schemaVersion: 1; frozenAt: string; dueSites: FrozenWatchlistSite[] };
 type WatchlistServerState = { prepared: boolean; assistantSiteIds: string[]; deferredSiteIds: string[] };
 
-function record(value: unknown): Record<string, unknown> {
+function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
@@ -46,12 +46,12 @@ export function taskUsesWatchlist(task: Pick<TaskRow, "kind" | "payload">) {
 
 const frozenSiteSchema = z.object({ id: z.uuid(), label: z.string(), url: z.string(), cadence: z.enum(["daily", "weekly"]) });
 export function frozenWatchlist(task: Pick<TaskRow, "payload">): FrozenWatchlistSite[] {
-  const parsed = z.array(frozenSiteSchema).safeParse(record(task.payload.watchlist).dueSites);
+  const parsed = z.array(frozenSiteSchema).safeParse(asRecord(task.payload.watchlist).dueSites);
   return parsed.success ? parsed.data : [];
 }
 
 function serverState(task: Pick<TaskRow, "checkpoint">): WatchlistServerState {
-  const state = record(record(task.checkpoint._server).watchlist);
+  const state = asRecord(asRecord(task.checkpoint._server).watchlist);
   const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
   return { prepared: state.prepared === true, assistantSiteIds: ids(state.assistantSiteIds), deferredSiteIds: ids(state.deferredSiteIds) };
 }
@@ -65,11 +65,14 @@ async function storeTimeZone(tx: Tx) {
   return isValidTimeZone(workspace.timeZone) ? workspace.timeZone : DEFAULT_TIME_ZONE;
 }
 
-/** The last successful check of each site, from the app's checks or owner MCP findings. */
-async function lastGoodChecks(tx: Tx | Database) {
-  const rows = await tx.select({ id: watchlistChecks.watchlistItemId, at: sql<Date>`max(${watchlistChecks.checkedAt})` })
-    .from(watchlistChecks).where(eq(watchlistChecks.outcome, "checked")).groupBy(watchlistChecks.watchlistItemId);
-  return new Map(rows.map((row) => [row.id, new Date(row.at)]));
+/** Each site's last successful check and last attempt of any outcome. */
+async function lastChecks(tx: Tx | Database) {
+  const rows = await tx.select({
+    id: watchlistChecks.watchlistItemId,
+    good: sql<Date | null>`max(${watchlistChecks.checkedAt}) filter (where ${watchlistChecks.outcome} = 'checked')`,
+    attempted: sql<Date>`max(${watchlistChecks.checkedAt})`,
+  }).from(watchlistChecks).groupBy(watchlistChecks.watchlistItemId);
+  return new Map(rows.map((row) => [row.id, { good: row.good ? new Date(row.good) : null, attempted: new Date(row.attempted) }]));
 }
 
 /**
@@ -78,17 +81,19 @@ async function lastGoodChecks(tx: Tx | Database) {
  * frozen into the search so a retry or a later edit cannot change what it covers.
  */
 export async function freezeDueWatchlistSites(tx: Tx, now = new Date()): Promise<WatchlistTaskPayload> {
-  const [items, good, timeZone] = await Promise.all([
+  const [items, checks, timeZone] = await Promise.all([
     tx.select().from(watchlistItems).orderBy(asc(watchlistItems.label)),
-    lastGoodChecks(tx),
+    lastChecks(tx),
     storeTimeZone(tx),
   ]);
+  // Least recently tried first, so sites that keep failing cannot hold every place.
   const due = items.flatMap((item) => {
     if (isLinkedInUrl(item.url) || !/^https?:\/\//i.test(item.url)) return [];
-    const app = good.get(item.id) ?? null;
-    const lastGood = item.lastCheckedAt && (!app || item.lastCheckedAt > app) ? item.lastCheckedAt : app;
-    return isWatchlistSiteDue(lastGood, item.cadence, now, timeZone) ? [{ item, lastGood }] : [];
-  }).sort((left, right) => (left.lastGood?.getTime() ?? 0) - (right.lastGood?.getTime() ?? 0));
+    const app = checks.get(item.id);
+    const lastGood = item.lastCheckedAt && (!app?.good || item.lastCheckedAt > app.good) ? item.lastCheckedAt : app?.good ?? null;
+    const attempted = Math.max(app?.attempted.getTime() ?? 0, item.lastCheckedAt?.getTime() ?? 0);
+    return isWatchlistSiteDue(lastGood, item.cadence, now, timeZone) ? [{ item, attempted }] : [];
+  }).sort((left, right) => left.attempted - right.attempted);
   return {
     schemaVersion: 1,
     frozenAt: now.toISOString(),
@@ -114,37 +119,51 @@ export function listFailureReason(error: unknown) {
   if (/HTTP (\d+)/.test(message)) return `The site answered with an error (HTTP ${message.match(/HTTP (\d+)/)?.[1]})`;
   if (/size limit/.test(message)) return "The job list is too large to read";
   if (/redirect/i.test(message)) return "The site sent the request to another address";
-  if (/public addresses|public DNS|HTTPS on port 443|invalid|too long/i.test(message)) return "The address cannot be read safely";
+  if (UNSAFE_ADDRESS.test(message)) return "The address cannot be read safely";
   return "The site didn't answer";
 }
 
+/** Guard refusals about the address itself: such a site is never handed to the assistant either. */
+const UNSAFE_ADDRESS = /public addresses|public DNS|HTTPS on port 443|URL is invalid|too long/i;
+
 type SiteResult =
   | { siteId: string; method: "assistant"; error?: string; checkedAt?: Date }
-  | { siteId: string; method: "full_list"; system: FullListSystem; roles: ListedRole[]; checkedAt: Date }
+  | { siteId: string; method: "full_list"; system: FullListSystem; roles: ListedRole[]; unreadable: number; checkedAt: Date }
   | { siteId: string; method: "full_list"; system: FullListSystem; error: string; checkedAt: Date };
 
 async function readSite(site: FrozenWatchlistSite): Promise<SiteResult> {
   const deadline = Date.now() + SITE_DEADLINE_MS;
-  let board: JobBoard | null = jobBoardFromUrl(site.url);
-  if (!board) {
-    // A careers page that links to or embeds a full-list board is read as that board.
+  const direct = jobBoardFromUrl(site.url);
+  let boards: JobBoard[] = direct ? [direct] : [];
+  if (!direct) {
+    // A careers page that links to or embeds full-list boards is read as those boards.
     try {
       const page = await fetchPublicPageHtml(site.url, Math.min(deadline, Date.now() + 10_000));
-      board = jobBoardFromHtml(page.html, page.finalUrl);
+      boards = jobBoardsFromHtml(page.html, page.finalUrl).slice(0, MAX_BOARDS_PER_PAGE);
     } catch (error) {
       if (!(error instanceof PublicSourceFetchError)) throw error;
-      // An address that does not exist cannot be read by anyone; say so without the assistant.
+      // An address that does not exist cannot be read by anyone, and one the guards
+      // refuse is not handed to the assistant's browser either.
       if (/could not be resolved/.test(error.message)) return { siteId: site.id, method: "assistant", error: "The site's address was not found", checkedAt: new Date() };
+      if (UNSAFE_ADDRESS.test(error.message)) return { siteId: site.id, method: "assistant", error: "The address cannot be read safely", checkedAt: new Date() };
     }
   }
-  if (!board) return { siteId: site.id, method: "assistant" };
-  try {
-    const roles = parseJobList(board.system, await fetchPublicJobList(board.listUrl, deadline));
-    return { siteId: site.id, method: "full_list", system: board.system, roles, checkedAt: new Date() };
-  } catch (error) {
-    if (!(error instanceof PublicSourceFetchError) && !(error instanceof JobListFormatError)) throw error;
-    return { siteId: site.id, method: "full_list", system: board.system, error: listFailureReason(error), checkedAt: new Date() };
+  if (!boards.length) return { siteId: site.id, method: "assistant" };
+  const roles: ListedRole[] = [];
+  let unreadable = 0;
+  for (const board of boards) {
+    try {
+      const list = parseJobList(board.system, await fetchPublicJobList(board.listUrl, deadline));
+      // IDs are kept per board, so two boards on one page cannot collide.
+      roles.push(...list.roles.map((role) => ({ ...role, externalId: `${board.system}:${board.board.toLowerCase()}:${role.externalId}` })));
+      unreadable += list.unreadable;
+    } catch (error) {
+      if (!(error instanceof PublicSourceFetchError) && !(error instanceof JobListFormatError)) throw error;
+      // One unreadable board means this site's list is not complete.
+      return { siteId: site.id, method: "full_list", system: board.system, error: listFailureReason(error), checkedAt: new Date() };
+    }
   }
+  return { siteId: site.id, method: "full_list", system: boards[0].system, roles, unreadable, checkedAt: new Date() };
 }
 
 /** Inserts roles that are new to a site and refreshes the ones it listed before. Returns how many were new. */
@@ -164,6 +183,22 @@ async function upsertRoles(tx: Tx, siteId: string, checkId: string, seenAt: Date
 }
 
 /**
+ * A Watchlist role whose link is already a saved job needs no screening: it is
+ * linked to that job as saved, so a role seen on two sources is saved once.
+ */
+export async function linkSavedWatchlistRoles(tx: Tx, scope: { siteId?: string; url?: string }, taskId: string | null, now = new Date()) {
+  const linked = await tx.update(watchlistRoles).set({ decision: "saved", jobId: sql`${jobs.id}`, decisionNote: "Already saved", decidedAt: now, decidedByTaskId: taskId })
+    .from(jobs)
+    .where(and(
+      eq(watchlistRoles.decision, "pending"),
+      eq(jobs.url, watchlistRoles.url),
+      scope.siteId ? eq(watchlistRoles.watchlistItemId, scope.siteId) : undefined,
+      scope.url ? eq(watchlistRoles.url, scope.url) : undefined,
+    )).returning({ id: watchlistRoles.id });
+  return linked.length;
+}
+
+/**
  * The worker's step before the assistant starts: the app reads the full list of
  * each due site on Greenhouse, Lever or Ashby (directly or through a careers page
  * linking to one) and records what it found. Sites on other systems are marked
@@ -178,89 +213,105 @@ export async function prepareWatchlistChecks(taskId: string, grant: AgentTaskGra
   const empty = { full_list_checked: 0, failed: 0, assistant_sites: 0, deferred: 0, remaining: 0 };
   if (!taskUsesWatchlist(task)) return empty;
   const sites = frozenWatchlist(task);
-  // A "not checked" record from a search that stopped is replaced when the owner retries it.
-  const handled = new Set((await db.select({ id: watchlistChecks.watchlistItemId }).from(watchlistChecks)
-    .where(and(eq(watchlistChecks.taskId, task.id), ne(watchlistChecks.outcome, "not_checked")))).map((row) => row.id));
+  const settled = settledSiteIds(await db.select().from(watchlistChecks).where(eq(watchlistChecks.taskId, task.id)), task.startedAt);
   const state = serverState(task);
   const classified = new Set([...state.assistantSiteIds, ...state.deferredSiteIds]);
-  const queue = sites.filter((site) => !handled.has(site.id) && !classified.has(site.id));
+  const queue = sites.filter((site) => !settled.has(site.id) && !classified.has(site.id));
 
   const started = Date.now();
-  const results: SiteResult[] = [];
+  const results: Array<SiteResult & { order: number }> = [];
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(SITE_CONCURRENCY, queue.length) }, async () => {
     while (next < queue.length && Date.now() - started < PREPARE_START_BUDGET_MS) {
-      const site = queue[next++];
-      results.push(await readSite(site));
+      const order = next++;
+      results.push({ ...await readSite(queue[order]), order });
     }
   }));
-  const remaining = queue.length - results.length;
+  // Assistant places go in the frozen order (least recently tried first), not in the order reads finished.
+  results.sort((left, right) => left.order - right.order);
 
   return db.transaction(async (tx) => {
-    const writeNow = new Date();
-    const [current] = await tx.select().from(agentTasks).where(activeGrant(taskId, grant, writeNow)).limit(1).for("update");
+    const [current] = await tx.select().from(agentTasks).where(activeGrant(taskId, grant, new Date())).limit(1).for("update");
     if (!current) throw new WorkerHttpError("Task claim is invalid or expired", 403);
-    const existing = new Set((await tx.select({ id: watchlistItems.id }).from(watchlistItems)
-      .where(inArray(watchlistItems.id, results.length ? results.map((result) => result.siteId) : ["00000000-0000-4000-8000-000000000000"]))).map((row) => row.id));
-    if (results.some((result) => result.method === "full_list" || result.error)) {
-      await tx.delete(watchlistChecks).where(and(eq(watchlistChecks.taskId, current.id), eq(watchlistChecks.outcome, "not_checked"),
-        inArray(watchlistChecks.watchlistItemId, results.map((result) => result.siteId))));
-    }
+    // The row lock can wait; the attempt must still hold its lease once it is acquired.
+    const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, current.id));
+    if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
+    const writeNow = new Date();
+    const siteIds = results.map((result) => result.siteId);
+    const existing = new Set(sites.length ? (await tx.select({ id: watchlistItems.id }).from(watchlistItems).where(inArray(watchlistItems.id, sites.map((site) => site.id)))).map((row) => row.id) : []);
+    // Reconcile with what a concurrent call may have written meanwhile.
+    const checks = await tx.select().from(watchlistChecks).where(eq(watchlistChecks.taskId, current.id));
+    const settledNow = settledSiteIds(checks, current.startedAt);
+    const stale = checks.filter((check) => !settledNow.has(check.watchlistItemId) && siteIds.includes(check.watchlistItemId)).map((check) => check.id);
+    // A failed or "not checked" result from an earlier attempt is replaced by this one.
+    if (stale.length) await tx.delete(watchlistChecks).where(inArray(watchlistChecks.id, stale));
     const latest = serverState(current);
     const assistant = [...latest.assistantSiteIds];
     const deferred = [...latest.deferredSiteIds];
-    const summary = { ...empty, remaining };
     let newRoles = 0;
+    let fullLists = 0;
+    let failed = 0;
+    const record = async (values: typeof watchlistChecks.$inferInsert) => (await tx.insert(watchlistChecks).values(values)
+      .onConflictDoNothing({ target: [watchlistChecks.taskId, watchlistChecks.watchlistItemId] }).returning({ id: watchlistChecks.id }))[0];
     for (const result of results) {
-      if (!existing.has(result.siteId)) continue;
-      if (result.method === "assistant" && result.error) {
-        const [check] = await tx.insert(watchlistChecks).values({
-          watchlistItemId: result.siteId, taskId: current.id, checkedAt: result.checkedAt ?? writeNow, method: "assistant", outcome: "failed", error: result.error,
-        }).onConflictDoNothing({ target: [watchlistChecks.taskId, watchlistChecks.watchlistItemId] }).returning({ id: watchlistChecks.id });
-        if (check) summary.failed += 1;
-        continue;
-      }
-      if (result.method === "assistant") {
+      if (!existing.has(result.siteId) || settledNow.has(result.siteId)) continue;
+      if (result.method === "assistant" && !result.error) {
         if (assistant.includes(result.siteId) || deferred.includes(result.siteId)) continue;
         if (assistant.length < MAX_ASSISTANT_SITES_PER_SEARCH) assistant.push(result.siteId);
         else deferred.push(result.siteId);
         continue;
       }
-      const failed = "error" in result;
-      const [check] = await tx.insert(watchlistChecks).values({
-        watchlistItemId: result.siteId, taskId: current.id, checkedAt: result.checkedAt, method: "full_list", jobSystem: result.system,
-        outcome: failed ? "failed" : "checked", openCount: failed ? null : result.roles.length, error: failed ? result.error : null,
-      }).onConflictDoNothing({ target: [watchlistChecks.taskId, watchlistChecks.watchlistItemId] }).returning({ id: watchlistChecks.id });
-      if (!check) continue;
-      if (failed) {
-        summary.failed += 1;
+      // A site this call recorded is no longer the assistant's to read.
+      for (const list of [assistant, deferred]) if (list.includes(result.siteId)) list.splice(list.indexOf(result.siteId), 1);
+      if (result.method === "assistant" || "error" in result) {
+        const check = await record({
+          watchlistItemId: result.siteId, taskId: current.id, checkedAt: result.checkedAt ?? writeNow, method: result.method,
+          jobSystem: result.method === "full_list" ? result.system : null, outcome: "failed", error: result.error,
+        });
+        if (check) failed += 1;
         continue;
       }
+      const check = await record({
+        watchlistItemId: result.siteId, taskId: current.id, checkedAt: result.checkedAt, method: "full_list", jobSystem: result.system,
+        outcome: "checked", openCount: result.roles.length,
+        error: result.unreadable ? `${result.unreadable} ${result.unreadable === 1 ? "role" : "roles"} in the list could not be read` : null,
+      });
+      if (!check) continue;
       const fresh = await upsertRoles(tx, result.siteId, check.id, result.checkedAt, result.roles);
       await tx.update(watchlistChecks).set({ newCount: fresh }).where(eq(watchlistChecks.id, check.id));
-      summary.full_list_checked += 1;
+      await linkSavedWatchlistRoles(tx, { siteId: result.siteId }, current.id, writeNow);
+      fullLists += 1;
       newRoles += fresh;
     }
-    summary.assistant_sites = assistant.length;
-    summary.deferred = deferred.length;
-    const server = record(current.checkpoint._server);
+    const after = settledSiteIds(await tx.select().from(watchlistChecks).where(eq(watchlistChecks.taskId, current.id)), current.startedAt);
+    const remaining = sites.filter((site) => existing.has(site.id) && !after.has(site.id) && !assistant.includes(site.id) && !deferred.includes(site.id)).length;
+    const server = asRecord(current.checkpoint._server);
     await tx.update(agentTasks).set({
-      checkpoint: { ...current.checkpoint, _server: { ...server, watchlist: { prepared: remaining === 0 || record(server.watchlist).prepared === true, assistantSiteIds: assistant, deferredSiteIds: deferred } } },
+      checkpoint: { ...current.checkpoint, _server: { ...server, watchlist: { prepared: remaining === 0, assistantSiteIds: assistant, deferredSiteIds: deferred } } },
       updatedAt: writeNow,
     }).where(eq(agentTasks.id, current.id));
-    if (summary.full_list_checked || summary.failed) {
+    if (fullLists || failed) {
       const parts = [
-        ...(summary.full_list_checked ? [`Read ${summary.full_list_checked} Watchlist ${summary.full_list_checked === 1 ? "site" : "sites"} in full: ${newRoles} new ${newRoles === 1 ? "role" : "roles"}`] : []),
-        ...(summary.failed ? [`${summary.failed} Watchlist ${summary.failed === 1 ? "site" : "sites"} could not be read`] : []),
+        ...(fullLists ? [`Read ${fullLists} Watchlist ${fullLists === 1 ? "site" : "sites"} in full: ${newRoles} new ${newRoles === 1 ? "role" : "roles"}`] : []),
+        ...(failed ? [`${failed} Watchlist ${failed === 1 ? "site" : "sites"} could not be read`] : []),
       ];
       await tx.insert(activityLog).values({
-        actor: "system", type: "watchlist_checked",
-        message: `${parts.join("; ")}.`,
-        payload: { task_id: current.id, full_list_checked: summary.full_list_checked, failed: summary.failed, new_roles: newRoles },
+        actor: "system", type: "watchlist_checked", message: `${parts.join("; ")}.`,
+        payload: { task_id: current.id, full_list_checked: fullLists, failed, new_roles: newRoles },
       });
     }
-    return summary;
+    return { full_list_checked: fullLists, failed, assistant_sites: assistant.length, deferred: deferred.length, remaining };
   });
+}
+
+/**
+ * Sites this search has finished with: a successful check from any attempt, or
+ * any result from the current attempt. Failures and "not checked" results from
+ * an earlier attempt are tried again.
+ */
+function settledSiteIds(checks: Array<typeof watchlistChecks.$inferSelect>, attemptStartedAt: Date | null) {
+  return new Set(checks.filter((check) => check.outcome === "checked" || (attemptStartedAt !== null && check.checkedAt >= attemptStartedAt && check.outcome !== "not_checked"))
+    .map((check) => check.watchlistItemId));
 }
 
 function requireWatchlistTask(task: TaskRow) {
@@ -295,7 +346,7 @@ export async function recordAssistantSiteCheck(task: TaskRow, input: z.infer<typ
   const [site] = await tx.select().from(watchlistItems).where(eq(watchlistItems.id, input.site_id)).limit(1);
   if (!site) throw new WorkerHttpError("This site is no longer on the Watchlist", 409);
   const [previous] = await tx.select().from(watchlistChecks).where(and(eq(watchlistChecks.taskId, task.id), eq(watchlistChecks.watchlistItemId, site.id))).limit(1);
-  if (previous?.outcome === "not_checked") await tx.delete(watchlistChecks).where(eq(watchlistChecks.id, previous.id));
+  if (previous && !settledSiteIds([previous], task.startedAt).has(site.id)) await tx.delete(watchlistChecks).where(eq(watchlistChecks.id, previous.id));
   else if (previous) return { outcome: "already_recorded", check_id: previous.id, new_roles: await rolesFirstSeenBy(tx, previous.id, site.label) };
   const checkedAt = new Date();
   const roles = new Map<string, { externalId: string; title: string; location: string | null; url: string }>();
@@ -320,6 +371,7 @@ export async function recordAssistantSiteCheck(task: TaskRow, input: z.infer<typ
   }).returning({ id: watchlistChecks.id });
   const fresh = input.outcome === "checked" ? await upsertRoles(tx, site.id, check.id, checkedAt, [...roles.values()]) : 0;
   await tx.update(watchlistChecks).set({ newCount: input.outcome === "checked" ? fresh : null }).where(eq(watchlistChecks.id, check.id));
+  if (input.outcome === "checked") await linkSavedWatchlistRoles(tx, { siteId: site.id }, task.id, checkedAt);
   return { outcome: "recorded", check_id: check.id, open: roles.size, new_roles: await rolesFirstSeenBy(tx, check.id, site.label) };
 }
 
@@ -332,13 +384,30 @@ export const watchlistDecisionsSchema = z.object({
   })).min(1).max(200),
 });
 
+/** Jobs save_job returned to this search, created or already known; a "saved" decision must name one. */
+function searchJobIds(task: Pick<TaskRow, "checkpoint">) {
+  const ids = asRecord(task.checkpoint._server).searchJobIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
+
+export async function rememberSearchJob(tx: Tx, task: TaskRow, jobId: string) {
+  if (!taskUsesWatchlist(task)) return;
+  const known = searchJobIds(task);
+  if (known.includes(jobId)) return;
+  const server = asRecord(task.checkpoint._server);
+  // Keep the in-memory row current for any later write in this transaction.
+  task.checkpoint = { ...task.checkpoint, _server: { ...server, searchJobIds: [...known, jobId].slice(-500) } };
+  await tx.update(agentTasks).set({ checkpoint: task.checkpoint, updatedAt: new Date() }).where(eq(agentTasks.id, task.id));
+}
+
 /** Records what the search decided about Watchlist roles: saved (with the saved job) or not a fit. */
 export async function recordWatchlistDecisions(task: TaskRow, input: z.infer<typeof watchlistDecisionsSchema>, tx: Tx) {
   requireWatchlistTask(task);
   const ids = [...new Set(input.decisions.map((decision) => decision.role_id))];
   const roles = new Map((await tx.select().from(watchlistRoles).where(inArray(watchlistRoles.id, ids)).for("update")).map((role) => [role.id, role]));
   const jobIds = [...new Set(input.decisions.flatMap((decision) => decision.job_id ? [decision.job_id] : []))];
-  const known = new Set(jobIds.length ? (await tx.select({ id: jobs.id }).from(jobs).where(inArray(jobs.id, jobIds))).map((row) => row.id) : []);
+  const jobUrls = new Map(jobIds.length ? (await tx.select({ id: jobs.id, url: jobs.url }).from(jobs).where(inArray(jobs.id, jobIds))).map((row) => [row.id, row.url]) : []);
+  const savedBySearch = new Set(searchJobIds(task));
   const result = { recorded: 0, already_decided: 0, unknown_roles: [] as string[], problems: [] as string[] };
   const now = new Date();
   for (const decision of input.decisions) {
@@ -351,8 +420,10 @@ export async function recordWatchlistDecisions(task: TaskRow, input: z.infer<typ
       result.already_decided += 1;
       continue;
     }
-    if (decision.decision === "saved" && (!decision.job_id || !known.has(decision.job_id))) {
-      result.problems.push(`${decision.role_id}: saved needs the job_id that save_job returned`);
+    // A saved role names the job save_job returned to this search, or a job with the role's own link.
+    if (decision.decision === "saved" && (!decision.job_id || !jobUrls.has(decision.job_id)
+      || (!savedBySearch.has(decision.job_id) && jobUrls.get(decision.job_id) !== role.url))) {
+      result.problems.push(`${decision.role_id}: saved needs the job_id that save_job returned in this search`);
       continue;
     }
     await tx.update(watchlistRoles).set({
@@ -365,9 +436,12 @@ export async function recordWatchlistDecisions(task: TaskRow, input: z.infer<typ
   return result;
 }
 
-/** Undecided roles still listed at their site's latest good check, oldest first. */
+/**
+ * Undecided roles, oldest first. A role missing from a site's latest full list has
+ * left it; an assistant's reading may miss roles, so it never retires one.
+ */
 async function rolesToScreen(tx: Tx | Database, limit: number) {
-  const stillListed = sql`${watchlistRoles.lastSeenAt} >= coalesce((select max(c.checked_at) from watchlist_checks c where c.watchlist_item_id = ${watchlistRoles.watchlistItemId} and c.outcome = 'checked'), ${watchlistRoles.lastSeenAt})`;
+  const stillListed = sql`${watchlistRoles.lastSeenAt} >= coalesce((select max(c.checked_at) from watchlist_checks c where c.watchlist_item_id = ${watchlistRoles.watchlistItemId} and c.outcome = 'checked' and c.method = 'full_list'), ${watchlistRoles.lastSeenAt})`;
   const [rows, [count]] = await Promise.all([
     tx.select({ role: watchlistRoles, site: watchlistItems.label }).from(watchlistRoles).innerJoin(watchlistItems, eq(watchlistItems.id, watchlistRoles.watchlistItemId))
       .where(and(eq(watchlistRoles.decision, "pending"), stillListed)).orderBy(asc(watchlistRoles.firstSeenAt), asc(watchlistRoles.id)).limit(limit),
@@ -381,8 +455,9 @@ export async function watchlistTaskContext(task: TaskRow, tx: Tx) {
   if (!taskUsesWatchlist(task)) return null;
   const state = serverState(task);
   const sites = frozenWatchlist(task);
-  const checks = await tx.select().from(watchlistChecks).where(and(eq(watchlistChecks.taskId, task.id), ne(watchlistChecks.outcome, "not_checked")));
-  const recorded = new Set(checks.map((check) => check.watchlistItemId));
+  const allChecks = await tx.select().from(watchlistChecks).where(eq(watchlistChecks.taskId, task.id));
+  const recorded = settledSiteIds(allChecks, task.startedAt);
+  const checks = allChecks.filter((check) => recorded.has(check.watchlistItemId));
   const screen = await rolesToScreen(tx, MAX_ROLES_TO_SCREEN);
   const labels = new Map(sites.map((site) => [site.id, site.label]));
   return {
@@ -496,7 +571,7 @@ export async function getWatchlistChecksBySite(db: Database = getDb()) {
     bySite.set(row.watchlist_item_id, entry);
   }
   const latestGoodIds = [...bySite.values()].flatMap((entry) => entry.latestGood ? [entry.latestGood.id] : []);
-  const stillListed = sql`${watchlistRoles.lastSeenAt} >= coalesce((select max(c.checked_at) from watchlist_checks c where c.watchlist_item_id = ${watchlistRoles.watchlistItemId} and c.outcome = 'checked'), ${watchlistRoles.lastSeenAt})`;
+  const stillListed = sql`${watchlistRoles.lastSeenAt} >= coalesce((select max(c.checked_at) from watchlist_checks c where c.watchlist_item_id = ${watchlistRoles.watchlistItemId} and c.outcome = 'checked' and c.method = 'full_list'), ${watchlistRoles.lastSeenAt})`;
   const [saved, notFit, pending] = await Promise.all([
     latestGoodIds.length
       ? db.select({ roleId: watchlistRoles.id, checkId: watchlistRoles.firstCheckId, jobId: jobs.id, title: jobs.title })

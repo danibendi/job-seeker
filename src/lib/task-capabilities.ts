@@ -13,7 +13,7 @@ import { linkedinPolicy } from "@/lib/linkedin-store";
 import { linkedinSnapshotIsClosed } from "@/lib/linkedin-availability";
 import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } from "@/lib/public-source-fetch";
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
-import { WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
+import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
 
@@ -452,7 +452,13 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:save-job'))`);
   const dedupeKey = makeDedupeKey(input.company, input.title, input.location);
   const [existing] = await tx.select().from(jobs).where(or(eq(jobs.dedupeKey, dedupeKey), eq(jobs.url, input.url))).limit(1);
-  if (existing) return { job_id: existing.id, outcome: "already_known" as const };
+  if (existing) {
+    if (!snapshot) {
+      await linkSavedWatchlistRoles(tx, { url: input.url }, task.id);
+      await rememberSearchJob(tx, task, existing.id);
+    }
+    return { job_id: existing.id, outcome: "already_known" as const };
+  }
   if (input.recommended_cv_variant_id) {
     const [variant] = await tx.select({ id: cvVariants.id }).from(cvVariants).where(eq(cvVariants.id, input.recommended_cv_variant_id)).limit(1);
     if (!variant) throw new WorkerHttpError("Recommended CV variant does not exist; use a supplied context CV ID", 400);
@@ -466,6 +472,11 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
   const [job] = await tx.insert(jobs).values({ companyId: company.id, title: input.title, url: input.url, source: snapshot ? "linkedin" : input.source, location: input.location, workMode: input.work_mode, salaryText: input.salary_text, descriptionMd: input.description_md, fitScore: input.fit_score, fitAnalysisMd: input.fit_analysis_md, fitFactors: input.fit_factors, recommendedCvVariantId: input.recommended_cv_variant_id, dedupeKey, analysisStatus: "complete" }).returning({ id: jobs.id });
   const sourceVerification = snapshot ? undefined : (input as z.infer<typeof publicDiscoveredJobSchema>).source_verification;
   const serverSourceReceipt = sourceVerification ? trustedPublicSourceReceiptSchema.parse(publicSourceReceipts(task)[sourceVerification.server_receipt_id]) : undefined;
+  // A Watchlist role with this link counts as saved, whichever source found it first.
+  if (!snapshot) {
+    await linkSavedWatchlistRoles(tx, { url: input.url }, task.id);
+    await rememberSearchJob(tx, task, job.id);
+  }
   await tx.insert(activityLog).values({ actor: "system", type: "job_discovered", jobId: job.id, message: `${task.executor === "api" ? "API worker" : task.executor === "codex" ? "Codex" : "Hermes"} found ${input.title} at ${input.company}.`, payload: { task_id: task.id, search_task_id: quotaId, policyHash, policyEvidence: input.policy_evidence, ...(sourceVerification ? { sourceVerification, serverSourceReceipt, sourceVerificationAuthority: "server_direct_fetch" } : {}) } });
   return { job_id: job.id, outcome: "created" as const };
 }

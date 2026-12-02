@@ -285,16 +285,24 @@ function escapeHtml(value: string) {
  * vacancy. Only a listed posting whose deadline has not passed gets an apply
  * signal; anything else is left to fail the usual checks.
  */
-export function ashbyPostingHtml(html: string, now = new Date()) {
-  const marker = html.indexOf("window.__appData");
-  if (marker < 0) return null;
-  const data = jsonObjectAt(html, html.indexOf("{", marker));
+export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now = new Date()) {
+  // The data block is the script's own assignment, not any text that mentions it.
+  const assignment = /<script\b[^>]*>\s*window\.__appData\s*=\s*\{/.exec(html);
+  if (!assignment) return null;
+  const data = jsonObjectAt(html, assignment.index + assignment[0].length - 1);
   const record = data && typeof data === "object" ? data as Record<string, unknown> : {};
   const posting = record.posting && typeof record.posting === "object" ? record.posting as Record<string, unknown> : null;
   const organization = record.organization && typeof record.organization === "object" ? record.organization as Record<string, unknown> : {};
   if (!posting || typeof posting.title !== "string" || typeof posting.descriptionHtml !== "string") return null;
-  const deadline = typeof posting.applicationDeadline === "string" ? posting.applicationDeadline.slice(0, 10) : null;
-  const open = posting.isListed === true && (!deadline || deadline >= now.toISOString().slice(0, 10));
+  // The posting must be the one this address names.
+  const pageId = pageUrl?.pathname.split("/").filter(Boolean)[1];
+  if (pageUrl && (typeof posting.id !== "string" || posting.id !== pageId)) return null;
+  const deadline = typeof posting.applicationDeadline === "string" ? posting.applicationDeadline : null;
+  // A date-only deadline lasts through that day; a timestamp ends at that instant.
+  const deadlinePassed = deadline !== null && (/^\d{4}-\d{2}-\d{2}$/.test(deadline)
+    ? deadline < now.toISOString().slice(0, 10)
+    : !(Date.parse(deadline) > now.getTime()));
+  const open = posting.isListed === true && !deadlinePassed;
   return [
     `<h1>${escapeHtml(posting.title)}</h1>`,
     typeof organization.name === "string" ? `<p>${escapeHtml(organization.name)}</p>` : "",
@@ -317,7 +325,7 @@ export async function verifyPublicSource(input: {
   if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
   if (!new Set(["text/html", "application/xhtml+xml"]).has(fetched.contentType)) throw new PublicSourceFetchError("Source response is not HTML");
   const html = fetched.body.toString("utf8");
-  const inspection = inspectStaticVacancyHtml(isAshbyJobPage(fetched.finalUrl) ? ashbyPostingHtml(html) ?? html : html, input.expectedTitle, input.expectedCompany);
+  const inspection = inspectStaticVacancyHtml(isAshbyJobPage(fetched.finalUrl) ? ashbyPostingHtml(html, fetched.finalUrl, input.now) ?? html : html, input.expectedTitle, input.expectedCompany);
   return trustedPublicSourceReceiptSchema.parse({
     receipt_id: randomUUID(),
     authority: "server_direct_fetch",
