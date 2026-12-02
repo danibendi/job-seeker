@@ -89,8 +89,14 @@ function verifyPhoneNotifications(env) {
   } catch {
     return check("phone_notifications", "failed", "Sender keys are malformed or do not belong together");
   }
-  const contact = env.WEB_PUSH_CONTACT || env.JOB_SEEKER_APP_URL || env.COMPASS_APP_URL;
-  return check("phone_notifications", "passed", contact ? "Sender keys and a sender contact are configured" : "Sender keys are configured; set WEB_PUSH_CONTACT to give push services a contact");
+  // The app's own rule: the first mailto: address or https:// URL among these.
+  const contact = [env.WEB_PUSH_CONTACT, env.JOB_SEEKER_APP_URL, env.COMPASS_APP_URL].some((candidate) => {
+    const value = candidate?.trim();
+    if (!value) return false;
+    if (/^mailto:[^\s@]+@[^\s@]+$/i.test(value)) return true;
+    try { return new URL(value).protocol === "https:"; } catch { return false; }
+  });
+  return check("phone_notifications", "passed", contact ? "Sender keys and a sender contact are configured" : "Sender keys are configured; set WEB_PUSH_CONTACT to a mailto: address or https:// URL to give push services a contact");
 }
 
 async function verifyDatabase(env) {

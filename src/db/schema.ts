@@ -363,8 +363,6 @@ export const pushMessages = pgTable("push_messages", {
   category: varchar("category", { length: 40 }).notNull(),
   /** The search request whose summary waits for its role scores. */
   requestId: uuid("request_id"),
-  /** Only this device receives the message (Send a test). */
-  deviceId: uuid("device_id"),
   title: varchar("title", { length: 200 }),
   body: text("body"),
   url: varchar("url", { length: 500 }),

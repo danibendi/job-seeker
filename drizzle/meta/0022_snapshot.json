@@ -1,5 +1,5 @@
 {
-  "id": "3eb959e8-6b39-43dc-b8cd-0d10102df070",
+  "id": "0dbe9e59-19b1-40e6-80e4-779e23158e99",
   "prevId": "199b4737-55e0-4c1f-94a7-58adf6528ba3",
   "version": "7",
   "dialect": "postgresql",
@@ -3463,12 +3463,6 @@
         },
         "request_id": {
           "name": "request_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "device_id": {
-          "name": "device_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": false

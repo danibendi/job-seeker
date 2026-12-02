@@ -364,9 +364,10 @@ const handler = createMcpHandler((server) => {
     const notify = await getDb().transaction(async (tx) => {
       const [previous] = await tx.select({ findings: watchlistItems.lastFindingsMd }).from(watchlistItems).where(eq(watchlistItems.id, input.id)).limit(1).for("update");
       if (!previous) return false;
-      await tx.update(watchlistItems).set({ lastCheckedAt: new Date(), lastFindingsMd: input.findings_md }).where(eq(watchlistItems.id, input.id));
+      const checkedAt = new Date();
+      await tx.update(watchlistItems).set({ lastCheckedAt: checkedAt, lastFindingsMd: input.findings_md }).where(eq(watchlistItems.id, input.id));
       const news = input.has_news !== false && input.findings_md.trim() !== "" && input.findings_md.trim() !== (previous.findings ?? "").trim();
-      if (news) await queueWatchlistNotification(tx, input.id, input.findings_md);
+      if (news) await queueWatchlistNotification(tx, input.id, input.findings_md, checkedAt);
       return news;
     });
     if (notify) scheduleNotificationDispatch();

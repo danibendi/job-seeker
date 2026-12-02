@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { getDb } from "@/db";
-import { activityLog, agentTasks, companies, cvTailorings, jobs, notificationPreferences, pushDevices, pushMessages, requests, watchlistItems } from "@/db/schema";
+import { activityLog, agentTasks, companies, cvTailorings, eventsOutbox, jobs, notificationPreferences, pushDevices, pushMessages, requests, watchlistItems } from "@/db/schema";
 import {
   afterDelivery,
   ALL_NOTIFICATION_SWITCHES,
@@ -97,11 +97,15 @@ export async function queueTailoringNotification(store: Store, tailoringId: stri
   await queue(store, `tailoring:${row.jobId}:${digest}`, tailoringNotification(tailoringId, row.changes.length, { title: row.title, company: row.company }));
 }
 
-export async function queueWatchlistNotification(store: Store, itemId: string, findingsMd: string) {
+/**
+ * One message per accepted change of findings. The caller has already compared
+ * them with the previous findings under a row lock, so the key names this check:
+ * findings that change back to an earlier text are news again.
+ */
+export async function queueWatchlistNotification(store: Store, itemId: string, findingsMd: string, checkedAt: Date) {
   const [item] = await store.select({ label: watchlistItems.label }).from(watchlistItems).where(eq(watchlistItems.id, itemId)).limit(1);
   if (!item || !findingsMd.trim()) return;
-  const digest = createHash("sha256").update(findingsMd.trim()).digest("hex").slice(0, 24);
-  await queue(store, `watchlist:${itemId}:${digest}`, watchlistNotification(item.label, findingsMd));
+  await queue(store, `watchlist:${itemId}:${checkedAt.toISOString()}`, watchlistNotification(item.label, findingsMd));
 }
 
 /** Work the owner asked for reports problems; a failing evaluation shows in its search. */
@@ -165,9 +169,15 @@ async function deliverTo(devices: Device[], message: ComposedNotification, tag?:
       console.warn("[notifications] the push service refused a message", { status: result.status, removed: result.gone });
     }
   });
+  // Bookkeeping only. A failure here must not hide which devices already accepted
+  // the message, or a later dispatch would send it to them again.
   const db = getDb();
-  if (gone.length) await db.delete(pushDevices).where(inArray(pushDevices.id, gone));
-  if (delivered.length) await db.update(pushDevices).set({ lastDeliveredAt: new Date() }).where(inArray(pushDevices.id, delivered));
+  try {
+    if (gone.length) await db.delete(pushDevices).where(inArray(pushDevices.id, gone));
+    if (delivered.length) await db.update(pushDevices).set({ lastDeliveredAt: new Date() }).where(inArray(pushDevices.id, delivered));
+  } catch (error) {
+    console.warn("[notifications] could not update device records after a send", { code: safeCode(error) });
+  }
   return { delivered, gone, transient };
 }
 
@@ -198,15 +208,14 @@ export async function dispatchNotifications(options: { now?: Date; fetcher?: typ
   const clock = () => options.now ?? new Date();
   const started = Date.now();
   await db.delete(pushMessages).where(lt(pushMessages.sentAt, new Date(clock().getTime() - KEEP_SENT_MS)));
-  let context: { switches: NotificationSwitches; devices: Device[] } | null = null;
   let sent = 0;
   let waiting = 0;
   for (let count = 0; count < BATCH && Date.now() - started < DISPATCH_BUDGET_MS; count += 1) {
     const now = clock();
     const message = await claimNext(db, now);
     if (!message) break;
-    context ??= { switches: await readSwitches(db), devices: await db.select().from(pushDevices) };
-    const { switches, devices } = context;
+    // Read again for every message, so a device turned off meanwhile gets nothing more.
+    const [switches, devices] = await Promise.all([readSwitches(db), db.select().from(pushDevices)]);
     const finish = (values: Partial<Message>) => db.update(pushMessages).set(values).where(and(eq(pushMessages.id, message.id), eq(pushMessages.claimedAt, now)));
     let composed: ComposedNotification | null;
     if (message.category === "search" && !message.title) {
@@ -225,10 +234,11 @@ export async function dispatchNotifications(options: { now?: Date; fetcher?: typ
       await finish({ sentAt: now });
       continue;
     }
-    const owed = (message.deviceId
-      ? devices.filter((device) => device.id === message.deviceId)
-      : devices.filter((device) => deviceReceives(device.scope, composed.category, switches)))
-      .filter((device) => !message.deliveredTo.includes(device.id));
+    // A device hears only of events after it was turned on, and a retry goes only to
+    // devices that have not received the message yet.
+    const owed = devices.filter((device) => device.createdAt <= message.createdAt
+      && deviceReceives(device.scope, composed.category, switches)
+      && !message.deliveredTo.includes(device.id));
     const outcome = await deliverTo(owed, composed, undefined, options.fetcher);
     const next = afterDelivery({ attempts: message.attempts, deliveredTo: message.deliveredTo }, outcome, now);
     await finish({
@@ -279,8 +289,16 @@ export async function otherDeviceCount(store: Store, endpoint: string) {
   return row?.count ?? 0;
 }
 
-/** Signing out stops messages to the browser that signed out. */
+/**
+ * Signing out stops messages to the browser that signed out. The id comes from
+ * that browser's own httpOnly cookie; removal only ever reduces notifications.
+ */
 export async function removeDeviceById(id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return;
-  await getDb().delete(pushDevices).where(eq(pushDevices.id, id));
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return;
+  await getDb().transaction(async (tx) => {
+    const removed = await tx.delete(pushDevices).where(eq(pushDevices.id, id)).returning({ id: pushDevices.id });
+    if (!removed.length) return;
+    await tx.insert(eventsOutbox).values({ type: "notification_device_removed", payload: { reason: "signed_out" } });
+    await tx.insert(activityLog).values({ actor: "owner", type: "notification_device_removed", payload: { reason: "signed_out" }, message: "Turned off notifications for a device that signed out." });
+  });
 }

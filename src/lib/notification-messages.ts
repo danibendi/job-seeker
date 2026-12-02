@@ -46,11 +46,21 @@ export function clip(text: string, max: number) {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,.;:–-]+$/, "")}…`;
 }
 
+/** Removes emphasis and code-span markers, keeping identifiers such as ERR_CONNECTION_RESET intact. */
+function plainText(line: string) {
+  return line.split(/(`[^`]*`)/).map((part) => part.startsWith("`") && part.endsWith("`") && part.length > 1
+    ? part.slice(1, -1)
+    : part
+      .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+      .replace(/(^|[^\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])/g, "$1$2")
+      .replace(/(^|[^\w])_(?=\S)(.+?)(?<=\S)_(?!\w)/g, "$1$2")).join("");
+}
+
 /** The first meaningful line of Markdown, without list or quote markers; a heading only when nothing else is there. */
 export function firstLine(markdown: string) {
   const lines = markdown.split(/\r?\n/).map((raw) => ({
     heading: /^\s*#{1,6}\s/.test(raw),
-    text: raw.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|>\s*|\d+[.)]\s+)/, "").replace(/[*_`]/g, "").trim(),
+    text: plainText(raw.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|>\s*|\d+[.)]\s+)/, "")).trim(),
   })).filter((line) => line.text);
   return (lines.find((line) => !line.heading) ?? lines[0])?.text ?? "";
 }
@@ -80,12 +90,12 @@ export function searchNotification(found: readonly FoundRole[], switches: Pick<N
   }
   if (!switches.dailySummary) return null;
   if (!roles.length) return { category: "summary", title: "Search finished: no new roles", body: null, url: "/pipeline?stage=sourced" };
-  return {
-    category: "summary",
-    title: `Search finished: ${plural(roles.length, "new role")}`,
-    body: clip(`Best fit: ${roleLabel(roles[0])}.`, 180),
-    url: "/pipeline?stage=sourced",
-  };
+  const [first] = roles;
+  // "Best fit" only when a score supports it; scoring may still be unfinished.
+  const body = first.fitScore === null
+    ? `${roleLabel(first)}${roles.length > 1 ? ` and ${roles.length - 1} more` : ""}.`
+    : `Best fit: ${roleLabel(first)}.`;
+  return { category: "summary", title: `Search finished: ${plural(roles.length, "new role")}`, body: clip(body, 180), url: "/pipeline?stage=sourced" };
 }
 
 export function answerNotification(assistantLabel: string, question: string, jobId: string | null): ComposedNotification {

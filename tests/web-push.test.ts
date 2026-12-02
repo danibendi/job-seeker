@@ -43,8 +43,9 @@ describe("web push", () => {
     expect(verify("sha256", Buffer.from(`${head}.${claims}`), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"))).toBe(true);
   });
 
-  it("treats missing or malformed keys as not set up", () => {
+  it("treats missing, malformed or mismatched keys as not set up", () => {
     expect(vapidConfig({})).toBeNull();
+    expect(vapidConfig({ WEB_PUSH_VAPID_PUBLIC_KEY: senderKeys().WEB_PUSH_VAPID_PUBLIC_KEY, WEB_PUSH_VAPID_PRIVATE_KEY: senderKeys().WEB_PUSH_VAPID_PRIVATE_KEY })).toBeNull();
     expect(vapidConfig({ WEB_PUSH_VAPID_PUBLIC_KEY: "abc", WEB_PUSH_VAPID_PRIVATE_KEY: "def" })).toBeNull();
     expect(vapidConfig({ ...senderKeys(), JOB_SEEKER_APP_URL: "https://jobs.example.net/path" })?.subject).toBe("https://jobs.example.net");
     expect(vapidConfig({ ...senderKeys(), JOB_SEEKER_APP_URL: "http://localhost:3000" })?.subject).toBeNull();

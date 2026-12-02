@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS "push_messages" (
 	"message_key" varchar(240) NOT NULL,
 	"category" varchar(40) NOT NULL,
 	"request_id" uuid,
-	"device_id" uuid,
 	"title" varchar(200),
 	"body" text,
 	"url" varchar(500),

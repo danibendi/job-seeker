@@ -30,7 +30,7 @@ Do not collapse these into one deployment token. A worker should receive only it
 
 ## Phone notifications
 
-A device that turns notifications on stores its browser push endpoint and encryption keys in `push_devices`. The endpoint is a delivery capability, so it is never logged or shown; the app accepts only the browser vendors' push services as endpoints, which keeps a stored address from making the server call anywhere else. Each message is encrypted for its device before it leaves the app, so the push service sees only ciphertext. Messages name roles, companies, questions and short error lines, and a tap opens only a page inside the app. Only a signed-in browser can register, change or remove a device; signing out removes the browser's own registration.
+A device that turns notifications on stores its browser push endpoint and encryption keys in `push_devices`. The endpoint is a delivery capability, so it is never logged or shown; the app accepts only the browser vendors' push services as endpoints, which keeps a stored address from making the server call anywhere else. Each message is encrypted for its device before it leaves the app, so the push service sees only ciphertext. Messages name roles, companies, questions and short error lines, and a tap opens only a page inside the app. Only a signed-in browser can register or change a device. Signing out removes the browser's own registration, found through its httpOnly device cookie, even when the session has already expired; the cookie is kept if removal fails so the next sign-out can retry.
 
 ## Reports and logs
 

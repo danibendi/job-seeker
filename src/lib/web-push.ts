@@ -78,6 +78,11 @@ export function vapidConfig(env: Environment = process.env): VapidConfig | null 
     const point = decodeBase64Url(publicKey);
     const scalar = decodeBase64Url(privateKey);
     if (point.length !== 65 || point[0] !== 0x04 || scalar.length < 30 || scalar.length > 32) return null;
+    // Importing does not check that the two keys belong together. A mismatched pair
+    // would sign with one key and advertise the other, so every send would fail.
+    const pair = createECDH("prime256v1");
+    pair.setPrivateKey(Buffer.concat([Buffer.alloc(32 - scalar.length), scalar]));
+    if (!pair.getPublicKey().equals(point)) return null;
     const key = createPrivateKey({
       format: "jwk",
       key: {

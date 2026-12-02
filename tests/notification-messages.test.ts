@@ -47,6 +47,10 @@ describe("search notifications", () => {
     expect(searchNotification([], { ...off, dailySummary: true })).toEqual({ category: "summary", title: "Search finished: no new roles", body: null, url: "/pipeline?stage=sourced" });
   });
 
+  it("does not call an unscored role the best fit", () => {
+    expect(searchNotification([role("a", null, "Design Lead"), role("b", null)], { ...off, dailySummary: true })?.body).toBe("Design Lead at Northstar Loom Labs and 1 more.");
+  });
+
   it("sends nothing when neither switch applies", () => {
     expect(searchNotification([role("a", 92)], off)).toBeNull();
     expect(searchNotification([role("a", 70)], { ...off, highFitJobs: true })).toBeNull();
@@ -77,6 +81,8 @@ describe("other notifications", () => {
     expect(clip("a  b\n c", 20)).toBe("a b c");
     expect(clip("word ".repeat(40), 30).length).toBeLessThanOrEqual(30);
     expect(firstLine("\n\n> quoted *text*")).toBe("quoted text");
+    expect(firstLine("- Timed out with ERR_CONNECTION_RESET on __main__ and `snake_case_id`")).toBe("Timed out with ERR_CONNECTION_RESET on main and snake_case_id");
+    expect(firstLine("_New_ role at **Northstar**, see `__init__`")).toBe("New role at Northstar, see __init__");
   });
 });
 
