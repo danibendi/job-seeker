@@ -65,6 +65,20 @@ class WorkerCheckReportTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["taskKinds"], ["question", "search", "cv_tailor", "linkedin_evaluate", "search_review"])
 
+    def test_search_review_is_accepted_only_for_codex(self) -> None:
+        for executor, variable in (("hermes", "COMPASS_HERMES_TASK_KINDS"), ("api", "COMPASS_API_TASK_KINDS")):
+            env = {
+                "COMPASS_APP_URL": "https://job-seeker.example",
+                "COMPASS_WORKER_TOKEN": "synthetic-worker-token-with-enough-length",
+                "COMPASS_WORKER_EXECUTOR": executor,
+                variable: "question,search_review",
+            }
+            with self.subTest(executor=executor), mock.patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+                with self.assertLogs(level="ERROR") as logged:
+                    code = main(["--check", "--json"])
+                self.assertEqual(code, 2)
+                self.assertIn("search_review runs only on Codex", "\n".join(logged.output))
+
 
 if __name__ == "__main__":
     unittest.main()

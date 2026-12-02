@@ -58,12 +58,16 @@ def _tool_allowlist(name: str) -> tuple[str, ...]:
     return tools
 
 
-def _task_kinds(name: str, default: str) -> tuple[str, ...]:
+def _task_kinds(name: str, default: str, *, search_review: bool = False) -> tuple[str, ...]:
+    """Parse a claim filter. Only the Codex executor runs search reviews."""
+
     raw = os.environ.get(name, default)
     kinds = tuple(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
-    allowed = {"question", "search", "linkedin_evaluate", "cv_tailor", "search_review"}
+    allowed = {"question", "search", "linkedin_evaluate", "cv_tailor"} | ({"search_review"} if search_review else set())
     if not kinds or any(kind not in allowed for kind in kinds):
-        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, cv_tailor, and/or search_review")
+        if search_review:
+            raise ValueError(f"{name} must contain question, search, linkedin_evaluate, cv_tailor, and/or search_review")
+        raise ValueError(f"{name} must contain question, search, linkedin_evaluate, and/or cv_tailor (search_review runs only on Codex)")
     return kinds
 
 
@@ -130,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
             # Named explicitly: the app sends opt-in kinds such as search_review
             # only to workers that ask for them.
             configured_kinds = _task_kinds(
-                "COMPASS_CODEX_TASK_KINDS", "question,search,cv_tailor,linkedin_evaluate,search_review"
+                "COMPASS_CODEX_TASK_KINDS", "question,search,cv_tailor,linkedin_evaluate,search_review",
+                search_review=True,
             )
         client = CompassClient(
             app_url, token, timeout_seconds=timeout, task_kinds=configured_kinds,
