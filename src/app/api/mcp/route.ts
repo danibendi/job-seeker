@@ -251,7 +251,7 @@ const handler = createMcpHandler((server) => {
         analysisError: null,
         recommendedCvVariantId: null,
         // A check of the old posting says nothing about the corrected one; an in-flight check is discarded.
-        ...(current.url !== input.canonical_url || current.title !== input.title ? { postingCheckedAt: null, postingCheckResult: null, postingCheckClaimedAt: null } : {}),
+        ...resetPostingCheckIfChanged(input.title, input.canonical_url),
       }).where(eq(jobs.id, input.job_id));
       await tx.insert(activityLog).values({
         actor: "assistant",
