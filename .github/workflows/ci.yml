@@ -37,3 +37,53 @@ jobs:
           AUTH_PASSWORD_HASH: $2b$12$00000000000000000000000000000000000000000000000000000
           SESSION_SECRET: ci-only-session-secret-with-at-least-32-characters
           COMPASS_WORKERS_JSON: "[]"
+
+  # Drizzle applies every pending migration in one transaction, so a fresh
+  # database exercises combinations an upgraded install never sees. Run the
+  # oldest supported PostgreSQL and the newest, since their enum rules differ.
+  migrate-empty-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        postgres: ["15", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_USER: ci
+          # A throwaway container: trust keeps a password out of the URL below.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: job_seeker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d job_seeker"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci@127.0.0.1:5432/job_seeker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run db:migrate
+      # A second run must find nothing left to apply: a reapplied migration
+      # would add a ledger row, so the ledger must match the journal exactly.
+      - run: npm run db:migrate
+      - name: Check every migration is recorded once
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import postgres from "postgres";
+            const expected = JSON.parse(readFileSync("drizzle/meta/_journal.json", "utf8")).entries.length;
+            const sql = postgres(process.env.DATABASE_URL, { max: 1 });
+            const [row] = await sql`select count(*)::int as applied, count(distinct created_at)::int as distinct_applied from drizzle.__drizzle_migrations`;
+            await sql.end();
+            console.log(`expected ${expected}, applied ${row.applied}, distinct ${row.distinct_applied}`);
+            if (row.applied !== expected || row.distinct_applied !== expected) process.exit(1);
+          '
