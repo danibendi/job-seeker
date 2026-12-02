@@ -68,6 +68,8 @@ const tailoringChangeSchema = z.object({ id: z.string().min(1), section: z.strin
 /**
  * A posting check of another title or URL says nothing about the one being written. Decided inside the
  * UPDATE against the row's stored values, so a concurrent correction and check cannot leave a stale result.
+ * The written posting also starts its own open history: the assistant writes it from the posting it has
+ * just read, so it counts as seen open now, and the 30-day rule never judges it by the old posting's date.
  */
 function resetPostingCheckIfChanged(title: string, url: string) {
   const changed = sql`(${jobs.title} is distinct from ${title} or ${jobs.url} is distinct from ${url})`;
@@ -75,6 +77,7 @@ function resetPostingCheckIfChanged(title: string, url: string) {
     postingCheckedAt: sql`case when ${changed} then null else ${jobs.postingCheckedAt} end`,
     postingCheckResult: sql`case when ${changed} then null else ${jobs.postingCheckResult} end`,
     postingCheckClaimedAt: sql`case when ${changed} then null else ${jobs.postingCheckClaimedAt} end`,
+    postingSeenOpenAt: sql`case when ${changed} then now() else ${jobs.postingSeenOpenAt} end`,
   };
 }
 async function ownerSettings() {
