@@ -101,6 +101,12 @@ function requestErrorUnlessSaved(error: string | null) {
 function requestUpdatedUnlessSaved(now: Date) {
   return sql`case when ${SAVED_OUTCOME} then ${requests.updatedAt} else ${now.toISOString()}::timestamptz end`;
 }
+/**
+ * A new search waits up to this long for the app's posting re-check (src/lib/posting-checks.ts),
+ * so it starts from the checked list. The re-check releases it as soon as it ends; if that
+ * run never finishes, the search still starts after the hold.
+ */
+export const SEARCH_POSTING_CHECK_HOLD_MS = 60_000;
 const DEFAULT_EXECUTION_SETTINGS = {
   id: WORKSPACE_ID,
   searchExecutor: "unassigned",
@@ -266,6 +272,7 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
       dedupeKey: input.dedupeKey ?? `${input.purpose}:${randomUUID()}`,
       payload,
       scheduledFor: input.scheduledFor,
+      availableAt: new Date(Date.now() + SEARCH_POSTING_CHECK_HOLD_MS),
     });
     await emitTaskEvent(
       store,

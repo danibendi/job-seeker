@@ -17,6 +17,8 @@ import { formatDate, formatShortDate, formatTime, humanize } from "@/lib/format"
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
+// Search now runs the posting re-check after responding, inside this limit.
+export const maxDuration = 60;
 
 const TABS = [
   { id: "tasks", label: "Tasks" },
