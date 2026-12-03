@@ -285,8 +285,8 @@ export function comparableTitle(value: string) {
 
 /** Whether a saved job's employer is the Watchlist site's: its name in the site's label or address. */
 const JOB_SYSTEM_DOMAINS = ["greenhouse.io", "lever.co", "ashbyhq.com"];
-const GENERIC_HOST_LABELS = new Set(["www", "careers", "career", "jobs", "job", "apply", "boards", "board", "hire", "hiring", "recruiting", "talent", "work",
-  "com", "org", "net", "co", "io", "ac", "gov", "edu"]);
+const GENERIC_HOST_LABELS = new Set(["www", "careers", "career", "jobs", "job", "apply", "boards", "board", "hire", "hiring", "recruiting", "talent", "work"]);
+const SECOND_LEVEL_LABELS = new Set(["co", "com", "org", "net", "ac", "gov", "edu"]);
 
 /**
  * The parts of a Watchlist address that can name its employer: the board name on
@@ -300,8 +300,14 @@ function addressEmployerParts(raw: string) {
     const host = new URL(raw).hostname.toLowerCase();
     // A job-board provider's address without a recognisable board names no employer.
     if (JOB_SYSTEM_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return [];
-    const labels = host.split(".").slice(0, -1);
-    return labels.map((label) => label.replace(/[^a-z0-9]/g, "")).filter((label) => label && !GENERIC_HOST_LABELS.has(label));
+    const all = host.split(".").map((label) => label.replace(/[^a-z0-9]/g, ""));
+    // Without the top-level domain, and a second level such as "co" in co.uk.
+    let labels = all.slice(0, -1);
+    if (labels.length > 1 && (all.at(-1) ?? "").length === 2 && SECOND_LEVEL_LABELS.has(labels.at(-1) ?? "")) labels = labels.slice(0, -1);
+    // The site's own domain name always counts, even a generic-looking one ("talent.example");
+    // only the subdomains in front of it are dropped when generic ("careers.acme.example").
+    const domain = labels.at(-1);
+    return [...labels.slice(0, -1).filter((label) => label && !GENERIC_HOST_LABELS.has(label)), ...(domain ? [domain] : [])];
   } catch {
     return [];
   }
