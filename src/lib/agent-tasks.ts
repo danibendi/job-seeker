@@ -435,7 +435,9 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
     if (claimed) {
       const window = candidate.payload.windowSeconds;
       const windowSeconds = typeof window === "number" && Number.isInteger(window) && window > 0 && window <= 1_800 ? window : 1_800;
-      await startSigninCleanup(store, candidate.id, signinCleanupDeadline(now, windowSeconds), now);
+      // From the grant time the worker sees as startedAt, which bounds its allocation.
+      const grantedAt = claimed.task.startedAt ?? now;
+      await startSigninCleanup(store, candidate.id, signinCleanupDeadline(grantedAt, windowSeconds), grantedAt);
     }
     return claimed;
   }
@@ -447,7 +449,7 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
  * claimed while LinkedIn is not connected runs its other sources and opens no
  * hosted browser; one with no other source is cancelled.
  */
-async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date) {
+async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date, options: { dryRun?: boolean } = {}) {
   if (candidate.kind !== "search") return { payload };
   // Start from the sources the search asked for, so a retry after the owner
   // reconnects reads LinkedIn again.
@@ -461,6 +463,7 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
   const base = { ...rest, requestedSources: requested, sources: admission.sources, ...(execution ? { execution: { ...execution, sources: admission.sources } } : {}) };
   if (!admission.skipped) return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt } } };
   if (!admission.sources.length) {
+    if (options.dryRun) return { payload: { ...base, linkedinSkipped: admission.skipped } };
     const message = admission.skipped === "signed_out"
       ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
       : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
@@ -595,16 +598,31 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         input.kinds ? inArray(agentTasks.kind, input.kinds) : undefined,
       )).orderBy(asc(agentTasks.availableAt), asc(agentTasks.createdAt)).limit(1).for("update", { skipLocked: true });
       if (!candidate) return { claim: null, pause: null };
-      try {
-        retainedBrowserUsage = retainLinkedinBrowserAttempts(candidate);
-      } catch (error) {
+      const holdForAccounting = async (error: unknown) => {
         const message = error instanceof Error ? error.message : "LinkedIn browser accounting needs verification";
         await store.update(agentTasks).set({ status: "waiting_for_user", lastError: message, updatedAt: now })
-          .where(eq(agentTasks.id, candidate.id));
-        if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
-          .where(eq(requests.id, candidate.requestId));
-        await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
+          .where(eq(agentTasks.id, candidate!.id));
+        if (candidate!.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
+          .where(eq(requests.id, candidate!.requestId));
+        await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate!.id, kind: candidate!.kind }, message);
+      };
+      try {
+        // Receipts are always verified here; the LinkedIn spend ceiling applies
+        // only when this claim admits LinkedIn (checked after admission).
+        retainedBrowserUsage = retainLinkedinBrowserAttempts(candidate, { enforceBudget: false });
+      } catch (error) {
+        await holdForAccounting(error);
         continue;
+      }
+      const preview = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now, { dryRun: true });
+      const readsLinkedin = Array.isArray(preview?.payload.sources) && preview.payload.sources.includes("linkedin");
+      if (readsLinkedin) {
+        try {
+          retainLinkedinBrowserAttempts(candidate);
+        } catch (error) {
+          await holdForAccounting(error);
+          continue;
+        }
       }
       const admitted = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now);
       if (!admitted) continue;
@@ -693,8 +711,14 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       }
     }
 
-    // finish_linkedin_signin records the outcome first; a completion without it ends the session.
-    await endSigninForTask(store, current, "failed", now);
+    // finish_linkedin_signin records the outcome first. A completion without
+    // one is a failed sign-in, never a success.
+    if (current.kind === "linkedin_signin") {
+      const connection = await readLinkedinConnection(store);
+      if (connection?.signinTaskId !== current.id || connection.signinOutcome === null) {
+        return { task: await failAgentTask(taskId, grant, "The worker finished without reporting the LinkedIn sign-in.", { retryable: false, now }, store), replayed: false };
+      }
+    }
     let storedResult = result;
     let tailoring: ReturnType<typeof cvTailoringOutcome> = null;
     if (current.kind === "cv_tailor") {

@@ -53,17 +53,23 @@ export type LinkedinCard = { state: LinkedinCardState; assistantLabel: string };
 
 /** The Settings card's state. Returns null while LinkedIn is not a search source. */
 export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | null> {
+  if (!hasDatabase()) return null;
   const execution = await getAgentExecutionSettings();
   if (!execution.searchSources.includes("linkedin")) return null;
   await eraseExpiredSigninLink(getDb());
   return getDb().transaction(async (tx) => {
     await settleStaleSignin(tx, now);
-    const [row, workspace, [read]] = await Promise.all([
-      readLinkedinConnection(tx),
+    const [workspace, [read]] = await Promise.all([
       getWorkspace(tx),
       tx.select({ at: sql<Date | null>`max(${linkedinSearchPages.createdAt})`.mapWith(linkedinSearchPages.createdAt) }).from(linkedinSearchPages),
     ]);
-    const task = await signinTask(tx, row?.signinTaskId ?? null);
+    // The connection and its task in one statement, so a finish committed in
+    // between cannot leave an old link beside a still-running task.
+    const [joined] = await tx.select({ row: linkedinConnection, taskId: agentTasks.id, taskStatus: agentTasks.status, taskLease: agentTasks.leaseExpiresAt })
+      .from(linkedinConnection).leftJoin(agentTasks, eq(agentTasks.id, linkedinConnection.signinTaskId))
+      .where(eq(linkedinConnection.id, WORKSPACE_ID)).limit(1);
+    const row = joined?.row ?? null;
+    const task = joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease } : null;
     // Decide visibility at the end of the reads, not when the request began.
     return { state: linkedinCardState({ row, task, lastReadAt: read?.at ?? null, now: new Date() }), assistantLabel: workspace.assistantLabel };
   });

@@ -77,7 +77,7 @@ export type LinkedinCardState =
   | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date }
   | { kind: "connected"; accountName: string; lastReadAt: Date | null }
   | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean }
-  | { kind: "window_closed"; closedAt: Date };
+  | { kind: "window_closed"; closedAt: Date; settling?: boolean };
 
 /** True while the sign-in session's task can still produce or use a link. */
 export function signinSessionActive(row: LinkedinConnectionRow | null, task: SigninTaskRef | null) {
@@ -101,6 +101,10 @@ export function linkedinCardState(input: { row: LinkedinConnectionRow | null; ta
   const link = visibleSigninLink(row, task, now);
   if (link) return { kind: "ready", ...link };
   if (signinSessionActive(row, task) && task) {
+    // An opened window that has passed, while the worker stops the browser and reports.
+    if (row?.signinReadyAt && row.signinExpiresAt && row.signinExpiresAt <= now) {
+      return { kind: "window_closed", closedAt: row.signinExpiresAt, settling: true };
+    }
     // A queued request past its deadline is expired by the reader before it gets here.
     return { kind: "opening", taskId: task.id };
   }

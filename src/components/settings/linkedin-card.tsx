@@ -46,7 +46,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
     }
   })();
   return <section className="card card-pad settings-card li-card" id="linkedin" aria-labelledby="linkedin-heading">
-    <TaskRefresh active={state.kind === "opening" || state.kind === "ready"} intervalMs={4_000} />
+    <TaskRefresh active={state.kind === "opening" || state.kind === "ready" || (state.kind === "window_closed" && state.settling === true)} intervalMs={4_000} />
     <LinkedinCardAnchor />
     <h2 id="linkedin-heading">LinkedIn</h2>
     <div aria-live="polite"><div className="li-body" data-kind={state.kind}>

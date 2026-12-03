@@ -131,7 +131,8 @@ class CloudBrowser:
         value = self.request("POST", "/browsers", {
             "profileId": self.profile_id, "timeout": self.minutes,
             "proxyCountryCode": self.country, "enableRecording": False, "solveCaptchas": False,
-            "metadata": {"purpose": "compass-linkedin-signin" if self.allow_resizing else "compass-linkedin"},
+            "metadata": {"purpose": "compass-linkedin-signin" if self.allow_resizing else "compass-linkedin",
+                         "profile": str(self.profile_id)},
             **({"allowResizing": True} if self.allow_resizing else {}),
         })
         if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value["id"]):
@@ -146,41 +147,51 @@ class CloudBrowser:
         monotonic_deadline, wall_deadline = self.allocate_by
         return time.monotonic() <= monotonic_deadline and time.time() <= wall_deadline
 
-    def _active_browsers(self):
-        """Every running browser on the account, or CloudLifecycleUncertain when the list is incomplete.
+    def _active_browser_page_set(self):
+        """One full read of the provider's running browsers, or None when it changed while read."""
+        found, seen, total_seen, page = [], set(), None, 1
+        while page <= 20:
+            try:
+                value = self.request("GET", f"/browsers?pageSize=100&pageNumber={page}&filterBy=active")
+            except BrowserError:
+                raise CloudLifecycleUncertain("Could not list the provider's running browsers; inspect it before another sign-in") from None
+            items = value.get("items") if isinstance(value, dict) else None
+            total = value.get("totalItems") if isinstance(value, dict) else None
+            if not isinstance(items, list) or type(total) is not int or total < 0:
+                raise CloudLifecycleUncertain("The provider returned an unreadable browser list; inspect it before another sign-in")
+            ids = [item.get("id") if isinstance(item, dict) else None for item in items]
+            if any(not isinstance(item_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item_id) for item_id in ids):
+                raise CloudLifecycleUncertain("The provider returned a browser without a usable ID; inspect it before another sign-in")
+            if ((total_seen is not None and total != total_seen) or len(set(ids)) != len(ids)
+                    or any(item_id in seen for item_id in ids)):
+                return None
+            total_seen = total
+            seen.update(ids)
+            found.extend(items)
+            if len(found) >= total:
+                return found
+            if not items:
+                return None
+            page += 1
+        return None
 
-        A list that changes while it is read (a different total or a repeated
-        ID) is read again from the start, at most three times.
+    def _active_browsers(self):
+        """Every running browser on the account, confirmed by two identical full reads.
+
+        A paged list can shift between pages without changing its total, so
+        one read alone could miss an entry. Up to three attempts, else
+        CloudLifecycleUncertain.
         """
-        for _attempt in range(3):
-            found, seen, total_seen, page, stable = [], set(), None, 1, True
-            while page <= 20:
-                try:
-                    value = self.request("GET", f"/browsers?pageSize=100&pageNumber={page}&filterBy=active")
-                except BrowserError:
-                    raise CloudLifecycleUncertain("Could not list the provider's running browsers; inspect it before another sign-in") from None
-                items = value.get("items") if isinstance(value, dict) else None
-                total = value.get("totalItems") if isinstance(value, dict) else None
-                if not isinstance(items, list) or type(total) is not int or total < 0:
-                    raise CloudLifecycleUncertain("The provider returned an unreadable browser list; inspect it before another sign-in")
-                ids = [item.get("id") if isinstance(item, dict) else None for item in items]
-                if any(not isinstance(item_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item_id) for item_id in ids):
-                    raise CloudLifecycleUncertain("The provider returned a browser without a usable ID; inspect it before another sign-in")
-                if ((total_seen is not None and total != total_seen) or len(set(ids)) != len(ids)
-                        or any(item_id in seen for item_id in ids)):
-                    stable = False
-                    break
-                total_seen = total
-                seen.update(ids)
-                found.extend(items)
-                if len(found) >= total:
-                    return found
-                if not items:
-                    stable = False
-                    break
-                page += 1
-            if stable:
-                break
+        previous = None
+        for _attempt in range(4):
+            current = self._active_browser_page_set()
+            if current is None:
+                previous = None
+                continue
+            ids = {item["id"] for item in current}
+            if previous is not None and ids == previous[0]:
+                return current
+            previous = (ids, current)
         raise CloudLifecycleUncertain("The provider's browser list kept changing or was incomplete; inspect it before another sign-in")
 
     def stop_leftover_signins(self, control=None):
@@ -200,10 +211,18 @@ class CloudBrowser:
 
         authorized()
         for item in self._active_browsers():
-            if not isinstance(item, dict) or item.get("profileId") != self.profile_id or item.get("status") == "stopped":
+            if item.get("status") == "stopped":
                 continue
             metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
             if metadata.get("purpose") != "compass-linkedin-signin":
+                continue
+            # The provider reports profileId; our own browsers also carry the
+            # profile in their metadata. A sign-in browser with neither cannot
+            # be ruled out, so it is not skipped silently.
+            profiles = {value for value in (item.get("profileId"), metadata.get("profile")) if isinstance(value, str) and value}
+            if not profiles:
+                raise CloudLifecycleUncertain("A sign-in browser on the account names no profile; inspect it before another sign-in", item.get("id"))
+            if self.profile_id not in profiles:
                 continue
             browser_id = item.get("id")
             try:

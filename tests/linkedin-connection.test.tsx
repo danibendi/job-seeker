@@ -75,6 +75,11 @@ describe("LinkedIn card state", () => {
     expect(state(row({ signinTaskId: TASK, signinOutcome: "failed" }))).toEqual({ kind: "not_connected", attemptFailed: true });
   });
 
+  it("shows a closed window, not opening, while the worker closes it", () => {
+    const passed = row({ signinTaskId: TASK, signinReadyAt: minutes(-31), signinExpiresAt: minutes(-1) });
+    expect(state(passed, running)).toEqual({ kind: "window_closed", closedAt: minutes(-1), settling: true });
+  });
+
   it("keeps a connected account when a switch attempt timed out", () => {
     expect(state(row({ status: "connected", accountName: "Alex Morgan", signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) })).kind).toBe("connected");
   });

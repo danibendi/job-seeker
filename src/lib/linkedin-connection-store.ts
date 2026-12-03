@@ -114,7 +114,10 @@ export async function openLinkedinSignin(task: TaskRow, input: { live_url: strin
   if (!inTime?.ok) throw new WorkerHttpError("This LinkedIn sign-in request has expired", 409);
   if (!isAllowedSigninLink(input.live_url)) throw new WorkerHttpError("The sign-in link must be the provider's HTTPS live view", 400);
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + signinWindowSeconds() * 1_000);
+  // The session's own window, fixed when it was requested; a later setting applies to new sessions.
+  const requested = task.payload.windowSeconds;
+  const windowSeconds = typeof requested === "number" && Number.isInteger(requested) && requested >= 60 && requested <= 1_800 ? requested : signinWindowSeconds();
+  const expiresAt = new Date(now.getTime() + windowSeconds * 1_000);
   await tx.update(linkedinConnection).set({ signinLiveUrl: input.live_url, signinReadyAt: now, signinExpiresAt: expiresAt, updatedAt: now })
     .where(eq(linkedinConnection.id, WORKSPACE_ID));
   return { expires_at: expiresAt.toISOString(), window_seconds: Math.round((expiresAt.getTime() - now.getTime()) / 1_000) };

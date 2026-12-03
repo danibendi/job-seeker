@@ -165,8 +165,8 @@ class LinkedInSignin:
                 auth = browser.command("probe")
                 identity = single_identity(auth)
                 if identity is None and left_sign_in(auth) and desktop_checks < MAX_DESKTOP_CHECKS:
-                    desktop_checks += 1
                     auth = browser.command("desktop")
+                    desktop_checks += 1  # Only a completed check uses one up.
                     identity = single_identity(auth)
                     if identity is None and not (isinstance(auth, dict) and auth.get("authenticated")):
                         browser.command("login")

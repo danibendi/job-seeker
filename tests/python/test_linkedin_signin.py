@@ -316,13 +316,25 @@ class SignedOutSearchTest(unittest.TestCase):
         class Assistant:
             def run(self, claim, control):
                 self.sources = claim.task["payload"]["sources"]
-                return AdapterResult(status="waiting_for_user", summary="LinkedIn coverage remains blocked.", cleanup_confirmed=True)
+                return AdapterResult(status="waiting_for_user", summary="LinkedIn coverage remains blocked.", cleanup_confirmed=True,
+                                     result={"assistant_reported": True})
 
         assistant = Assistant()
         result = self.routing(assistant).run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
         self.assertEqual(assistant.sources, ["public"])
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(result.result["public_web"]["status"], "blocked")
+
+    def test_a_runtime_wait_for_the_owner_is_kept(self):
+        from scripts.compass_worker.runner import AdapterResult
+
+        class Hermes:
+            def run(self, claim, control):
+                # For example a Hermes card in review: the owner must act on it.
+                return AdapterResult(status="waiting_for_user", summary="Hermes card needs review.", cleanup_confirmed=True)
+
+        result = self.routing(Hermes()).run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        self.assertEqual(result.status, "waiting_for_user")
 
     def test_no_public_budget_left_still_finishes_a_signed_out_search(self):
         claim = self.search_claim(["linkedin", "public"])
@@ -463,10 +475,11 @@ class LinkedInAccountTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_a_list_that_changes_while_read_is_read_again(self):
+        settled = {"totalItems": 1, "items": [{"id": "old", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
         pages = iter([
             {"totalItems": 101, "items": [{"id": f"x{i}", "profileId": "p9", "status": "active", "metadata": {}} for i in range(100)]},
             {"totalItems": 100, "items": []},
-            {"totalItems": 1, "items": [{"id": "old", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]},
+            settled, settled,
         ])
         stopped = []
 
@@ -525,9 +538,10 @@ class LinkedInAccountTest(unittest.TestCase):
             cloud.stop_leftover_signins(control)
 
     def test_duplicate_or_unusable_ids_are_not_trusted(self):
+        single = {"totalItems": 1, "items": [{"id": "a", "profileId": "p9", "status": "active"}]}
         pages = iter([
             {"totalItems": 2, "items": [{"id": "a", "profileId": "p9", "status": "active"}, {"id": "a", "profileId": "p9", "status": "active"}]},
-            {"totalItems": 1, "items": [{"id": "a", "profileId": "p9", "status": "active"}]},
+            single, single,
         ])
         cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
         cloud.request = lambda method, path, body=None: next(pages)
@@ -535,6 +549,34 @@ class LinkedInAccountTest(unittest.TestCase):
         cloud.request = lambda method, path, body=None: {"totalItems": 1, "items": [{"profileId": "profile-1", "status": "active"}]}
         with self.assertRaises(CloudLifecycleUncertain):
             cloud.stop_leftover_signins()
+
+    def test_a_sign_in_browser_is_matched_by_its_profile_tag_and_never_skipped_blind(self):
+        stopped = []
+        tagged = {"id": "tagged", "status": "active", "metadata": {"purpose": "compass-linkedin-signin", "profile": "profile-1"}}
+
+        def request(method, path, body=None):
+            if path.startswith("/browsers?"):
+                return {"totalItems": 1, "items": [tagged]}
+            if method == "PATCH":
+                stopped.append(path)
+                return {}
+            return {"status": "stopped"}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual(stopped, ["/browsers/tagged"])
+        unnamed = {"id": "unnamed", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}
+        cloud.request = lambda method, path, body=None: {"totalItems": 1, "items": [unnamed]}
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_new_sign_in_browsers_carry_their_profile(self):
+        sent = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: sent.append(body) or {"id": "browser-1"}
+        cloud.start()
+        self.assertEqual(sent[0]["metadata"], {"purpose": "compass-linkedin-signin", "profile": "profile-1"})
 
     def test_a_cancelled_session_allocates_no_browser(self):
         from scripts.compass_worker.browser import LinkedInBrowser

@@ -440,9 +440,12 @@ class CodexAdapter:
             # The worker's fixed code reads LinkedIn before this stage; the
             # assistant gets no LinkedIn collection instructions or browser.
             instructions = instructions.replace(self._LINKEDIN_COLLECTION_SENTENCE, "")
-            if claim.task.get("kind") == "search" and isinstance(claim.task.get("checkpoint"), dict) \
-                    and "linkedin_collection" in claim.task["checkpoint"]:
-                instructions += ("\n\nLinkedIn was already read by the worker for this search. Its result, "
+            stage = claim.task.get("checkpoint", {}).get("linkedin_collection") if isinstance(claim.task.get("checkpoint"), dict) else None
+            attempt = claim.task.get("attemptCount", claim.task.get("attempt_count"))
+            if (claim.task.get("kind") == "search" and isinstance(stage, dict) and stage.get("attempt") == attempt
+                    and (stage.get("collected") is True or stage.get("stage_finished") is True)):
+                # A LinkedIn stage recorded for this attempt (finished, or stopped with an outcome).
+                instructions += ("\n\nThe worker's LinkedIn stage has run for this search. Its result, "
                                  "including any LinkedIn sign-in the owner must renew, is recorded and shown "
                                  "to the owner by the app. It is not a reason to return waiting_for_user; "
                                  "report only the public search.")
@@ -668,7 +671,9 @@ class CodexAdapter:
         return AdapterResult(
             status=status,
             summary=summary,
-            result={"details": details, "artifacts": normalized_artifacts},
+            # Trusted adapter marker: this status was the assistant's own report,
+            # not a worker or runtime condition.
+            result={"details": details, "artifacts": normalized_artifacts, "assistant_reported": True},
             checkpoint=checkpoint,
             retryable=retryable,
         )
