@@ -284,6 +284,25 @@ export function comparableTitle(value: string) {
 }
 
 /** Whether a saved job's employer is the Watchlist site's: its name in the site's label or address. */
+const GENERIC_HOST_LABELS = new Set(["www", "careers", "career", "jobs", "job", "apply", "boards", "board", "hire", "hiring", "recruiting", "talent", "work",
+  "com", "org", "net", "co", "io", "ac", "gov", "edu"]);
+
+/**
+ * The parts of a Watchlist address that can name its employer: the board name on
+ * Greenhouse, Lever or Ashby (never the provider's own host), otherwise the site's
+ * own domain labels without the top-level domain or generic labels such as "careers".
+ */
+function addressEmployerParts(raw: string) {
+  const board = jobBoardFromUrl(raw);
+  if (board) return [board.board.toLowerCase().replace(/[^a-z0-9]/g, "")];
+  try {
+    const labels = new URL(raw).hostname.toLowerCase().split(".").slice(0, -1);
+    return labels.map((label) => label.replace(/[^a-z0-9]/g, "")).filter((label) => label && !GENERIC_HOST_LABELS.has(label));
+  } catch {
+    return [];
+  }
+}
+
 /** Legal forms only: "Acme Ltd" is Acme, but "Acme Labs" is a different name. */
 const LEGAL_FORM = /\b(inc|incorporated|ltd|limited|llc|llp|plc|gmbh|ag|sa|sas|bv|nv|ab|oy|as|srl|spa|corp|corporation)\b/g;
 
@@ -292,14 +311,8 @@ export function companyMatchesSite(company: string, site: { label: string; url: 
   if (!name) return false;
   // The site's own label, without generic words such as "careers", must be the employer's
   // name ("Acme careers", not "Acme Analytics careers"), or a whole part of the address must be
-  // (a host label or path segment, where Greenhouse, Lever and Ashby put the board's name).
-  let parts: string[] = [];
-  try {
-    const url = new URL(site.url);
-    parts = [...url.hostname.split("."), ...url.pathname.split("/")].map((part) => part.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean);
-  } catch {
-    parts = [];
-  }
+  // (the board name on Greenhouse, Lever or Ashby, or the site's own domain).
+  const parts = addressEmployerParts(site.url);
   const label = comparableTitle(site.label).replace(/\b(careers?|jobs?|job board|vacancies|openings|hiring|work with us|join us|page|site|board)\b/g, " ")
     .replace(LEGAL_FORM, " ").replace(/\s+/g, " ").trim();
   return label === name || parts.includes(name.replace(/ /g, ""));

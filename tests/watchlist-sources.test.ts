@@ -104,6 +104,11 @@ describe("what counts as a complete list", () => {
     // Only legal forms are dropped; "Labs" or "Group" is part of a different name.
     expect(companyMatchesSite("Acme", { label: "Acme Labs careers", url: "https://careers.acme-labs.example/jobs" })).toBe(false);
     expect(companyMatchesSite("Acme Labs", { label: "Acme Labs careers", url: "https://careers.acme-labs.example/jobs" })).toBe(true);
+    // A job-board provider's own host, a top-level domain or a path word never names the employer.
+    expect(companyMatchesSite("Greenhouse", { label: "Northwind jobs", url: "https://boards.greenhouse.io/northwind" })).toBe(false);
+    expect(companyMatchesSite("IO", { label: "Northwind jobs", url: "https://jobs.lever.co/northwind" })).toBe(false);
+    expect(companyMatchesSite("Northwind", { label: "Design roles", url: "https://boards.greenhouse.io/northwind" })).toBe(true);
+    expect(companyMatchesSite("Listings", { label: "Mozilla careers", url: "https://www.mozilla.org/en-US/careers/listings/" })).toBe(false);
     expect(comparableTitle("C# Engineer")).not.toBe(comparableTitle("C++ Engineer"));
     expect(comparableTitle("  Senior  Designer ")).toBe(comparableTitle("senior designer"));
   });
