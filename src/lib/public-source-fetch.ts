@@ -185,7 +185,13 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0,
     if (redirects >= MAX_REDIRECTS) throw new PublicSourceFetchError("Source URL redirected too many times");
     const location = Array.isArray(body.headers.location) ? body.headers.location[0] : body.headers.location;
     if (!location) throw new PublicSourceFetchError("Source redirect did not provide a destination");
-    const redirected = publicHttpsUrl(new URL(location, initialUrl).href);
+    let destination: string;
+    try {
+      destination = new URL(location, initialUrl).href;
+    } catch {
+      throw new PublicSourceFetchError("Source redirect destination is invalid");
+    }
+    const redirected = publicHttpsUrl(destination);
     if (redirected.hostname !== initialUrl.hostname) throw new PublicSourceFetchError("Source redirect changed hostname");
     return fetchPinnedHtml(redirected, deadline, redirects + 1, options);
   }

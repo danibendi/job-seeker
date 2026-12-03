@@ -485,9 +485,10 @@ class DirectApiAdapter:
         context = _load_complete_context(mcp)
         payload = claim.task.get("payload")
         sources = payload.get("sources") if isinstance(payload, dict) else None
-        # Watchlist sites need the task tools a model drives itself; the direct API
-        # runs only the public search and leaves Watchlist roles for another executor.
-        if not isinstance(sources, list) or "public" not in sources or not set(sources) <= {"public", "watchlist"}:
+        # Watchlist sites need the task tools a model drives itself; the app refuses
+        # to queue them for this executor, and a stray one fails here rather than
+        # running as a public-only search that leaves its sites unreported.
+        if not isinstance(sources, list) or set(sources) != {"public"}:
             raise ValueError("Direct API search supports public exploratory search only")
         policy_hash = context.get("policyHash")
         if not isinstance(policy_hash, str):

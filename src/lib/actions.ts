@@ -734,6 +734,9 @@ export async function controlAgentTask(form: FormData) {
     const executor = required(form, "executor");
     if (executor !== "hermes" && executor !== "codex" && executor !== "api") throw new Error("Choose an executor");
     await getDb().transaction(async (tx) => {
+      // The direct model API cannot run a search that checks Watchlist sites, however it was queued.
+      const [queued] = await tx.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1).for("update");
+      if (queued?.kind === "search") assertWatchlistExecutor(executor, Array.isArray(queued.payload.sources) ? queued.payload.sources.filter((source): source is string => typeof source === "string") : []);
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
       if (!updated) throw new Error("Only a queued task can be assigned");
       await emitOwnerEvent(tx, "agent_task_assigned", { task_id: id, executor }, `Assigned a task to ${executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes"}.`);

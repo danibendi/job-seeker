@@ -380,6 +380,8 @@ export async function recordAssistantSiteCheck(task: TaskRow, input: z.infer<typ
   const roles = new Map<string, { externalId: string; title: string; location: string | null; url: string }>();
   if (input.outcome === "checked") {
     for (const role of input.roles) {
+      // PostgreSQL text cannot hold NUL; such a role is left out rather than failing the report.
+      if ([role.title, role.url ?? "", role.location ?? ""].some((value) => value.includes("\u0000"))) continue;
       const title = role.title.replace(/\s+/g, " ").trim().slice(0, 500);
       const location = role.location?.replace(/\s+/g, " ").trim().slice(0, 1_000) || null;
       if (role.url && isLinkedInUrl(role.url)) continue;
@@ -394,8 +396,8 @@ export async function recordAssistantSiteCheck(task: TaskRow, input: z.infer<typ
   const [check] = await tx.insert(watchlistChecks).values({
     watchlistItemId: site.id, taskId: task.id, checkedAt, method: "assistant", outcome: input.outcome,
     openCount: input.outcome === "checked" ? roles.size : null,
-    error: input.outcome === "failed" ? (input.reason?.trim().replace(/[.\s]+$/, "") || "The page could not be read") : null,
-    noteMd: input.note?.trim() || null,
+    error: input.outcome === "failed" ? (input.reason?.replaceAll("\u0000", "").trim().replace(/[.\s]+$/, "") || "The page could not be read") : null,
+    noteMd: input.note?.replaceAll("\u0000", "").trim() || null,
   }).returning({ id: watchlistChecks.id });
   const fresh = input.outcome === "checked" ? await upsertRoles(tx, site.id, check.id, checkedAt, [...roles.values()]) : 0;
   await tx.update(watchlistChecks).set({ newCount: input.outcome === "checked" ? fresh : null }).where(eq(watchlistChecks.id, check.id));

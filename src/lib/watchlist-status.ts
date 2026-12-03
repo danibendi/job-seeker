@@ -154,7 +154,7 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
     if (input.linkedIn && !input.legacy.checkedAt) return { kind: "legacy", meta: "skipped · LinkedIn has its own search", findingsMd: null };
     return {
       kind: "legacy",
-      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt)}` : "not checked yet",
+      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : "not checked yet",
       findingsMd: input.legacy.findingsMd,
     };
   }

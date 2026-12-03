@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ashbyPostingHtml, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
-import { assistantRoleId, companyMatchesSite, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
+import { assistantRoleId, comparableTitle, companyMatchesSite, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
 
 describe("full-list sites are recognised by address", () => {
   it("reads Greenhouse, Lever and Ashby boards and their job pages as the board's list", () => {
@@ -28,6 +28,9 @@ describe("full-list sites are recognised by address", () => {
     expect(jobBoardFromHtml("<p>No board here</p>", "https://northwind.example/careers")).toBeNull();
     // Every board a page links to is read, so roles split across boards are all counted.
     expect(jobBoardsFromHtml(page, "https://northwind.example/careers").map((board) => board.key)).toEqual(["ashby:northwind", "greenhouse:oldboard"]);
+    // Unquoted and scheme-relative links count too, so a second board is never missed.
+    expect(jobBoardsFromHtml(`<a href="https://boards.greenhouse.io/northwind">A</a><a href=//jobs.lever.co/northwind>B</a>`, "https://northwind.example/careers").map((board) => board.key))
+      .toEqual(["greenhouse:northwind", "lever:northwind"]);
     // The same slug on Lever's global and EU sites is two boards.
     expect(jobBoardsFromHtml(`<a href="https://jobs.lever.co/acme">A</a><a href="https://jobs.eu.lever.co/acme">B</a>`, "https://acme.example/").map((board) => board.key)).toEqual(["lever:acme", "lever-eu:acme"]);
   });
@@ -61,6 +64,13 @@ describe("job lists are parsed into stable roles", () => {
     expect(parsed.unreadable).toBe(2);
   });
 
+  it("treats an entry PostgreSQL cannot store as unreadable instead of failing the batch", () => {
+    expect(parseJobList("greenhouse", { jobs: [
+      { id: 1, title: "Design\u0000Lead", location: { name: "London" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/1" },
+      { id: 2, title: "Service Designer", location: { name: "London" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/2" },
+    ] })).toMatchObject({ roles: [{ externalId: "2" }], unreadable: 1 });
+  });
+
   it("refuses a response that is not the system's list shape", () => {
     expect(() => parseJobList("greenhouse", [])).toThrow(JobListFormatError);
     expect(() => parseJobList("lever", { jobs: [] })).toThrow(JobListFormatError);
@@ -85,6 +95,10 @@ describe("what counts as a complete list", () => {
     expect(companyMatchesSite("Mozilla Corporation", { label: "Mozilla careers", url: "https://www.mozilla.org/en-US/careers/listings/" })).toBe(true);
     expect(companyMatchesSite("OpenTable", { label: "Restaurant platform jobs", url: "https://job-boards.greenhouse.io/opentable" })).toBe(true);
     expect(companyMatchesSite("Northwind Labs", { label: "Mozilla careers", url: "https://www.mozilla.org/careers" })).toBe(false);
+    // A whole part of the address, not a substring of it.
+    expect(companyMatchesSite("Acme", { label: "Acmeology careers", url: "https://careers.acmeology.example/jobs" })).toBe(false);
+    expect(comparableTitle("C# Engineer")).not.toBe(comparableTitle("C++ Engineer"));
+    expect(comparableTitle("  Senior  Designer ")).toBe(comparableTitle("senior designer"));
   });
 });
 

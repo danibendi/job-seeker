@@ -101,8 +101,10 @@ export function jobBoardFromUrl(raw: string): JobBoard | null {
   return null;
 }
 
-const LINK_ATTRIBUTE = /\b(?:href|src|action|data-src|data-url)\s*=\s*["']([^"'<>\s]{8,2000})["']/gi;
-const ABSOLUTE_SYSTEM_URL = /https?:\/\/(?:boards(?:-api)?|job-boards)(?:\.eu)?\.greenhouse\.io\/[^"'<>\s\\)]{1,500}|https?:\/\/(?:jobs|api)(?:\.eu)?\.lever\.co\/[^"'<>\s\\)]{1,500}|https?:\/\/(?:jobs|api)\.ashbyhq\.com\/[^"'<>\s\\)]{1,500}/gi;
+// Quoted or unquoted attribute values, as HTML allows both.
+const LINK_ATTRIBUTE = /\b(?:href|src|action|data-src|data-url)\s*=\s*(?:"([^"]{3,2000})"|'([^']{3,2000})'|([^\s"'<>`=]{3,2000}))/gi;
+// Absolute and scheme-relative (//host/…) addresses anywhere in the page, such as in embed scripts.
+const ABSOLUTE_SYSTEM_URL = /(?:https?:)?\/\/(?:(?:boards(?:-api)?|job-boards)(?:\.eu)?\.greenhouse\.io|(?:jobs|api)(?:\.eu)?\.lever\.co|(?:jobs|api)\.ashbyhq\.com)\/[^"'<>\s\\)]{1,500}/gi;
 
 function decodeHtmlAttribute(value: string) {
   return value.replace(/&amp;/gi, "&").replace(/&#x2F;/gi, "/").replace(/&#47;/g, "/");
@@ -131,7 +133,7 @@ export function jobBoardsFromHtml(html: string, pageUrl: string): JobBoard[] {
     if (existing) existing.count += 1;
     else counts.set(board.key, { board, count: 1, first: position });
   };
-  for (const match of html.matchAll(LINK_ATTRIBUTE)) note(match[1], match.index ?? 0);
+  for (const match of html.matchAll(LINK_ATTRIBUTE)) note(match[1] ?? match[2] ?? match[3], match.index ?? 0);
   // Embeds often build the address in a script, so plain absolute addresses count too.
   for (const match of html.matchAll(ABSOLUTE_SYSTEM_URL)) note(match[0], match.index ?? 0);
   return [...counts.values()].sort((left, right) => right.count - left.count || left.first - right.first).map((entry) => entry.board);
@@ -143,13 +145,14 @@ export function jobBoardFromHtml(html: string, pageUrl: string): JobBoard | null
 }
 
 function text(value: unknown, max: number) {
-  if (typeof value !== "string") return null;
+  // PostgreSQL text cannot hold NUL; such an entry is unreadable, not stored.
+  if (typeof value !== "string" || value.includes("\u0000")) return null;
   const cleaned = value.replace(/\s+/g, " ").trim();
   return cleaned ? cleaned.slice(0, max) : null;
 }
 
 function httpsUrl(value: unknown) {
-  if (typeof value !== "string" || value.length > 4_000) return null;
+  if (typeof value !== "string" || value.length > 4_000 || value.includes("\u0000")) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password) return null;
@@ -273,16 +276,23 @@ export function listCoverageGap(found: number, read: number, failed: number, unr
   return gaps.length ? gaps.join("; ") : null;
 }
 
-/** Lower-case letters and digits only, for comparing titles and names. */
+/** Case and spacing removed, letters, digits and meaningful symbols kept ("C#" is not "C++"). */
 export function comparableTitle(value: string) {
-  return value.normalize("NFKD").replace(/\p{M}+/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return value.normalize("NFKD").replace(/\p{M}+/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}#+]+/gu, " ").trim();
 }
 
 /** Whether a saved job's employer is the Watchlist site's: its name in the site's label or address. */
 export function companyMatchesSite(company: string, site: { label: string; url: string }) {
   const name = comparableTitle(company).replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|co|labs|technologies|group|careers)\b/g, " ").replace(/\s+/g, " ").trim();
   if (!name) return false;
-  // The address counts with its path, where Greenhouse, Lever and Ashby put the board's name.
-  const address = site.url.toLowerCase().replace(/^https?:\/\//, "").replace(/[?#].*$/, "").replace(/[^a-z0-9]/g, "");
-  return ` ${comparableTitle(site.label)} `.includes(` ${name} `) || address.includes(name.replace(/ /g, ""));
+  // Whole words of the label, or a whole part of the address (a host label or path
+  // segment, where Greenhouse, Lever and Ashby put the board's name): "acme" is not "acmeology".
+  let parts: string[] = [];
+  try {
+    const url = new URL(site.url);
+    parts = [...url.hostname.split("."), ...url.pathname.split("/")].map((part) => part.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean);
+  } catch {
+    parts = [];
+  }
+  return ` ${comparableTitle(site.label)} `.includes(` ${name} `) || parts.includes(name.replace(/ /g, ""));
 }
