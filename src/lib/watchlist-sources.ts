@@ -284,8 +284,11 @@ export function comparableTitle(value: string) {
 }
 
 /** Whether a saved job's employer is the Watchlist site's: its name in the site's label or address. */
+/** Legal forms only: "Acme Ltd" is Acme, but "Acme Labs" is a different name. */
+const LEGAL_FORM = /\b(inc|incorporated|ltd|limited|llc|llp|plc|gmbh|ag|sa|sas|bv|nv|ab|oy|as|srl|spa|corp|corporation)\b/g;
+
 export function companyMatchesSite(company: string, site: { label: string; url: string }) {
-  const name = comparableTitle(company).replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|co|labs|technologies|group|careers)\b/g, " ").replace(/\s+/g, " ").trim();
+  const name = comparableTitle(company).replace(LEGAL_FORM, " ").replace(/\s+/g, " ").trim();
   if (!name) return false;
   // The site's own label, without generic words such as "careers", must be the employer's
   // name ("Acme careers", not "Acme Analytics careers"), or a whole part of the address must be
@@ -298,6 +301,6 @@ export function companyMatchesSite(company: string, site: { label: string; url: 
     parts = [];
   }
   const label = comparableTitle(site.label).replace(/\b(careers?|jobs?|job board|vacancies|openings|hiring|work with us|join us|page|site|board)\b/g, " ")
-    .replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|co|labs|technologies|group)\b/g, " ").replace(/\s+/g, " ").trim();
+    .replace(LEGAL_FORM, " ").replace(/\s+/g, " ").trim();
   return label === name || parts.includes(name.replace(/ /g, ""));
 }

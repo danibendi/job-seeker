@@ -101,6 +101,9 @@ describe("what counts as a complete list", () => {
     // The label must name the employer itself, not a longer name that contains it.
     expect(companyMatchesSite("Acme", { label: "Acme Analytics careers", url: "https://careers.acme-analytics.example/jobs" })).toBe(false);
     expect(companyMatchesSite("Acme Analytics Ltd", { label: "Acme Analytics careers", url: "https://careers.acme-analytics.example/jobs" })).toBe(true);
+    // Only legal forms are dropped; "Labs" or "Group" is part of a different name.
+    expect(companyMatchesSite("Acme", { label: "Acme Labs careers", url: "https://careers.acme-labs.example/jobs" })).toBe(false);
+    expect(companyMatchesSite("Acme Labs", { label: "Acme Labs careers", url: "https://careers.acme-labs.example/jobs" })).toBe(true);
     expect(comparableTitle("C# Engineer")).not.toBe(comparableTitle("C++ Engineer"));
     expect(comparableTitle("  Senior  Designer ")).toBe(comparableTitle("senior designer"));
   });
