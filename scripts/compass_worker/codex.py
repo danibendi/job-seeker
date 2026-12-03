@@ -432,8 +432,23 @@ class CodexAdapter:
                     values.append(float(value))
         return max(1.0, min(values))
 
+    _LINKEDIN_COLLECTION_SENTENCE = "For LinkedIn collection, use only the configured signed-in browser connector. "
+
     def _prompt(self, claim: TaskClaim) -> str:
         instructions = self.instructions_path.read_text(encoding="utf-8")
+        if "linkedin" not in self._sources(claim.task):
+            # The worker's fixed code reads LinkedIn before this stage; the
+            # assistant gets no LinkedIn collection instructions or browser.
+            instructions = instructions.replace(self._LINKEDIN_COLLECTION_SENTENCE, "")
+            stage = claim.task.get("checkpoint", {}).get("linkedin_collection") if isinstance(claim.task.get("checkpoint"), dict) else None
+            attempt = claim.task.get("attemptCount", claim.task.get("attempt_count"))
+            if (claim.task.get("kind") == "search" and isinstance(stage, dict) and stage.get("attempt") == attempt
+                    and (stage.get("collected") is True or stage.get("stage_finished") is True)):
+                # A LinkedIn stage recorded for this attempt (finished, or stopped with an outcome).
+                instructions += ("\n\nThe worker's LinkedIn stage has run for this search. Its result, "
+                                 "including any LinkedIn sign-in the owner must renew, is recorded and shown "
+                                 "to the owner by the app. It is not a reason to return waiting_for_user; "
+                                 "report only the public search.")
         task_context = {
             "task_id": claim.id,
             "kind": claim.task.get("kind"),

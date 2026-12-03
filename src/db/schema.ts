@@ -50,7 +50,7 @@ export const linkedinSnapshotState = pgEnum("linkedin_snapshot_state", [
   "needs_review",
   "failed_transient",
 ]);
-export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor"]);
+export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor", "linkedin_signin"]);
 export const agentTaskExecutor = pgEnum("agent_task_executor", ["hermes", "codex", "api", "unassigned"]);
 export const agentTaskStatus = pgEnum("agent_task_status", ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"]);
 
@@ -501,6 +501,27 @@ export const agentWorkerContacts = pgTable("agent_worker_contacts", {
   workerId: varchar("worker_id", { length: 120 }).primaryKey(),
   executor: agentTaskExecutor("executor").notNull(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// The owner's LinkedIn sign-in for searches, one row per workspace. A missing row
+// means not connected. The sign-in link is a credential: it lives only here, only
+// while its worker session runs, and is never copied to tasks, Activity or MCP.
+export const linkedinConnection = pgTable("linkedin_connection", {
+  id: varchar("id", { length: 40 }).primaryKey().default("owner"),
+  status: varchar("status", { length: 20 }).notNull().default("not_connected"),
+  accountName: varchar("account_name", { length: 200 }),
+  connectedAt: timestamp("connected_at", { withTimezone: true }),
+  signedOutAt: timestamp("signed_out_at", { withTimezone: true }),
+  signinTaskId: uuid("signin_task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+  signinLiveUrl: text("signin_live_url"),
+  signinReadyAt: timestamp("signin_ready_at", { withTimezone: true }),
+  signinExpiresAt: timestamp("signin_expires_at", { withTimezone: true }),
+  signinOutcome: varchar("signin_outcome", { length: 20 }),
+  signinEndedAt: timestamp("signin_ended_at", { withTimezone: true }),
+  // Latest time a hosted browser from the last session can still be running.
+  // No new session starts before it, unless the worker confirmed the stop.
+  signinCleanupUntil: timestamp("signin_cleanup_until", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const agentScheduleOccurrences = pgTable("agent_schedule_occurrences", {

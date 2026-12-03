@@ -7,6 +7,8 @@ import { ExecutionForm } from "@/components/settings/execution-form";
 import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { ScheduleForm } from "@/components/settings/schedule-form";
 import { TokenField } from "@/components/settings/token-field";
+import { LinkedinCardView } from "@/components/settings/linkedin-card";
+import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
 import { getSettingsData, isSearchQueued } from "@/lib/data";
@@ -40,7 +42,7 @@ const TELEGRAM = [
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const requested = (await searchParams).tab;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
-  const [{ settings, preferences, target, timeZone }, searchQueued, execution] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false), tab === "schedule" ? getAgentExecutionSettings() : Promise.resolve(null)]);
+  const [{ settings, preferences, target, timeZone }, searchQueued, execution, linkedin] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false), tab === "schedule" ? getAgentExecutionSettings() : Promise.resolve(null), tab === "search" ? getLinkedinCard() : Promise.resolve(null)]);
 
   return <>
     <AppBar title="Settings" back="/more" />
@@ -57,7 +59,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       </div>
     </SaveForm>}
 
-    {tab === "search" && <SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
+    {tab === "search" && <div className="stack"><SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
       <h2>What to look for</h2>
       <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Technical programme manager" />
       <div>
@@ -68,7 +70,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <TokenField name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
       <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Essential hands-on ML research" />
       <div><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} style={{ minHeight: 64 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
-    </SaveForm>}
+    </SaveForm>{linkedin && <LinkedinCardView card={linkedin} timeZone={timeZone} />}</div>}
 
     {tab === "locations" && <LocationsForm locations={settings.locations} workModes={settings.workModes} remote={settings.remote} />}
 

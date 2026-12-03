@@ -1,0 +1,605 @@
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+from scripts.compass_worker import __main__ as worker_main
+from scripts.compass_worker.browser import BrowserError, CloudBrowser, CloudLifecycleUncertain
+from scripts.compass_worker.client import TaskClaim
+from scripts.compass_worker.linkedin import SearchRoutingAdapter, expected_account_name
+from scripts.compass_worker.linkedin_signin import LinkedInSignin, left_sign_in, live_view_link, single_identity
+
+LIVE = "https://live.browser-use.com/?session=fictional#token=fictional-secret"
+SIGNED_IN = {"authenticated": True, "challenge": False, "identities": ["Alex Morgan"], "pathname": "/jobs/", "linkedin": True}
+LOGIN_PAGE = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/login/en-us/", "linkedin": True}
+FEED_PHONE = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/feed/", "linkedin": True}
+
+
+def signin_claim(**payload) -> TaskClaim:
+    return TaskClaim(task={"id": "signin-task", "kind": "linkedin_signin", "executor": "codex", "attemptCount": 1,
+                           "payload": {"windowSeconds": 120, "mode": "connect", **payload}, "checkpoint": {}},
+                     claim_token="synthetic-claim-token", lease_expires_at=None, heartbeat_interval_seconds=30)
+
+
+class Control:
+    def __init__(self):
+        self.cancelled = False
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += max(seconds, 0.01)
+
+
+class Browser:
+    """A hosted browser that answers probes from a script and records its lifecycle."""
+
+    def __init__(self, probes, *, cloud=True, desktop=None, control=None, cancel_after=None,
+                 clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False, start_uncertain=False):
+        self.start_uncertain = start_uncertain
+        self.probes = list(probes)
+        self.clock, self.probe_cost = clock, probe_cost
+        self.login_error, self.stop_uncertain = login_error, stop_uncertain
+        self.process = None
+        self.desktop = desktop
+        self.cloud = type("Cloud", (), {"browser_id": None})() if cloud else None
+        self.live_url = LIVE if cloud else None
+        self.commands = []
+        self.entered = self.exited = False
+        self.usage = {"id": "11111111-1111-4111-8111-111111111111", "status": "stopped", "browserCost": "0.01", "proxyCost": "0"}
+        self.control, self.cancel_after = control, cancel_after
+
+    def __enter__(self):
+        self.entered = True
+        if self.start_uncertain:
+            raise CloudLifecycleUncertain("allocation returned no usable ID")
+        if self.cloud is not None:
+            self.cloud.browser_id = "browser-1"
+        return self
+
+    def __exit__(self, *_args):
+        self.exited = True
+        if self.stop_uncertain:
+            raise CloudLifecycleUncertain("stop not confirmed", "browser-1")
+        if self.cloud is not None:
+            self.cloud.browser_id = None
+
+    def command(self, op, **_arguments):
+        self.commands.append(op)
+        if op == "login" and self.login_error:
+            raise BrowserError("LinkedIn browser: browser_navigation_failed")
+        if op == "probe":
+            if self.clock is not None:
+                self.clock.now += self.probe_cost
+            if self.cancel_after is not None and self.commands.count("probe") >= self.cancel_after:
+                self.control.cancelled = True
+            return self.probes.pop(0) if self.probes else LOGIN_PAGE
+        if op == "desktop":
+            return self.desktop if self.desktop is not None else LOGIN_PAGE
+        return {"loginPage": True}
+
+
+class Mcp:
+    def __init__(self, window_seconds=120, clock=None, open_delay=0.0):
+        self.calls = []
+        self.window_seconds = window_seconds
+        self.clock, self.open_delay = clock, open_delay
+
+    def call(self, name, **arguments):
+        self.calls.append((name, arguments))
+        if name == "open_linkedin_signin" and self.clock is not None:
+            self.clock.now += self.open_delay
+        if name == "open_linkedin_signin":
+            return {"expires_at": "2030-01-01T00:00:00Z", "window_seconds": self.window_seconds}
+        return {"status": "ok"}
+
+
+def adapter(browser, mcp, clock):
+    return LinkedInSignin("https://synthetic.invalid", browser_factory=lambda **_kwargs: browser,
+                          mcp_factory=lambda *_args: mcp, clock=clock, sleep=clock.sleep, probe_seconds=4)
+
+
+class LinkedInSigninTest(unittest.TestCase):
+    def test_live_view_link_fits_the_phone_and_keeps_the_token(self):
+        link = live_view_link(LIVE)
+        self.assertIn("fit=1", link.split("#")[0])
+        self.assertTrue(link.endswith("#token=fictional-secret"))
+        self.assertEqual(live_view_link(link).count("fit=1"), 1)
+        with self.assertRaises(BrowserError):
+            live_view_link("http://live.browser-use.com/")
+
+    def test_identity_rules(self):
+        self.assertEqual(single_identity(SIGNED_IN), "Alex Morgan")
+        self.assertIsNone(single_identity({**SIGNED_IN, "identities": ["A", "B"]}))
+        self.assertIsNone(single_identity({**SIGNED_IN, "challenge": True}))
+        self.assertTrue(left_sign_in(FEED_PHONE))
+        self.assertFalse(left_sign_in(LOGIN_PAGE))
+        self.assertFalse(left_sign_in({**FEED_PHONE, "linkedin": False, "pathname": "/v3/signin/identifier"}))
+
+    def test_connects_after_the_owner_signs_in_and_stops_the_browser_first(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([LOGIN_PAGE, LOGIN_PAGE, SIGNED_IN])
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "succeeded")
+        self.assertTrue(result.cleanup_confirmed)
+        self.assertTrue(browser.exited)
+        self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin", "finish_linkedin_signin"])
+        self.assertIn("fit=1", mcp.calls[0][1]["live_url"])
+        self.assertEqual(mcp.calls[1][1], {"outcome": "connected", "account_name": "Alex Morgan"})
+        # The link is a credential: it never reaches the result or summary.
+        self.assertNotIn("fictional-secret", repr(result))
+
+    def test_reads_the_account_name_on_a_desktop_page_after_a_phone_sign_in(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([LOGIN_PAGE, FEED_PHONE], desktop=SIGNED_IN)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "succeeded")
+        self.assertIn("desktop", browser.commands)
+        self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
+    def test_window_closes_without_a_sign_in(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        browser = Browser([])
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertTrue(browser.exited)
+        self.assertLessEqual(clock.now, 66)
+
+    def test_switching_waits_for_a_different_account(self):
+        clock, mcp = Clock(), Mcp()
+        other = {**SIGNED_IN, "identities": ["Sam Lee"]}
+        browser = Browser([SIGNED_IN, SIGNED_IN, LOGIN_PAGE, other])
+        adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Sam Lee"})
+
+    def test_cancel_stops_the_browser_without_reporting(self):
+        clock, mcp, control = Clock(), Mcp(), Control()
+        browser = Browser([LOGIN_PAGE] * 5, control=control, cancel_after=2)
+        result = adapter(browser, mcp, clock).run(signin_claim(), control)
+        self.assertEqual(result.status, "failed")
+        self.assertTrue(result.cleanup_confirmed)
+        self.assertTrue(browser.exited)
+        self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin"])
+
+    def test_a_sign_in_first_seen_after_the_window_does_not_count(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        # Each probe blocks for 70 s: the identity arrives after the window.
+        browser = Browser([SIGNED_IN], clock=clock, probe_cost=70)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_a_late_connected_finish_the_app_refuses_is_reported_as_expired(self):
+        clock = Clock()
+
+        class LateMcp(Mcp):
+            def call(self, name, **arguments):
+                value = super().call(name, **arguments)
+                return {"status": "not_connected", "outcome": "expired"} if name == "finish_linkedin_signin" else value
+
+        mcp = LateMcp()
+        result = adapter(Browser([SIGNED_IN]), mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_cleanup_is_attested_from_the_browser_not_the_code_path(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([], login_error=True)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "failed")
+        self.assertTrue(result.cleanup_confirmed)
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed"})])
+
+    def test_an_unconfirmed_stop_holds_the_session_for_the_owner(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([SIGNED_IN], stop_uncertain=True)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertFalse(result.cleanup_confirmed)
+        self.assertEqual(result.checkpoint["linkedin_signin"]["browser_id"], "browser-1")
+        # The account is not reported: the profile may not have saved it.
+        self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin"])
+
+    def test_switching_needs_a_sign_in_page_when_the_first_account_was_unreadable(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        unreadable = {**SIGNED_IN, "identities": []}
+        # Baseline reads nothing usable three times, then the old account appears.
+        browser = Browser([unreadable, unreadable, unreadable, SIGNED_IN, SIGNED_IN], desktop=unreadable)
+        adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        # After LinkedIn shows its sign-in page, the account that signs in counts.
+        mcp = Mcp()
+        browser = Browser([unreadable, unreadable, unreadable, LOGIN_PAGE, SIGNED_IN], desktop=unreadable)
+        adapter(browser, mcp, Clock()).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan"}))
+
+    def test_an_uncertain_allocation_never_attests_cleanup(self):
+        clock, mcp = Clock(), Mcp()
+        result = adapter(Browser([], start_uncertain=True), mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertFalse(result.cleanup_confirmed)
+        self.assertEqual(mcp.calls, [])
+
+    def test_the_window_starts_before_the_link_is_handed_over(self):
+        clock = Clock()
+        mcp = Mcp(window_seconds=60, clock=clock, open_delay=20)
+        # The app answers open after 20 s; the account appears 64 s after open began.
+        browser = Browser([LOGIN_PAGE] * 10 + [SIGNED_IN])
+        adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+
+    def test_a_challenge_on_a_signed_in_page_is_not_a_sign_in_page_when_switching(self):
+        clock, mcp = Clock(), Mcp(window_seconds=60)
+        captcha = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/jobs/", "linkedin": True}
+        browser = Browser([SIGNED_IN, captcha, SIGNED_IN, SIGNED_IN])
+        adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+
+    def test_local_browser_honours_the_apps_verdict(self):
+        clock = Clock()
+
+        class LateMcp(Mcp):
+            def call(self, name, **arguments):
+                value = super().call(name, **arguments)
+                return {"status": "not_connected", "outcome": "expired"} if name == "finish_linkedin_signin" else value
+
+        result = adapter(Browser([], cloud=False, desktop=SIGNED_IN), LateMcp(), clock).run(signin_claim(), Control())
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_local_browser_only_reads_the_signed_in_account(self):
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([], cloud=False, desktop=SIGNED_IN)
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan"})])
+
+    def test_routing_sends_sign_in_sessions_to_the_session_not_the_assistant(self):
+        class Assistant:
+            def run(self, *_args):
+                raise AssertionError("the assistant must not run a sign-in")
+
+        class Session:
+            def __init__(self):
+                self.ran = False
+
+            def run(self, claim, control):
+                self.ran = True
+                return "ran"
+
+        session = Session()
+        routing = SearchRoutingAdapter("https://synthetic.invalid", Assistant(), signin=session)
+        self.assertEqual(routing.run(signin_claim(), Control()), "ran")
+
+
+class SignedOutSearchTest(unittest.TestCase):
+    """A sign-out ends the search with a LinkedIn gap instead of holding it for the owner."""
+
+    @staticmethod
+    def blocked():
+        from scripts.compass_worker.runner import AdapterResult
+        return AdapterResult(status="waiting_for_user", summary="LinkedIn signed you out.", cleanup_confirmed=True,
+                             result={"gap_recorded": True, "block_reason": "authentication_required", "collection": {"pages": 1}})
+
+    def search_claim(self, sources):
+        return TaskClaim(task={"id": "search-task", "kind": "search", "executor": "codex", "attemptCount": 1,
+                               "payload": {"sources": sources, "budgets": {"maxPages": 10, "maxDetailFetches": 30, "maxDurationSeconds": 1200}},
+                               "checkpoint": {}},
+                         claim_token="synthetic-claim-token", lease_expires_at=None, heartbeat_interval_seconds=30)
+
+    def routing(self, assistant):
+        class Collector:
+            def run(inner_self, claim, control):
+                return self.blocked()
+        routing = SearchRoutingAdapter("https://synthetic.invalid", assistant, clock=lambda: 0.0)
+        routing.collector = Collector()
+        return routing
+
+    class ProgressControl(Control):
+        def report_progress(self, **_kwargs):
+            return True
+
+    def test_linkedin_only_search_finishes_as_partial(self):
+        result = self.routing(object()).run(self.search_claim(["linkedin"]), self.ProgressControl())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(result.result["status"], "partial")
+
+    def test_an_assistant_wait_in_a_signed_out_search_stays_with_the_owner(self):
+        from scripts.compass_worker.runner import AdapterResult
+
+        class Assistant:
+            def run(self, claim, control):
+                self.sources = claim.task["payload"]["sources"]
+                return AdapterResult(status="waiting_for_user", summary="LinkedIn coverage remains blocked.", cleanup_confirmed=True)
+
+        assistant = Assistant()
+        result = self.routing(assistant).run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        # The public stage gets no LinkedIn source, and its own wait is never hidden.
+        self.assertEqual(assistant.sources, ["public"])
+        self.assertEqual(result.status, "waiting_for_user")
+
+    def test_a_runtime_wait_for_the_owner_is_kept(self):
+        from scripts.compass_worker.runner import AdapterResult
+
+        class Hermes:
+            def run(self, claim, control):
+                # For example a Hermes card in review: the owner must act on it.
+                return AdapterResult(status="waiting_for_user", summary="Hermes card needs review.", cleanup_confirmed=True)
+
+        result = self.routing(Hermes()).run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        self.assertEqual(result.status, "waiting_for_user")
+
+    def test_no_public_budget_left_still_finishes_a_signed_out_search(self):
+        claim = self.search_claim(["linkedin", "public"])
+        claim.task["payload"]["budgets"] = {"maxPages": 1, "maxDetailFetches": 1, "maxDurationSeconds": 50}
+        result = self.routing(object()).run(claim, self.ProgressControl())
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(result.result["public_web"]["reason"], "insufficient_remaining_budget")
+
+    def test_a_paused_assistant_keeps_its_pause_after_a_successful_linkedin_read(self):
+        from scripts.compass_worker.runner import AdapterResult
+
+        class Collected:
+            def run(self, claim, control):
+                return AdapterResult(status="succeeded", summary="Read LinkedIn.", cleanup_confirmed=True,
+                                     result={"status": "succeeded", "gap_recorded": True, "collection": {"pages": 2}},
+                                     checkpoint={"linkedin_collection": {"attempt": 1, "collected": True}})
+
+        class Assistant:
+            def run(self, claim, control):
+                return AdapterResult(status="waiting_for_user", summary="Usage limit.", cleanup_confirmed=True, pause_worker="usage_limit")
+
+        routing = SearchRoutingAdapter("https://synthetic.invalid", Assistant(), clock=lambda: 0.0)
+        routing.collector = Collected()
+        result = routing.run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertEqual(result.pause_worker, "usage_limit")
+
+    def test_a_paused_assistant_still_holds_the_search(self):
+        from scripts.compass_worker.runner import AdapterResult
+
+        class Assistant:
+            def run(self, claim, control):
+                return AdapterResult(status="waiting_for_user", summary="Usage limit.", cleanup_confirmed=True, pause_worker="usage_limit")
+
+        result = self.routing(Assistant()).run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertEqual(result.pause_worker, "usage_limit")
+
+
+class LinkedInAccountTest(unittest.TestCase):
+    def test_expected_name_comes_from_the_sign_in_unless_overridden(self):
+        task = {"payload": {"linkedinAccount": {"expectedName": "  Alex   Morgan "}}}
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("COMPASS_LINKEDIN_EXPECTED_NAME", None)
+            self.assertEqual(expected_account_name(task), "Alex Morgan")
+            self.assertEqual(expected_account_name({"payload": {}}), "")
+        with patch.dict(os.environ, {"COMPASS_LINKEDIN_EXPECTED_NAME": "Operator Override"}):
+            self.assertEqual(expected_account_name(task), "Operator Override")
+
+    def test_cloud_browser_allows_resizing_only_for_sign_in(self):
+        sent = []
+        for resizing in (False, True):
+            browser = CloudBrowser("synthetic-key", "profile-1", allow_resizing=resizing)
+            browser.request = lambda method, path, body=None: sent.append(body) or {"id": "browser-1"}
+            browser.start()
+        self.assertNotIn("allowResizing", sent[0])
+        self.assertTrue(sent[1]["allowResizing"])
+
+    def test_a_new_sign_in_first_stops_leftover_sign_in_browsers_on_the_profile(self):
+        calls = []
+        listing = {"totalItems": 3, "items": [
+            {"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}},
+            {"id": "search", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin"}},
+            {"id": "other-profile", "profileId": "profile-2", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}},
+        ]}
+
+        def request(method, path, body=None):
+            calls.append((method, path))
+            if method == "GET" and path.startswith("/browsers?"):
+                return listing
+            if method == "GET":
+                return {"status": "stopped"}
+            return {}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual([c for c in calls if c[0] == "PATCH"], [("PATCH", "/browsers/old-signin")])
+
+    def test_an_unconfirmed_leftover_stop_blocks_the_new_browser(self):
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: (
+            {"totalItems": 1, "items": [{"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
+            if path.startswith("/browsers?") else {"status": "active"})
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_the_sweep_reads_every_page(self):
+        stopped = []
+        unrelated = [{"id": f"x{i}", "profileId": "profile-9", "status": "active", "metadata": {}} for i in range(100)]
+        match = {"id": "old-signin", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}
+
+        def request(method, path, body=None):
+            if path.startswith("/browsers?"):
+                return {"totalItems": 101, "items": unrelated if "pageNumber=1&" in path else [match]}
+            if method == "PATCH":
+                stopped.append(path)
+                return {}
+            return {"status": "stopped"}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual(stopped, ["/browsers/old-signin"])
+
+    def test_an_unreadable_list_is_uncertain_not_clean(self):
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+
+        def failing(method, path, body=None):
+            raise BrowserError("Browser Use returned HTTP 503")
+
+        cloud.request = failing
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+        cloud.request = lambda method, path, body=None: {"items": "nonsense"}
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_a_cancelled_worker_stops_nothing(self):
+        calls = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: calls.append(path) or {"totalItems": 0, "items": []}
+        control = Control()
+        control.cancelled = True
+        with self.assertRaises(BrowserError):
+            cloud.stop_leftover_signins(control)
+        self.assertEqual(calls, [])
+
+    def test_a_late_or_suspended_worker_neither_sweeps_nor_allocates(self):
+        import time as real_time
+        calls = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: calls.append(path) or {"totalItems": 0, "items": []}
+        # The wall clock passed the allocation window (for example while the computer slept).
+        cloud.allocate_by = (real_time.monotonic() + 60, real_time.time() - 1)
+        with self.assertRaises(BrowserError):
+            cloud.stop_leftover_signins(Control())
+        self.assertEqual(calls, [])
+
+    def test_a_list_that_changes_while_read_is_read_again(self):
+        settled = {"totalItems": 1, "items": [{"id": "old", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
+        pages = iter([
+            {"totalItems": 101, "items": [{"id": f"x{i}", "profileId": "p9", "status": "active", "metadata": {}} for i in range(100)]},
+            {"totalItems": 100, "items": []},
+            settled, settled,
+        ])
+        stopped = []
+
+        def request(method, path, body=None):
+            if path.startswith("/browsers?"):
+                return next(pages)
+            if method == "PATCH":
+                stopped.append(path)
+                return {}
+            return {"status": "stopped"}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual(stopped, ["/browsers/old"])
+
+    def test_an_interrupted_provider_response_is_a_failed_request(self):
+        from http.client import IncompleteRead
+
+        class Opener:
+            def open(self, request, timeout):
+                raise IncompleteRead(b"partial")
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.opener = Opener()
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.start()
+
+    def test_the_allocation_window_counts_from_the_servers_claim(self):
+        from datetime import datetime, timedelta, timezone
+        from scripts.compass_worker.linkedin_signin import _claimed_at
+        long_ago = (datetime.now(timezone.utc) - timedelta(seconds=190)).isoformat().replace("+00:00", "Z")
+        claimed = _claimed_at({"startedAt": long_ago})
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        import time as real_time
+        cloud.allocate_by = (real_time.monotonic() + 60, claimed + 60)
+        calls = []
+        cloud.request = lambda method, path, body=None: calls.append(path) or {"totalItems": 0, "items": []}
+        with self.assertRaises(BrowserError):
+            cloud.stop_leftover_signins(Control())
+        self.assertEqual(calls, [])
+        self.assertEqual(_claimed_at({}), 0.0)
+
+    def test_a_live_predecessor_it_may_no_longer_stop_is_not_clean(self):
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        control = Control()
+
+        def request(method, path, body=None):
+            control.cancelled = True  # Authority lost while listing.
+            return {"totalItems": 1, "items": [{"id": "old", "profileId": "profile-1", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}]}
+
+        cloud.request = request
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins(control)
+
+    def test_duplicate_or_unusable_ids_are_not_trusted(self):
+        single = {"totalItems": 1, "items": [{"id": "a", "profileId": "p9", "status": "active"}]}
+        pages = iter([
+            {"totalItems": 2, "items": [{"id": "a", "profileId": "p9", "status": "active"}, {"id": "a", "profileId": "p9", "status": "active"}]},
+            single, single,
+        ])
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: next(pages)
+        cloud.stop_leftover_signins()  # Re-read after the duplicate, then nothing to stop.
+        cloud.request = lambda method, path, body=None: {"totalItems": 1, "items": [{"profileId": "profile-1", "status": "active"}]}
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_a_sign_in_browser_is_matched_by_its_profile_tag_and_never_skipped_blind(self):
+        stopped = []
+        tagged = {"id": "tagged", "status": "active", "metadata": {"purpose": "compass-linkedin-signin", "profile": "profile-1"}}
+
+        def request(method, path, body=None):
+            if path.startswith("/browsers?"):
+                return {"totalItems": 1, "items": [tagged]}
+            if method == "PATCH":
+                stopped.append(path)
+                return {}
+            return {"status": "stopped"}
+
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = request
+        cloud.stop_leftover_signins()
+        self.assertEqual(stopped, ["/browsers/tagged"])
+        unnamed = {"id": "unnamed", "status": "active", "metadata": {"purpose": "compass-linkedin-signin"}}
+        cloud.request = lambda method, path, body=None: {"totalItems": 1, "items": [unnamed]}
+        with self.assertRaises(CloudLifecycleUncertain):
+            cloud.stop_leftover_signins()
+
+    def test_new_sign_in_browsers_carry_their_profile(self):
+        sent = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.request = lambda method, path, body=None: sent.append(body) or {"id": "browser-1"}
+        cloud.start()
+        self.assertEqual(sent[0]["metadata"], {"purpose": "compass-linkedin-signin", "profile": "profile-1"})
+
+    def test_a_cancelled_session_allocates_no_browser(self):
+        from scripts.compass_worker.browser import LinkedInBrowser
+        started = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud.stop_leftover_signins = lambda control=None: None
+        cloud.start = lambda: started.append(True) or {"id": "x", "cdpUrl": "wss://x", "liveUrl": LIVE}
+        control = Control()
+        control.cancelled = True
+        with self.assertRaises(BrowserError):
+            with LinkedInBrowser(cloud=cloud, control=control):
+                pass
+        self.assertEqual(started, [])
+
+    def test_workers_with_a_linkedin_browser_advertise_sign_in(self):
+        env = {"BROWSER_USE_API_KEY": "synthetic", "COMPASS_LINKEDIN_PROFILE_ID": "profile-1"}
+        with patch.dict(os.environ, env):
+            self.assertEqual(worker_main._with_signin(None), (*worker_main.ALL_ASSISTANT_KINDS, "linkedin_signin"))
+            self.assertEqual(worker_main._with_signin(("search", "question")), ("search", "question", "linkedin_signin"))
+            self.assertEqual(worker_main._with_signin(("question",)), ("question",))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(worker_main._with_signin(None))
+            self.assertEqual(worker_main._with_signin(("search",)), ("search",))
+
+
+if __name__ == "__main__":
+    unittest.main()

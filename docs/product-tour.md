@@ -76,6 +76,8 @@ Settings separates factual CV content from search preferences. Set target roles,
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
 
+When LinkedIn is one of the search sources, **Settings → Search** also has a LinkedIn card. **Connect LinkedIn** opens LinkedIn's own sign-in page in a hosted browser, in a new tab that fits a phone. Sign in before the time shown and the card changes to "Connected as" the account name by itself. If LinkedIn later signs you out, searches carry on with public sites, the card and Home's Needs you ask you to sign in again, and the next search catches up on the days missed (up to 30). The [browser connector notes](agents.md#browser-connector) describe the worker setup.
+
 Schedule settings control when searches are due, their budgets, and which configured executor handles each kind of work. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
 
 ![Schedule: paused automation, bounded search settings, and executor controls](screenshots/schedule.png)

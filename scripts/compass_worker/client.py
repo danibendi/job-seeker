@@ -102,7 +102,7 @@ class CompassClient:
             raise ValueError("Compass bearer token is required")
         self._token = token
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
-        if task_kinds is not None and (not task_kinds or any(kind not in {"search", "linkedin_evaluate", "question", "cv_tailor"} for kind in task_kinds)):
+        if task_kinds is not None and (not task_kinds or any(kind not in {"search", "linkedin_evaluate", "question", "cv_tailor", "linkedin_signin"} for kind in task_kinds)):
             raise ValueError("Invalid worker task kind filter")
         self.task_kinds = task_kinds
         # Nonsecret pause state from the latest claim response, if any.
