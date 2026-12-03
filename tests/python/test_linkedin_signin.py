@@ -310,20 +310,19 @@ class SignedOutSearchTest(unittest.TestCase):
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(result.result["status"], "partial")
 
-    def test_public_stage_waiting_only_for_linkedin_finishes_as_partial(self):
+    def test_an_assistant_wait_in_a_signed_out_search_stays_with_the_owner(self):
         from scripts.compass_worker.runner import AdapterResult
 
         class Assistant:
             def run(self, claim, control):
                 self.sources = claim.task["payload"]["sources"]
-                return AdapterResult(status="waiting_for_user", summary="LinkedIn coverage remains blocked.", cleanup_confirmed=True,
-                                     result={"assistant_reported": True})
+                return AdapterResult(status="waiting_for_user", summary="LinkedIn coverage remains blocked.", cleanup_confirmed=True)
 
         assistant = Assistant()
         result = self.routing(assistant).run(self.search_claim(["linkedin", "public"]), self.ProgressControl())
+        # The public stage gets no LinkedIn source, and its own wait is never hidden.
         self.assertEqual(assistant.sources, ["public"])
-        self.assertEqual(result.status, "succeeded")
-        self.assertEqual(result.result["public_web"]["status"], "blocked")
+        self.assertEqual(result.status, "waiting_for_user")
 
     def test_a_runtime_wait_for_the_owner_is_kept(self):
         from scripts.compass_worker.runner import AdapterResult

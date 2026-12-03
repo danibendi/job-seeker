@@ -449,31 +449,31 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
  * claimed while LinkedIn is not connected runs its other sources and opens no
  * hosted browser; one with no other source is cancelled.
  */
-async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date, options: { dryRun?: boolean } = {}) {
-  if (candidate.kind !== "search") return { payload };
+function admitSearchSources(candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, connection: Awaited<ReturnType<typeof readLinkedinConnection>>) {
+  if (candidate.kind !== "search") return { payload, noSource: null };
   // Start from the sources the search asked for, so a retry after the owner
   // reconnects reads LinkedIn again.
   const requested = requestedSearchSources(payload);
-  if (!requested.includes("linkedin")) return { payload };
-  const admission = linkedinSearchAdmission(requested, await readLinkedinConnection(store));
+  if (!requested.includes("linkedin")) return { payload, noSource: null };
+  const admission = linkedinSearchAdmission(requested, connection);
   const { linkedinSkipped: _skipped, linkedinAccount: _account, ...rest } = payload;
   void _skipped; void _account;
   const execution = rest.execution && typeof rest.execution === "object" && !Array.isArray(rest.execution)
     ? rest.execution as Record<string, unknown> : null;
   const base = { ...rest, requestedSources: requested, sources: admission.sources, ...(execution ? { execution: { ...execution, sources: admission.sources } } : {}) };
-  if (!admission.skipped) return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt } } };
-  if (!admission.sources.length) {
-    if (options.dryRun) return { payload: { ...base, linkedinSkipped: admission.skipped } };
-    const message = admission.skipped === "signed_out"
-      ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
-      : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
-    await store.update(agentTasks).set({ status: "cancelled", lastError: message, completedAt: now, updatedAt: now })
-      .where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued")));
-    if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, candidate.requestId));
-    await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${admission.skipped}` }, message);
-    return null;
-  }
-  return { payload: { ...base, linkedinSkipped: admission.skipped } };
+  if (!admission.skipped) return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt } }, noSource: null };
+  return { payload: { ...base, linkedinSkipped: admission.skipped }, noSource: admission.sources.length ? null : admission.skipped };
+}
+
+/** A search left with no source once LinkedIn is skipped is cancelled with that reason; it opens no browser. */
+async function cancelSourcelessSearch(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, skipped: "signed_out" | "not_connected", now: Date) {
+  const message = skipped === "signed_out"
+    ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
+    : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
+  await store.update(agentTasks).set({ status: "cancelled", lastError: message, completedAt: now, updatedAt: now })
+    .where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued")));
+  if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, candidate.requestId));
+  await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${skipped}` }, message);
 }
 
 type ClaimInput = {
@@ -614,9 +614,14 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         await holdForAccounting(error);
         continue;
       }
-      const preview = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now, { dryRun: true });
-      const readsLinkedin = Array.isArray(preview?.payload.sources) && preview.payload.sources.includes("linkedin");
-      if (readsLinkedin) {
+      // One read of the connection decides both the sources and the budget check.
+      const admitted = admitSearchSources(candidate, retainedBrowserUsage.payload,
+        candidate.kind === "search" ? await readLinkedinConnection(store) : null);
+      if (admitted.noSource) {
+        await cancelSourcelessSearch(store, candidate, admitted.noSource, now);
+        continue;
+      }
+      if (Array.isArray(admitted.payload.sources) && admitted.payload.sources.includes("linkedin")) {
         try {
           retainLinkedinBrowserAttempts(candidate);
         } catch (error) {
@@ -624,8 +629,6 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
           continue;
         }
       }
-      const admitted = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now);
-      if (!admitted) continue;
       retainedBrowserUsage = { ...retainedBrowserUsage, payload: admitted.payload };
       break;
     }
@@ -1077,7 +1080,9 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
       const [request] = await store.select({ purpose: requests.purpose }).from(requests).where(eq(requests.id, current.requestId)).limit(1);
       if (request?.purpose === CV_TAILORING_PURPOSE) throw new Error("This task was superseded by CV tailoring; retry the request from the role or Home");
     }
-    const retainedBrowserUsage = retainLinkedinBrowserAttempts(current);
+    // Receipts are verified here; the spend ceiling is checked at the next claim,
+    // and only if that claim admits LinkedIn (a signed-out retry runs public sources).
+    const retainedBrowserUsage = retainLinkedinBrowserAttempts(current, { enforceBudget: false });
     // The previous attempt's status line (for example why it waited) no longer
     // describes a requeued task. Durable resumable state is kept.
     const { message: previousMessage, ...retainedCheckpoint } = retainedBrowserUsage.checkpoint;

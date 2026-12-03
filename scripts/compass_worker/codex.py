@@ -671,9 +671,7 @@ class CodexAdapter:
         return AdapterResult(
             status=status,
             summary=summary,
-            # Trusted adapter marker: this status was the assistant's own report,
-            # not a worker or runtime condition.
-            result={"details": details, "artifacts": normalized_artifacts, "assistant_reported": True},
+            result={"details": details, "artifacts": normalized_artifacts},
             checkpoint=checkpoint,
             retryable=retryable,
         )

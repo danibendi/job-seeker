@@ -36,6 +36,12 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton label="Sign in again" className="btn-primary" />,
           note: state.attemptFailed ? `${label} couldn’t open the sign-in. Try again.` : undefined };
       case "window_closed":
+        // The worker is still stopping the browser and may yet report a sign-in made in time.
+        if (state.settling) {
+          return { tone: "st-neutral", icon: <TimerOff aria-hidden />, title: "Sign-in window closed",
+            meta: `The link closed at ${formatTime(state.closedAt, timeZone)}. ${label} is closing the browser and checking whether you finished signing in.`,
+            foot: null };
+        }
         return { tone: "st-neutral", icon: <TimerOff aria-hidden />, title: "Sign-in timed out",
           meta: `The link closed at ${formatTime(state.closedAt, timeZone)} before you finished signing in. Nothing was saved.`,
           foot: <LinkedinStartButton label="Try again" className="btn-primary" /> };
@@ -54,7 +60,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
         <span className={`menu-icon ${view.tone}${view.spin ? " spin" : ""}`}>{view.icon}</span>
         <span className="li-text"><span className="title">{view.title}</span><span className="meta">{view.meta}</span></span>
       </div>
-      <div className="settings-foot">{view.foot}</div>
+      {view.foot && <div className="settings-foot">{view.foot}</div>}
       {view.note && <p className="small muted">{view.note}</p>}
     </div></div>
   </section>;

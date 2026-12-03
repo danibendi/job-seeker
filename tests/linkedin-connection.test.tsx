@@ -155,6 +155,11 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(card({ kind: "connected", accountName: "Alex Morgan", lastReadAt: minutes(-176) })).toContain("Last searched today 09:04");
     expect(card({ kind: "signed_out", signedOutAt: new Date("2026-11-26T10:00:00Z"), attemptFailed: false })).toContain("Signed out on 26 Nov");
     expect(card({ kind: "window_closed", closedAt: minutes(-1) })).toContain("The link closed at 11:59");
+    // While the worker is still closing the browser, a sign-in made in time may yet arrive.
+    const settling = card({ kind: "window_closed", closedAt: minutes(-1), settling: true });
+    expect(settling).toContain("checking whether you finished signing in");
+    expect(settling).not.toContain("Nothing was saved");
+    expect(settling).not.toContain("Try again");
   });
 
   it("renders the sign-in link only in the ready state", () => {

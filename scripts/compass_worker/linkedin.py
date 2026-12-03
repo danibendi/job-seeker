@@ -754,25 +754,6 @@ class SearchRoutingAdapter:
             **(semantic.checkpoint or {}),
             **task["checkpoint"],
         }
-        # Only a wait the assistant reported itself (Codex), never a runtime wait
-        # such as a Hermes card in review or needing input, which the owner must act on.
-        if (semantic.status == "waiting_for_user" and signed_out and semantic.pause_worker is None
-                and semantic.cleanup_confirmed and public_result.get("assistant_reported") is True):
-            # The assistant has nothing of its own to wait for: the LinkedIn
-            # sign-in is the owner's, already asked for by the app.
-            return AdapterResult(
-                status="succeeded",
-                summary=f"{public_summary} {collection.summary}",
-                checkpoint=semantic.checkpoint,
-                cleanup_confirmed=True,
-                result={
-                    "status": "partial",
-                    "linkedin_status": collection.status,
-                    "linkedin_summary": collection.summary,
-                    "linkedin_collection": collection.result,
-                    "public_web": {**public_result, "status": "blocked", "summary": public_summary},
-                },
-            )
         # A paused assistant (usage limit, expired sign-in) must keep its pause so
         # the worker stops taking work; only other public-stage problems become a gap.
         if (collection.status == "succeeded" and semantic.status != "succeeded"
