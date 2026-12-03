@@ -284,6 +284,7 @@ export function comparableTitle(value: string) {
 }
 
 /** Whether a saved job's employer is the Watchlist site's: its name in the site's label or address. */
+const JOB_SYSTEM_DOMAINS = ["greenhouse.io", "lever.co", "ashbyhq.com"];
 const GENERIC_HOST_LABELS = new Set(["www", "careers", "career", "jobs", "job", "apply", "boards", "board", "hire", "hiring", "recruiting", "talent", "work",
   "com", "org", "net", "co", "io", "ac", "gov", "edu"]);
 
@@ -296,7 +297,10 @@ function addressEmployerParts(raw: string) {
   const board = jobBoardFromUrl(raw);
   if (board) return [board.board.toLowerCase().replace(/[^a-z0-9]/g, "")];
   try {
-    const labels = new URL(raw).hostname.toLowerCase().split(".").slice(0, -1);
+    const host = new URL(raw).hostname.toLowerCase();
+    // A job-board provider's address without a recognisable board names no employer.
+    if (JOB_SYSTEM_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return [];
+    const labels = host.split(".").slice(0, -1);
     return labels.map((label) => label.replace(/[^a-z0-9]/g, "")).filter((label) => label && !GENERIC_HOST_LABELS.has(label));
   } catch {
     return [];

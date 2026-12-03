@@ -108,6 +108,9 @@ describe("what counts as a complete list", () => {
     expect(companyMatchesSite("Greenhouse", { label: "Northwind jobs", url: "https://boards.greenhouse.io/northwind" })).toBe(false);
     expect(companyMatchesSite("IO", { label: "Northwind jobs", url: "https://jobs.lever.co/northwind" })).toBe(false);
     expect(companyMatchesSite("Northwind", { label: "Design roles", url: "https://boards.greenhouse.io/northwind" })).toBe(true);
+    // Nor does a provider address whose board cannot be recognised.
+    expect(companyMatchesSite("Greenhouse", { label: "Design roles", url: "https://boards.greenhouse.io/embed/job_board" })).toBe(false);
+    expect(companyMatchesSite("Ashby", { label: "Design roles", url: "https://jobs.ashbyhq.com/" })).toBe(false);
     expect(companyMatchesSite("Listings", { label: "Mozilla careers", url: "https://www.mozilla.org/en-US/careers/listings/" })).toBe(false);
     expect(comparableTitle("C# Engineer")).not.toBe(comparableTitle("C++ Engineer"));
     expect(comparableTitle("  Senior  Designer ")).toBe(comparableTitle("senior designer"));
