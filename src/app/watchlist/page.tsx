@@ -94,7 +94,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
       });
       return <Disclosure key={item.id} title={item.label} meta={<Meta cadence={item.cadence} view={view} />}>
         <div className="stack" style={{ gap: 10 }}>
-          {view.kind === "report" ? <Report view={view} /> : <Markdown className="compact" content={view.findingsMd} fallback="No findings recorded yet." />}
+          {view.kind === "report" ? <Report view={view} /> : <Markdown className="compact" content={view.findingsMd} fallback={view.emptyText ?? "No findings recorded yet."} />}
           {url && <a className="link small" href={url} target="_blank" rel="noreferrer">Open <ExternalLink size={12} style={{ display: "inline", verticalAlign: -1 }} aria-hidden /></a>}
           <SourceEditor source={{ id: item.id, cadence: item.cadence }} />
         </div>

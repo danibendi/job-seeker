@@ -110,7 +110,7 @@ export type WatchlistRowInput = {
 };
 
 export type WatchlistRowView =
-  | { kind: "legacy"; meta: string; findingsMd: string | null }
+  | { kind: "legacy"; meta: string; findingsMd: string | null; emptyText?: string }
   | {
     kind: "report";
     meta: { text: string; warn: boolean };
@@ -151,7 +151,7 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
   const { latest, latestGood, now, timeZone, assistantLabel } = input;
   const legacyNewer = input.legacy.checkedAt && (!latest || input.legacy.checkedAt > latest.checkedAt);
   if (!latest || legacyNewer) {
-    if (input.linkedIn && !input.legacy.checkedAt) return { kind: "legacy", meta: "skipped · LinkedIn has its own search", findingsMd: null };
+    if (input.linkedIn && !input.legacy.checkedAt) return { kind: "legacy", meta: "skipped · LinkedIn has its own search", findingsMd: null, emptyText: "Searches skip LinkedIn links here: LinkedIn has its own search." };
     return {
       kind: "legacy",
       meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : "not checked yet",

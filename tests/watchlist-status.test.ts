@@ -101,6 +101,6 @@ describe("the report in each Watchlist row", () => {
   it("falls back to owner MCP findings, and skips LinkedIn links", () => {
     expect(watchlistRowView(row({ legacy: { checkedAt: new Date("2026-12-01T08:00:00Z"), findingsMd: "Two roles." } }))).toEqual({ kind: "legacy", meta: "checked yesterday", findingsMd: "Two roles." });
     expect(watchlistRowView(row({}))).toEqual({ kind: "legacy", meta: "not checked yet", findingsMd: null });
-    expect(watchlistRowView(row({ linkedIn: true }))).toMatchObject({ meta: "skipped · LinkedIn has its own search" });
+    expect(watchlistRowView(row({ linkedIn: true }))).toMatchObject({ meta: "skipped · LinkedIn has its own search", emptyText: "Searches skip LinkedIn links here: LinkedIn has its own search." });
   });
 });
