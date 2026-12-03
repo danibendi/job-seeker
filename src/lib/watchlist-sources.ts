@@ -164,6 +164,8 @@ function httpsUrl(value: unknown) {
 }
 
 function role(externalId: unknown, title: unknown, location: unknown, url: unknown): ListedRole | null {
+  // Any field PostgreSQL cannot store makes the whole entry unreadable, never silently blank.
+  if ([externalId, title, location, url].some((value) => typeof value === "string" && value.includes("\u0000"))) return null;
   const id = typeof externalId === "number" && Number.isSafeInteger(externalId) ? String(externalId) : text(externalId, 200);
   const name = text(title, 500);
   const link = httpsUrl(url);
@@ -285,8 +287,9 @@ export function comparableTitle(value: string) {
 export function companyMatchesSite(company: string, site: { label: string; url: string }) {
   const name = comparableTitle(company).replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|co|labs|technologies|group|careers)\b/g, " ").replace(/\s+/g, " ").trim();
   if (!name) return false;
-  // Whole words of the label, or a whole part of the address (a host label or path
-  // segment, where Greenhouse, Lever and Ashby put the board's name): "acme" is not "acmeology".
+  // The site's own label, without generic words such as "careers", must be the employer's
+  // name ("Acme careers", not "Acme Analytics careers"), or a whole part of the address must be
+  // (a host label or path segment, where Greenhouse, Lever and Ashby put the board's name).
   let parts: string[] = [];
   try {
     const url = new URL(site.url);
@@ -294,5 +297,7 @@ export function companyMatchesSite(company: string, site: { label: string; url: 
   } catch {
     parts = [];
   }
-  return ` ${comparableTitle(site.label)} `.includes(` ${name} `) || parts.includes(name.replace(/ /g, ""));
+  const label = comparableTitle(site.label).replace(/\b(careers?|jobs?|job board|vacancies|openings|hiring|work with us|join us|page|site|board)\b/g, " ")
+    .replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|co|labs|technologies|group)\b/g, " ").replace(/\s+/g, " ").trim();
+  return label === name || parts.includes(name.replace(/ /g, ""));
 }

@@ -68,7 +68,8 @@ describe("job lists are parsed into stable roles", () => {
     expect(parseJobList("greenhouse", { jobs: [
       { id: 1, title: "Design\u0000Lead", location: { name: "London" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/1" },
       { id: 2, title: "Service Designer", location: { name: "London" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/2" },
-    ] })).toMatchObject({ roles: [{ externalId: "2" }], unreadable: 1 });
+      { id: 3, title: "Design Ops", location: { name: "Lon\u0000don" }, absolute_url: "https://job-boards.greenhouse.io/northwind/jobs/3" },
+    ] })).toMatchObject({ roles: [{ externalId: "2" }], unreadable: 2 });
   });
 
   it("refuses a response that is not the system's list shape", () => {
@@ -97,6 +98,9 @@ describe("what counts as a complete list", () => {
     expect(companyMatchesSite("Northwind Labs", { label: "Mozilla careers", url: "https://www.mozilla.org/careers" })).toBe(false);
     // A whole part of the address, not a substring of it.
     expect(companyMatchesSite("Acme", { label: "Acmeology careers", url: "https://careers.acmeology.example/jobs" })).toBe(false);
+    // The label must name the employer itself, not a longer name that contains it.
+    expect(companyMatchesSite("Acme", { label: "Acme Analytics careers", url: "https://careers.acme-analytics.example/jobs" })).toBe(false);
+    expect(companyMatchesSite("Acme Analytics Ltd", { label: "Acme Analytics careers", url: "https://careers.acme-analytics.example/jobs" })).toBe(true);
     expect(comparableTitle("C# Engineer")).not.toBe(comparableTitle("C++ Engineer"));
     expect(comparableTitle("  Senior  Designer ")).toBe(comparableTitle("senior designer"));
   });
