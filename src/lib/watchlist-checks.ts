@@ -7,7 +7,7 @@ import { activityLog, agentTasks, companies, jobs, notificationPreferences, watc
 import { sha256OpaqueToken, type AgentTaskGrant } from "@/lib/agent-task-contract";
 import { fetchPublicJobList, fetchPublicPageHtml, PublicSourceFetchError } from "@/lib/public-source-fetch";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
-import { assistantRoleId, comparableTitle, companyMatchesSite, isLinkedInUrl, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
+import { assistantRoleId, comparableTitle, companyMatchesSite, titleOnlyRoleId, isLinkedInUrl, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
 import { isWatchlistSiteDue, type WatchlistCadence, type WatchlistCheckMethod, type WatchlistCheckView } from "@/lib/watchlist-status";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { getWorkspace } from "@/lib/workspace";
@@ -388,7 +388,7 @@ export async function recordAssistantSiteCheck(task: TaskRow, input: z.infer<typ
       // A page whose links the assistant cannot see still lists titles: such a role is
       // known by its title and place, and points at the site until a search finds its page.
       const link = role.url ? assistantRoleId(role.url) : null;
-      const externalId = link ?? `title:${title.toLocaleLowerCase("en")}|${(location ?? "").toLocaleLowerCase("en")}`.slice(0, 1_000);
+      const externalId = link ?? titleOnlyRoleId(title, location);
       if (roles.has(externalId)) continue;
       roles.set(externalId, { externalId, title, location, url: link ?? assistantRoleId(site.url) ?? site.url });
     }

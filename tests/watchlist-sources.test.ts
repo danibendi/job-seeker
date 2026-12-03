@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ashbyPostingHtml, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
-import { assistantRoleId, comparableTitle, companyMatchesSite, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
+import { assistantRoleId, comparableTitle, companyMatchesSite, titleOnlyRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
 
 describe("full-list sites are recognised by address", () => {
   it("reads Greenhouse, Lever and Ashby boards and their job pages as the board's list", () => {
@@ -75,6 +75,12 @@ describe("job lists are parsed into stable roles", () => {
   it("refuses a response that is not the system's list shape", () => {
     expect(() => parseJobList("greenhouse", [])).toThrow(JobListFormatError);
     expect(() => parseJobList("lever", { jobs: [] })).toThrow(JobListFormatError);
+  });
+
+  it("keeps a title-only role the same when a re-read lists its places in another order", () => {
+    expect(titleOnlyRoleId("Senior  Data Analyst, Firefox", "Remote UK, Remote Germany")).toBe(titleOnlyRoleId("senior data analyst, firefox", "Remote Germany; Remote UK"));
+    expect(titleOnlyRoleId("Field Marketing Manager", "Remote UK")).not.toBe(titleOnlyRoleId("Field Marketing Manager", "Remote France"));
+    expect(titleOnlyRoleId("Designer", null)).toBe("title:designer|");
   });
 
   it("reduces roles the assistant reports to stable links and skips LinkedIn", () => {

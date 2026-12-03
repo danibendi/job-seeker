@@ -253,6 +253,16 @@ export function isLinkedInUrl(raw: string) {
   return Boolean(url && /(^|\.)linkedin\.com$/i.test(url.hostname));
 }
 
+/**
+ * The stable ID of a role the assistant reported without a link: its title and the
+ * set of places it lists, in any order, so a re-read that lists them differently is
+ * still the same role.
+ */
+export function titleOnlyRoleId(title: string, location: string | null) {
+  const places = [...new Set((location ?? "").split(/[,;|·/]+|\s+and\s+/i).map((place) => comparableTitle(place)).filter(Boolean))].sort();
+  return `title:${comparableTitle(title)}|${places.join(",")}`.slice(0, 1_000);
+}
+
 /** A role link the assistant reports, reduced to a stable ID: no fragment and no tracking parameters. */
 export function assistantRoleId(raw: string) {
   const link = httpsUrl(raw);
