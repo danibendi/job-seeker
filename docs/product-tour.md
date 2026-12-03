@@ -64,9 +64,9 @@ Agencies holds recruiter contacts, specialisms, outreach status, and notes. It i
 
 ![Agencies: contact details and outreach tracking for fictional recruiting firms](screenshots/agencies.png)
 
-Watchlist keeps companies, job boards, and alerts together, including priority, cadence, last check, and findings. These entries guide your search; adding a URL does not automatically install a connector for that site.
+Watchlist keeps companies, job boards, and alerts together, each with a daily or weekly check. With **Watchlist sites** switched on, every search first checks the sites that are due and each row reports what it found: when it was checked, what was new, which roles were saved, and what went wrong. Sites on Greenhouse, Lever or Ashby, or careers pages linking to one, are read as a full list by the app itself; the assistant reads other sites, and their rows say they may miss roles. A first check treats every open role as new; roles that do not fit in one search wait for the next.
 
-![Watchlist: prioritised sources with check cadence and recorded findings](screenshots/watchlist.png)
+![Watchlist: each site's last check, new roles, saved roles and problems](screenshots/watchlist.png)
 
 ## Make the search yours
 

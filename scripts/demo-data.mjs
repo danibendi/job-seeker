@@ -157,7 +157,7 @@ const requiredTables = [
   "search_settings", "cv_documents", "digests", "activity_log", "events_outbox", "linkedin_snapshots",
   "linkedin_ingest_receipts", "agent_tasks", "agent_execution_settings", "agent_schedule_occurrences",
   "linkedin_search_runs", "linkedin_search_lanes", "linkedin_search_pages", "linkedin_search_details",
-  "agent_worker_pauses", "agent_worker_contacts",
+  "agent_worker_pauses", "agent_worker_contacts", "watchlist_checks", "watchlist_roles",
 ];
 
 const singletonTables = new Set(["workspaces", "agent_execution_settings"]);
@@ -260,7 +260,7 @@ async function insertWorkflow(tx, data) {
 }
 
 async function insertDirectoriesAndSettings(tx, data) {
-  const { anchor, companies } = data;
+  const { anchor, companies, jobs } = data;
   await tx`insert into agencies (id, name, website, contacts, status, notes_md, last_contact_at) values
     (${uuid(10, 1)}, 'Storyline Talent Collective', 'https://storyline-talent.example', ${tx.json([{ name: "Taylor Reed", role: "Fictional design recruiter", email: "taylor@storyline-talent.example" }])}, 'active', 'Synthetic specialist recruiter for design leadership and design operations. Agreed to share roles with clear remit and salary bands.', ${at(anchor, { days: -3 })}),
     (${uuid(10, 2)}, 'Northbank Creative Search', 'https://northbank-search.example', ${tx.json([{ name: "Casey Rowan", role: "Fictional partner", email: "casey@northbank-search.example" }])}, 'contacted', 'Introductory note sent in this fictional demo. Follow up with the two-paragraph positioning statement.', ${at(anchor, { days: -7 })}),
@@ -269,11 +269,43 @@ async function insertDirectoriesAndSettings(tx, data) {
     (${uuid(11, 1)}, ${uuid(10, 1)}, null, 'email', 'in', ${"Fictional recruiter shared a market update and asked for Alex's preferred remit."}, ${at(anchor, { days: -3 })}, 'Send the design-programme CV and shortlist criteria.', ${dateAt(anchor, 1)}),
     (${uuid(11, 2)}, null, ${companies[4].id}, 'email', 'out', 'Sent a fictional thank-you note after the screening conversation.', ${at(anchor, { days: -4 })}, 'Prepare for the panel.', ${dateAt(anchor, 1)})`;
   await tx`insert into watchlist_items (id, label, url, kind, cadence, last_checked_at, last_findings_md) values
-    (${uuid(12, 1)}, 'Northstar Loom careers', 'https://careers.northstar-loom.example', 'company', 'daily', ${at(anchor, { hours: -4 })}, 'Found the Design Program Manager role. No other matching leadership vacancies in this fictional snapshot.'),
-    (${uuid(12, 2)}, 'Paper Moon Cloud careers', 'https://careers.paper-moon-cloud.example', 'company', 'weekly', ${at(anchor, { days: -2 })}, 'Offer-stage role remains listed; two unrelated engineering roles were ignored.'),
+    (${uuid(12, 1)}, 'Northstar Loom careers', 'https://careers.northstar-loom.example', 'company', 'daily', null, null),
+    (${uuid(12, 2)}, 'Paper Moon Cloud careers', 'https://careers.paper-moon-cloud.example', 'company', 'weekly', null, null),
     (${uuid(12, 3)}, 'Fictional Design Leadership Board', 'https://jobs.design-leadership.example/search', 'board', 'daily', ${at(anchor, { hours: -7 })}, 'Three roles reviewed; Juniper Arc was the strongest match.'),
     (${uuid(12, 4)}, 'UK design operations alert', 'https://alerts.example/design-operations-uk', 'alert', 'daily', ${at(anchor, { days: -1 })}, 'Mossline Analytics added; remote eligibility still needs confirmation.'),
-    (${uuid(12, 5)}, 'European service design alert', 'https://alerts.example/service-design-europe', 'alert', 'weekly', null, null)`;
+    (${uuid(12, 5)}, 'European service design alert', 'https://alerts.example/service-design-europe', 'alert', 'weekly', null, null),
+    (${uuid(12, 6)}, 'Juniper Arc careers', 'https://careers.juniper-arc.example', 'company', 'daily', null, null),
+    (${uuid(12, 7)}, 'Mossline Analytics careers', 'https://careers.mossline-analytics.example', 'company', 'daily', null, null),
+    (${uuid(12, 8)}, 'Kestrel Works careers', 'https://careers.kestrel-works.example', 'company', 'daily', null, null)`;
+  // Searches' checks of the company sites: a first full list, a new role since
+  // yesterday, a site that did not answer, and a site Orbit read (DEV-132).
+  const checks = [
+    [uuid(30, 1), uuid(12, 1), at(anchor, { days: -1, hours: 0.03 }), "full_list", "greenhouse", "checked", 37, 37, null, null],
+    [uuid(30, 2), uuid(12, 1), at(anchor, { hours: 0.03 }), "full_list", "greenhouse", "checked", 38, 2, null, null],
+    [uuid(30, 3), uuid(12, 6), at(anchor, { hours: 0.05 }), "full_list", "ashby", "checked", 64, 64, null, null],
+    [uuid(30, 4), uuid(12, 7), at(anchor, { days: -3, hours: 0.04 }), "full_list", "lever", "checked", 21, 21, null, null],
+    [uuid(30, 5), uuid(12, 7), at(anchor, { hours: 0.07 }), "full_list", "lever", "failed", null, null, "The site didn't answer", null],
+    [uuid(30, 6), uuid(12, 2), at(anchor, { days: -12 }), "assistant", null, "checked", 3, 3, null, "Three roles listed: an offer-stage design role and two engineering roles."],
+    [uuid(30, 7), uuid(12, 2), at(anchor, { days: -5 }), "assistant", null, "checked", 3, 0, null, "Offer-stage role remains listed; two unrelated engineering roles were ignored."],
+  ];
+  for (const [id, item, checkedAt, method, system, outcome, open, fresh, error, note] of checks) {
+    await tx`insert into watchlist_checks (id, watchlist_item_id, task_id, checked_at, method, job_system, outcome, complete, open_count, new_count, error, note_md) values
+      (${id}, ${item}, null, ${checkedAt}, ${method}, ${system}, ${outcome}, ${method === "full_list" && outcome === "checked"}, ${open}, ${fresh}, ${error}, ${note})`;
+  }
+  const roleTitles = ["Brand Designer", "Senior Frontend Engineer", "Data Platform Engineer", "Account Executive", "Customer Success Manager", "Site Reliability Engineer", "Finance Business Partner", "Recruiting Coordinator"];
+  const roles = [
+    // Northstar Loom: the new role that was saved, and one that did not fit.
+    [uuid(31, 1), uuid(12, 1), "ns-design-program-manager", "Design Program Manager", "London, United Kingdom", uuid(30, 2), "saved", jobs[0].id, null],
+    [uuid(31, 2), uuid(12, 1), "ns-brand-designer", "Brand Designer", "London, United Kingdom", uuid(30, 2), "not_fit", null, "Brand-only remit"],
+    // Juniper Arc's first full list: one saved, most did not fit, twelve wait for the next search.
+    [uuid(31, 3), uuid(12, 6), "ja-senior-design-operations-lead", "Senior Design Operations Lead", "Amsterdam, Netherlands", uuid(30, 3), "saved", jobs[1].id, null],
+    ...Array.from({ length: 63 }, (_, index) => [uuid(31, 10 + index), uuid(12, 6), `ja-role-${index + 1}`, `${roleTitles[index % roleTitles.length]} ${Math.floor(index / roleTitles.length) + 1}`, index % 2 ? "Amsterdam, Netherlands" : "Remote, Europe", uuid(30, 3), index < 51 ? "not_fit" : "pending", null, index < 51 ? "Outside the target roles" : null]),
+  ];
+  for (const [id, item, externalId, title, place, checkId, decision, jobId, note] of roles) {
+    const check = checks.find(([checkKey]) => checkKey === checkId);
+    await tx`insert into watchlist_roles (id, watchlist_item_id, external_id, title, location, url, first_seen_at, last_seen_at, first_check_id, decision, decision_note, job_id, decided_at) values
+      (${id}, ${item}, ${externalId}, ${title}, ${place}, ${`https://careers.example/${externalId}`}, ${check[2]}, ${check[2]}, ${checkId}, ${decision}, ${note}, ${jobId}, ${decision === "pending" ? null : check[2]})`;
+  }
   await tx`insert into strategy_sections (id, key, title, content_md, sort, updated_at) values
     (${uuid(13, 1)}, 'positioning', 'Positioning', 'Alex leads design programmes where the challenge is coordination, evidence, and organisational change—not simply adding process. Prioritise roles with a portfolio remit and access to senior decision-makers.', 10, ${at(anchor, { days: -4 })}),
     (${uuid(13, 2)}, 'proof', 'Evidence to use', '- 32% shorter decision lead time in a fictional four-country portfolio\n- Operating model for a 42-person design practice\n- Inclusive service transformation across policy, operations, and digital teams', 20, ${at(anchor, { days: -4 })}),
@@ -290,8 +322,8 @@ async function insertDirectoriesAndSettings(tx, data) {
   await tx`insert into search_settings (id, minimum_fit_score, follow_up_days, target_roles, languages, excluded_companies, excluded_keywords, locations, work_modes, remote, schedule, tailor_cv_suggestions, notes_md, updated_at) values
     ('owner', 70, 10, ${tx.array(["Design Program Manager", "Design Operations Lead", "Principal Service Designer"])}, ${tx.array(["English", "French"])}, ${tx.array(["Example Tobacco Group"])}, ${tx.array(["junior", "pure brand", "production-only"])}, ${tx.json([{ city: "London", country: "GB", radiusKm: 55 }, { city: "Amsterdam", country: "NL", radiusKm: 30 }])}, ${tx.array(["hybrid"])}, ${tx.json({ enabled: true, countries: ["GB", "NL"], searchLocations: [{ city: "London", country: "GB" }, { city: "Amsterdam", country: "NL" }], includeWorldwide: false, includeUnspecified: false })}, ${tx.json({ enabled: false, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })}, true, 'Prioritise roles with portfolio authority, measurable service outcomes, and mature cross-functional partners. Synthetic preferences for the public demo.', ${at(anchor)})`;
   await tx`insert into agent_execution_settings (id, search_executor, evaluation_executor, search_sources, max_pages, max_detail_fetches, max_duration_seconds, updated_at) values
-    ('owner', 'unassigned', 'unassigned', ${tx.array([])}, 10, 30, 1200, ${at(anchor)})
-    on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = '{}', updated_at = excluded.updated_at`;
+    ('owner', 'unassigned', 'unassigned', ${tx.array(["watchlist"])}, 10, 30, 1200, ${at(anchor)})
+    on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = excluded.search_sources, updated_at = excluded.updated_at`;
 }
 
 async function insertActivity(tx, data) {

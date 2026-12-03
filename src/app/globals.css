@@ -329,6 +329,27 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .disclosure.quiet { border: 0; background: transparent; }
 .disclosure.quiet summary { padding-inline: 0; }
 .disclosure.quiet .body { padding-inline: 0; }
+/* Watchlist: the check report in each row (DEV-132). */
+.ck-res.warn { display: inline-flex; align-items: center; gap: 4px; color: var(--warn-ink); font-weight: 650; }
+.ck-res svg { width: 12px; height: 12px; flex: 0 0 12px; }
+.ck { display: grid; gap: 8px; font-size: 13.5px; line-height: 1.45; }
+.ck p { margin: 0; }
+.ck-new { display: grid; gap: 2px; }
+.ck-h { font-weight: 650; }
+.ck-rest { color: var(--ink-2); }
+.ck-saved { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.ck-k { color: var(--good-ink); font-weight: 650; padding: 6px 0; }
+.ck-links { display: grid; min-width: 0; }
+.ck-role { display: block; padding: 6px 0; min-width: 0; }
+.ck-role .ck-rt { display: block; color: var(--brand); font-weight: 650; text-wrap: pretty; }
+.ck-role .ck-chev { display: inline-block; width: 15px; height: 15px; margin-left: 2px; vertical-align: -3px; stroke-width: 2.4; }
+.ck-role:hover .ck-rt { text-decoration: underline; text-underline-offset: 3px; }
+.ck-note { color: var(--ink-2); }
+.ck-note p { margin: 0; }
+.ck-prob { display: flex; align-items: flex-start; gap: 6px; color: var(--warn-ink); font-weight: 650; text-wrap: pretty; }
+.ck-ctx { display: grid; gap: 1px; color: var(--ink-3); font-size: 12.5px; }
+.wl-off { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; color: var(--ink-3); font-size: 12.5px; line-height: 1.4; }
+.wl-off svg { width: 14px; height: 14px; flex: 0 0 14px; }
 
 /* ---------- Markdown reader ---------- */
 .md { font-size: 14.5px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }

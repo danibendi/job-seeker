@@ -252,6 +252,49 @@ export const watchlistItems = pgTable("watchlist_items", {
   lastFindingsMd: text("last_findings_md"),
 }, (table) => [uniqueIndex("watchlist_url_unique").on(table.url)]);
 
+// One check of a Watchlist site by a search: read in full by the app
+// (method full_list) or by the assistant, or derived as not checked.
+export const watchlistChecks = pgTable("watchlist_checks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  watchlistItemId: uuid("watchlist_item_id").notNull().references(() => watchlistItems.id, { onDelete: "cascade" }),
+  taskId: uuid("task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  method: varchar("method", { length: 20 }).notNull(),
+  jobSystem: varchar("job_system", { length: 20 }),
+  outcome: varchar("outcome", { length: 20 }).notNull(),
+  /** True only when every role on the site's full lists was read; only such a check may retire roles. */
+  complete: boolean("complete").notNull().default(false),
+  openCount: integer("open_count"),
+  newCount: integer("new_count"),
+  error: text("error"),
+  noteMd: text("note_md"),
+}, (table) => [
+  index("watchlist_checks_item_idx").on(table.watchlistItemId, table.checkedAt),
+  uniqueIndex("watchlist_checks_task_item_unique").on(table.taskId, table.watchlistItemId),
+]);
+
+// Every role a check saw on a site, with what a search decided about it.
+export const watchlistRoles = pgTable("watchlist_roles", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  watchlistItemId: uuid("watchlist_item_id").notNull().references(() => watchlistItems.id, { onDelete: "cascade" }),
+  externalId: varchar("external_id", { length: 1000 }).notNull(),
+  title: varchar("title", { length: 500 }).notNull(),
+  location: text("location"),
+  url: text("url").notNull(),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+  firstCheckId: uuid("first_check_id").references(() => watchlistChecks.id, { onDelete: "set null" }),
+  decision: varchar("decision", { length: 20 }).notNull().default("pending"),
+  decisionNote: text("decision_note"),
+  jobId: uuid("job_id").references(() => jobs.id, { onDelete: "set null" }),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  decidedByTaskId: uuid("decided_by_task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+}, (table) => [
+  uniqueIndex("watchlist_roles_item_external_unique").on(table.watchlistItemId, table.externalId),
+  index("watchlist_roles_pending_idx").on(table.decision, table.watchlistItemId),
+  index("watchlist_roles_first_check_idx").on(table.firstCheckId),
+]);
+
 export const strategySections = pgTable("strategy_sections", {
   id: uuid("id").primaryKey().defaultRandom(),
   key: varchar("key", { length: 120 }).notNull(),
