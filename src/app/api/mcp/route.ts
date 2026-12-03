@@ -71,8 +71,11 @@ const tailoringChangeSchema = z.object({ id: z.string().min(1), section: z.strin
  * The written posting also starts its own open history: the assistant writes it from the posting it has
  * just read, so it counts as seen open now, and the 30-day rule never judges it by the old posting's date.
  */
-function resetPostingCheckIfChanged(title: string, url: string) {
-  const changed = sql`(${jobs.title} is distinct from ${title} or ${jobs.url} is distinct from ${url})`;
+function resetPostingCheckIfChanged(written: { title?: string; url: string }) {
+  // Only the fields this write actually stores: a branch that keeps the title must not compare it.
+  const changed = written.title === undefined
+    ? sql`(${jobs.url} is distinct from ${written.url})`
+    : sql`(${jobs.title} is distinct from ${written.title} or ${jobs.url} is distinct from ${written.url})`;
   return {
     postingCheckedAt: sql`case when ${changed} then null else ${jobs.postingCheckedAt} end`,
     postingCheckResult: sql`case when ${changed} then null else ${jobs.postingCheckResult} end`,
@@ -190,7 +193,7 @@ const handler = createMcpHandler((server) => {
           fitScore: null, fitAnalysisMd: null, fitFactors: [], analysisStatus: "pending" as const,
           analysisError: null, recommendedCvVariantId: null,
         } : {}),
-        ...resetPostingCheckIfChanged(input.title, input.url),
+        ...resetPostingCheckIfChanged({ title: input.title, url: input.url }),
       }).where(eq(jobs.id, sameUrl.id));
       return result({ job_id: sameUrl.id, outcome: "updated", analysis_reset: identityChanged });
     }
@@ -200,7 +203,7 @@ const handler = createMcpHandler((server) => {
       await db.update(jobs).set({
         url: input.url, source: input.source, location: input.location, workMode: input.work_mode,
         salaryText: input.salary_text, descriptionMd: input.description_md, postedAt: optionalDate(input.posted_at) ?? existing.postedAt,
-        ...resetPostingCheckIfChanged(input.title, input.url),
+        ...resetPostingCheckIfChanged({ url: input.url }),
       }).where(eq(jobs.id, existing.id));
       return result({ job_id: existing.id, outcome: "updated" });
     }
@@ -254,7 +257,7 @@ const handler = createMcpHandler((server) => {
         analysisError: null,
         recommendedCvVariantId: null,
         // A check of the old posting says nothing about the corrected one; an in-flight check is discarded.
-        ...resetPostingCheckIfChanged(input.title, input.canonical_url),
+        ...resetPostingCheckIfChanged({ title: input.title, url: input.canonical_url }),
       }).where(eq(jobs.id, input.job_id));
       await tx.insert(activityLog).values({
         actor: "assistant",
