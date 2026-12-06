@@ -1,5 +1,6 @@
 // The assignment pattern of dotenv 16 as vendored in Next.js' `@next/env`, so that
 // the setup and diagnostic scripts split a file exactly as the app does.
+const QUOTED = /^(['"`])([\s\S]*)\1$/gm;
 const ASSIGNMENT =
   /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/gm;
 
@@ -15,7 +16,7 @@ export function parseEnvFile(text) {
   for (const match of String(text).replace(/\r\n?/gm, "\n").matchAll(ASSIGNMENT)) {
     let value = (match[2] || "").trim();
     const quote = value[0];
-    value = value.replace(/^(['"`])([\s\S]*)\1$/gm, "$2");
+    value = value.replace(QUOTED, "$2");
     if (quote === '"') value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r");
     values[match[1]] = value.replace(/\\\$/g, "$");
   }
@@ -35,7 +36,8 @@ function unrepresentable(reason) {
  * contain: single quotes, then backticks, then double quotes, where `\n` and
  * `\r` are the only escapes and line breaks are written. A single-line value
  * that fits none of them is written unquoted when the loader keeps it whole.
- * Anything else is refused rather than corrupted.
+ * Every result fits on one physical line, as `scripts/setup.mjs` updates files
+ * line by line. Anything else is refused rather than corrupted.
  */
 export function quoteEnvValue(value) {
   const text = String(value);
@@ -57,7 +59,13 @@ export function quoteEnvValue(value) {
     }
   }
   // Unquoted values run to the end of the line or a `#` and are trimmed; a leading quote starts a quoted value.
-  if (!multiline && !text.includes("#") && /^[^\s'"`]/.test(text) && !/\s$/.test(text)) return escaped;
+  // The loader also strips quotes around text that follows U+2028 or U+2029, so check that too.
+  if (
+    !multiline && !text.includes("#") && /^[^\s'"`]/.test(text) && !/\s$/.test(text)
+    && escaped.replace(QUOTED, "$2") === escaped
+  ) {
+    return escaped;
+  }
   throw unrepresentable(
     "it needs several quote characters together with a line break, a #, surrounding spaces, " +
       "a leading quote or a trailing backslash",

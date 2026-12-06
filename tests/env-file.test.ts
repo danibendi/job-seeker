@@ -65,7 +65,7 @@ describe("quoteEnvValue through @next/env", () => {
   });
 
   it("round-trips or refuses every mix of the loader's special characters", () => {
-    const alphabet = ["a", "n", "r", "$", "{", "}", "\\", '"', "'", "`", "#", " ", "=", ":", "\n", "\r", "\u2028", "\0"];
+    const alphabet = ["a", "n", "r", "$", "{", "}", "\\", '"', "'", "`", "#", " ", "=", ":", "\n", "\r", "\u2028", "\u2029", "\0"];
     let seed = 145;
     const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
     const values: Record<string, string> = {};
@@ -86,7 +86,7 @@ describe("quoteEnvValue through @next/env", () => {
   });
 
   it("refuses a value it cannot write losslessly, without echoing it", () => {
-    for (const value of [`a'b"c\`d\ne`, 'say "hi"\nthere', "C:\\new\nline", "ends with # and \\", " 'a\"b`c", "nul\0", "\ud800"]) {
+    for (const value of [`a'b"c\`d\ne`, 'say "hi"\nthere', "C:\\new\nline", "ends with # and \\", " 'a\"b`c", "nul\0", "\ud800", `lead\u2028"it's \`ok\`"`, `lead\u2029'a"b\`c'`]) {
       expect(() => quoteEnvValue(value)).toThrow(/cannot be written/);
       try {
         quoteEnvValue(value);
