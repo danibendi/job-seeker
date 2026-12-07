@@ -48,7 +48,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const data = await getActivityData();
   const { timeZone } = data;
   // Work held behind paused workers changes only when the owner acts here or
-  // elsewhere, so it refreshes slowly: frequent refreshes can cancel clicks.
+  // elsewhere, so it refreshes slowly.
   const held = new Set<string>(data.heldExecutors);
   const registered = new Set<string>(data.registeredExecutors);
   const interruptedTasks = new Set(data.interruptedTaskIds);
