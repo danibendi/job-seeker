@@ -25,8 +25,9 @@ export const MOVE_GIVE_UP_MS = 5 * 60_000;
  * `target` and ends when that exact address appears.
  * `thenSubmit` marks a form submitted while a navigation was pending: Next runs it after the
  * navigations queued before it, so its own wait starts when they land or Back replaces them.
+ * `navigation` marks a wait started by a navigation rather than by a form submission.
  */
-type Wake = { from: string; target: string | null; startedAt: number; expectsMove: boolean; thenSubmit: boolean };
+type Wake = { from: string; target: string | null; startedAt: number; expectsMove: boolean; navigation: boolean; thenSubmit: boolean };
 
 let rerender: (() => void) | null = null;
 let wake: Wake | null = null;
@@ -66,9 +67,9 @@ function tick() {
   schedule();
 }
 
-function waitFor({ expectsMove, target = null, thenSubmit = false }: { expectsMove: boolean; target?: string | null; thenSubmit?: boolean }) {
+function waitFor({ expectsMove, target = null, navigation = false, thenSubmit = false }: { expectsMove: boolean; target?: string | null; navigation?: boolean; thenSubmit?: boolean }) {
   if (!rerender) return stop();
-  wake = { from: withoutHash(window.location.href), target, startedAt: Date.now(), expectsMove, thenSubmit };
+  wake = { from: withoutHash(window.location.href), target, startedAt: Date.now(), expectsMove, navigation, thenSubmit };
   schedule();
 }
 
@@ -86,15 +87,18 @@ export function wakeAfterNavigation(href: string, navigationType: "push" | "repl
   }
   // Each push or replace replaces the pending navigation, so it starts a fresh wait.
   const current = window.location.href;
-  if (withoutHash(target) !== withoutHash(current)) waitFor({ expectsMove: true, thenSubmit });
-  else if (target !== current) waitFor({ expectsMove: true, target, thenSubmit });
-  else waitFor({ expectsMove: false, thenSubmit });
+  if (withoutHash(target) !== withoutHash(current)) waitFor({ expectsMove: true, navigation: true, thenSubmit });
+  else if (target !== current) waitFor({ expectsMove: true, target, navigation: true, thenSubmit });
+  else waitFor({ expectsMove: false, navigation: true, thenSubmit });
 }
 
 /** Called for each form submission: a server action updates the router the same way. */
 export function wakeAfterSubmit() {
-  if (wake && wake.expectsMove && rerender) {
+  if (wake && (wake.expectsMove || wake.navigation) && rerender) {
     wake.thenSubmit = true;
+    // A navigation to the address already shown never changes it, so its landing cannot be
+    // seen: keep helping on a navigation's longer schedule instead of 30 seconds from now.
+    wake.expectsMove = true;
     return;
   }
   // Remember the submission too: a navigation started before it runs first.

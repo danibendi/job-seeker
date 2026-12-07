@@ -140,6 +140,20 @@ describe("router wake (DEV-140)", () => {
     expect(rendersDuring(10_000)).toBe(0);
   });
 
+  it("keeps helping a form submitted behind a navigation to the address already shown", () => {
+    wake.wakeAfterNavigation("/activity?tab=requests", "push"); // the tab already shown
+    location.href = "http://app.test/activity?tab=requests";
+    wake.wakeAfterNavigation("/activity?tab=requests", "push");
+    vi.advanceTimersByTime(1_000);
+    wake.wakeAfterSubmit(); // Retry, queued behind that navigation
+
+    // That navigation's landing cannot be seen, so the navigation's schedule continues past 30 s.
+    expect(rendersDuring(29_000)).toBe(116);
+    expect(rendersDuring(60_000)).toBe(12);
+    expect(rendersDuring(4 * 60_000)).toBe(41); // stops five minutes after the navigation started
+    expect(rendersDuring(60_000)).toBe(0);
+  });
+
   it("starts a queued form submission's wait on Back or Forward", () => {
     wake.wakeAfterNavigation("/activity?tab=timeline", "push");
     wake.wakeAfterSubmit();
