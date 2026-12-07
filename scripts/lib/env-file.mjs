@@ -48,7 +48,7 @@ function lastUnescapedDollar(value) {
   return -1;
 }
 
-function interpolate(value, environment, parsed) {
+function interpolate(value, environment, parsed, inserted) {
   for (let substitutions = 0; ; substitutions += 1) {
     const index = lastUnescapedDollar(value);
     if (index === -1) return value;
@@ -58,7 +58,9 @@ function interpolate(value, environment, parsed) {
       throw new RangeError("Expansion does not finish");
     }
     const [, reference, name, fallback] = match;
-    value = value.replace(reference, environment[name] || fallback || parsed[name] || "");
+    const replacement = environment[name] || fallback || parsed[name] || "";
+    if (typeof replacement === "string" && replacement) inserted?.push(replacement);
+    value = value.replace(reference, replacement);
   }
 }
 
@@ -81,14 +83,17 @@ export class EnvExpansionError extends Error {
  * `\$` becomes `$`, so files written with `quoteEnvValue` read back unchanged,
  * and a value ends at its first NUL character, as `process.env` stores it.
  * As in Next.js, a variable that `env` already defines keeps that value, run
- * through the same expansion, instead of the file's.
+ * through the same expansion, instead of the file's, except for the names in
+ * `fromFile`, which take the file's own assignment (its references still
+ * resolve against `env`). Every text a reference brings in is appended to the
+ * `inserted` array when one is given, so that output can be redacted.
  *
  * `env` defaults to `process.env` and is never modified. Pass `{ env: {} }` to
  * read the file on its own. Where Next.js would fail to load the file, because
  * a reference loops or grows without end, this throws `EnvExpansionError`; the
  * message names the variable but no value.
  */
-export function parseEnvFile(text, { env = process.env } = {}) {
+export function parseEnvFile(text, { env = process.env, fromFile = [], inserted } = {}) {
   const parsed = splitEnvFile(text);
   // Names are looked up like properties of `process.env`, inherited ones such as
   // `constructor` included, and Next.js sets its marker before expanding.
@@ -101,9 +106,9 @@ export function parseEnvFile(text, { env = process.env } = {}) {
   }
   environment.__NEXT_PROCESSED_ENV = "true";
   for (const name in parsed) {
-    const value = Object.hasOwn(environment, name) ? environment[name] : parsed[name];
+    const value = Object.hasOwn(environment, name) && !fromFile.includes(name) ? environment[name] : parsed[name];
     try {
-      parsed[name] = interpolate(value, environment, parsed).replace(/\\\$/g, "$");
+      parsed[name] = interpolate(value, environment, parsed, inserted).replace(/\\\$/g, "$");
     } catch {
       // A loop, unbounded growth, or a name that reaches a built-in such as `hasOwnProperty`.
       throw new EnvExpansionError(name);
@@ -128,7 +133,11 @@ export function setEnvValue(text, name, value) {
   const [nameStart, nameEnd] = last.indices[1];
   // The value ends where the loader's value group ends; without a value, after the separator.
   const end = last.indices[2]?.[1] ?? nameEnd + normalized.slice(nameEnd).match(/^(?:\s*=|:\s)/)[0].length;
-  return normalized.slice(0, nameStart) + replacement + normalized.slice(end);
+  const rest = normalized.slice(end);
+  // An unquoted value runs to the next line break, so give it its own line when
+  // anything follows on this one (such as text after U+2028, which ends a quoted value).
+  const separator = !/^['"`]/.test(replacement.slice(name.length + 1)) && /^[^\n]/.test(rest) ? "\n" : "";
+  return normalized.slice(0, nameStart) + replacement + separator + rest;
 }
 
 function unrepresentable(reason) {

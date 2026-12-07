@@ -3,8 +3,11 @@
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import postgres from "postgres";
 import { parseEnvFile } from "./lib/env-file.mjs";
+import { createRedactor, runRedacted } from "./lib/redact.mjs";
+
+// Until the env file is read there is nothing to mask.
+let redact = (text) => String(text);
 
 function optionsFor(argv) {
   const options = { envFile: ".env.local" };
@@ -18,19 +21,31 @@ function optionsFor(argv) {
   return options;
 }
 
-async function fileEnvironment(file) {
-  try { return parseEnvFile(await readFile(path.resolve(file), "utf8")); }
+async function fileEnvironment(file, inserted) {
+  try { return parseEnvFile(await readFile(path.resolve(file), "utf8"), { inserted }); }
   catch (error) {
     if (error?.code === "ENOENT") return {};
     throw error;
   }
 }
 
-/** Whether the driver drizzle-kit uses accepts the connection string. It only parses here; nothing connects. */
-async function driverAccepts(url) {
+// Construct and end a client of the driver drizzle-kit uses, which parses the
+// connection string and the PG* settings it reads from its environment and
+// connects to nothing. Exits 0 when the driver accepts them; prints nothing.
+const driverCheck = `
+const { default: postgres } = await import(process.argv[1]);
+try { await postgres(process.argv[2], { max: 1 }).end({ timeout: 0 }); } catch { process.exitCode = 1; }
+`;
+
+/** Whether the driver accepts `url` in `environment`, the environment drizzle-kit will get. */
+function driverAccepts(url, environment) {
   try {
-    await postgres(url, { max: 1 }).end({ timeout: 0 });
-    return true;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", driverCheck, import.meta.resolve("postgres"), url], {
+      cwd: process.cwd(),
+      env: environment,
+      stdio: "ignore",
+    });
+    return result.status === 0;
   } catch {
     return false;
   }
@@ -42,28 +57,26 @@ async function main() {
     console.log("Usage: npm run db:migrate -- [--env-file PATH]");
     return;
   }
-  const fromFile = await fileEnvironment(options.envFile);
+  const inserted = [];
+  const fromFile = await fileEnvironment(options.envFile, inserted);
   // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
+  // This one object is what the driver check and drizzle-kit both receive.
   const environment = { ...process.env, ...fromFile };
-  // drizzle.config.ts makes the same choice. The driver's errors for a connection
-  // string it rejects quote the string, so check it here and report only the name.
+  redact = createRedactor({ fileValues: fromFile, inserted, environment });
+  // drizzle.config.ts makes the same choice. The driver's errors for settings it
+  // rejects quote them, so check them first and report only the variable names.
   const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
-  if (!(await driverAccepts(url))) {
-    throw new Error(`${environment.DATABASE_URL_UNPOOLED ? "DATABASE_URL_UNPOOLED" : "DATABASE_URL"} is not a connection string the PostgreSQL driver accepts`);
+  if (!driverAccepts(url, environment)) {
+    const name = environment.DATABASE_URL_UNPOOLED ? "DATABASE_URL_UNPOOLED" : "DATABASE_URL";
+    throw new Error(`The PostgreSQL driver rejects ${name} or a PG* setting`);
   }
   const cli = path.resolve("node_modules/drizzle-kit/bin.cjs");
-  let result;
-  try {
-    result = spawnSync(process.execPath, [cli, "migrate"], { cwd: process.cwd(), env: environment, stdio: "inherit" });
-  } catch {
-    // Node's message would quote the offending environment value.
-    throw new Error("Drizzle migration could not start");
-  }
+  const result = runRedacted(process.execPath, [cli, "migrate"], { env: environment }, redact);
   if (result.error || result.status !== 0) throw new Error("Drizzle migration failed");
 }
 
 main().catch((error) => {
-  console.error(`Migration failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(redact(`Migration failed: ${error instanceof Error ? error.message : "unknown error"}`));
   process.exitCode = 1;
 });

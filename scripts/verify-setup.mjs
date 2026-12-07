@@ -3,6 +3,10 @@
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { EnvExpansionError, parseEnvFile } from "./lib/env-file.mjs";
+import { createRedactor } from "./lib/redact.mjs";
+
+// Until the env file is read there is nothing to mask.
+let redact = (text) => String(text);
 
 const VALID_STATUSES = new Set(["passed", "failed", "disabled", "not tested"]);
 
@@ -42,13 +46,13 @@ function safeUrl(value) {
   }
 }
 
-async function readConfiguration(file) {
+async function readConfiguration(file, inserted) {
   try {
     const stat = await lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink()) return { values: {}, check: check("environment_file", "failed", "Path is not a regular, non-symbolic file") };
     const mode = stat.mode & 0o777;
     return {
-      values: parseEnvFile(await readFile(file, "utf8")),
+      values: parseEnvFile(await readFile(file, "utf8"), { inserted }),
       check: mode & 0o077
         ? check("environment_file", "failed", "File permissions allow group or other access")
         : check("environment_file", "passed", "Protected file is present"),
@@ -160,9 +164,11 @@ async function verifyApplication(baseUrl, ownerToken) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) return usage();
-  const config = await readConfiguration(path.resolve(options.envFile));
+  const inserted = [];
+  const config = await readConfiguration(path.resolve(options.envFile), inserted);
   // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== undefined)), ...config.values };
+  redact = createRedactor({ fileValues: config.values, inserted, environment: env });
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   // A missing or placeholder file (such as /dev/null) is fine when the process environment
   // carries the configuration; a file Next.js cannot load is still reported.
@@ -205,16 +211,16 @@ async function main() {
     checks,
     summary: Object.fromEntries([...VALID_STATUSES].map((status) => [status, checks.filter((item) => item.status === status).length])),
   };
-  if (options.json) console.log(JSON.stringify(report, null, 2));
+  if (options.json) console.log(redact(JSON.stringify(report, null, 2)));
   else {
     console.log(`Job Seeker setup verification (${report.generated_at})`);
-    for (const item of checks) console.log(`${item.status.padEnd(10)} ${item.id}: ${item.detail}`);
+    for (const item of checks) console.log(redact(`${item.status.padEnd(10)} ${item.id}: ${item.detail}`));
     console.log(`Summary: ${Object.entries(report.summary).map(([status, count]) => `${status}=${count}`).join(", ")}`);
   }
   if (checks.some((item) => item.status === "failed")) process.exitCode = 1;
 }
 
 main().catch((error) => {
-  console.error(`Verification failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(redact(`Verification failed: ${error instanceof Error ? error.message : "unknown error"}`));
   process.exitCode = 1;
 });

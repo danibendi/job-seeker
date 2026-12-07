@@ -2,10 +2,13 @@
 
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { hash } from "bcryptjs";
 import { parseEnvFile, setEnvValue } from "./lib/env-file.mjs";
+import { createRedactor, runRedacted } from "./lib/redact.mjs";
+
+// Until the env file is read there is nothing to mask.
+let redact = (text) => String(text);
 
 function usage() {
   console.log(`Usage: npm run setup -- [options]
@@ -75,16 +78,18 @@ async function main() {
     contents = setEnvValue(contents, name, value);
     written.set(name, value);
   };
-  // Read the file as the app would with the exported variables, except the ones
-  // setup writes or decides on, which would otherwise shadow what the file holds.
-  const decided = ["SESSION_SECRET", "AUTH_PASSWORD_HASH", "OWNER_MCP_TOKEN", "JOB_SEEKER_LOGIN_PASSWORD"];
+  // Read the file as the app would, except that the names setup writes or decides
+  // on take the file's own assignment instead of an exported value shadowing it.
+  const decided = ["SESSION_SECRET", "AUTH_PASSWORD_HASH", "OWNER_MCP_TOKEN"];
   const exportedExcept = (names) => Object.fromEntries(Object.entries(process.env).filter(([name]) => !names.includes(name)));
 
   for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
     if (process.env[name]) write(name, process.env[name]);
   }
 
-  let values = parseEnvFile(contents, { env: exportedExcept([...decided, ...written.keys()]) });
+  const inserted = [];
+  let values = parseEnvFile(contents, { fromFile: [...decided, ...written.keys()], inserted });
+  redact = createRedactor({ fileValues: values, inserted, environment: process.env });
 
   if (!values.SESSION_SECRET) write("SESSION_SECRET", randomBytes(48).toString("base64url"));
 
@@ -98,7 +103,7 @@ async function main() {
 
   if (options.ownerMcp && !values.OWNER_MCP_TOKEN) write("OWNER_MCP_TOKEN", randomBytes(32).toString("hex"));
 
-  values = parseEnvFile(contents, { env: exportedExcept([...decided, ...written.keys()]) });
+  values = parseEnvFile(contents, { fromFile: [...decided, ...written.keys()] });
   for (const [name, value] of written) {
     if (values[name] !== value) {
       throw new Error(`${name} could not be set in the environment file; remove its other assignments and run setup again`);
@@ -108,7 +113,9 @@ async function main() {
   // The migration reads the finished file as the app does, with the exported
   // variables except those setup has just written there.
   const migrationEnvironment = exportedExcept([...written.keys(), "JOB_SEEKER_LOGIN_PASSWORD"]);
-  if (options.migrate && !{ ...migrationEnvironment, ...parseEnvFile(contents, { env: migrationEnvironment }) }.DATABASE_URL) {
+  const migrationValues = parseEnvFile(contents, { env: migrationEnvironment, inserted });
+  redact = createRedactor({ fileValues: { ...values, ...migrationValues }, inserted, environment: process.env });
+  if (options.migrate && !{ ...migrationEnvironment, ...migrationValues }.DATABASE_URL) {
     throw new Error("DATABASE_URL is required. Put it in the environment file or process environment.");
   }
   await mkdir(path.dirname(target), { recursive: true });
@@ -126,23 +133,13 @@ async function main() {
   }
 
   const command = process.platform === "win32" ? "npm.cmd" : "npm";
-  let migration;
-  try {
-    migration = spawnSync(command, ["run", "db:migrate", "--", "--env-file", target], {
-      cwd: process.cwd(),
-      env: migrationEnvironment,
-      stdio: "inherit",
-    });
-  } catch {
-    // Node's message would quote the offending environment value.
-    throw new Error("Database migration could not start");
-  }
+  const migration = runRedacted(command, ["run", "db:migrate", "--", "--env-file", target], { env: migrationEnvironment }, redact);
   if (migration.error || migration.status !== 0) throw new Error("Database migration failed");
   console.log("Database migration: passed");
   console.log("Next step: start the app and finish /onboarding in your browser.");
 }
 
 main().catch((error) => {
-  console.error(`Setup failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(redact(`Setup failed: ${error instanceof Error ? error.message : "unknown error"}`));
   process.exitCode = 1;
 });

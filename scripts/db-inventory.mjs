@@ -5,6 +5,10 @@ import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import postgres from "postgres";
 import { parseEnvFile } from "./lib/env-file.mjs";
+import { createRedactor } from "./lib/redact.mjs";
+
+// Until the env file is read there is nothing to mask.
+let redact = (text) => String(text);
 
 function parseArgs(argv) {
   const options = { envFile: ".env.local", output: "", compare: [], allowDifferences: false };
@@ -30,9 +34,9 @@ row counts plus SHA-256 digests of canonical PostgreSQL JSON. Compare mode never
 connects to a database. Reports contain no row values or connection strings.`);
 }
 
-async function loadEnv(file) {
+async function loadEnv(file, inserted) {
   try {
-    return parseEnvFile(await readFile(path.resolve(file), "utf8"));
+    return parseEnvFile(await readFile(path.resolve(file), "utf8"), { inserted });
   } catch (error) {
     if (error?.code === "ENOENT") return {};
     throw error;
@@ -45,7 +49,10 @@ function identifier(...parts) {
 
 async function inventory(options) {
   // The environment the app would see: the file's variables, expanded, on top of the process environment.
-  const environment = { ...process.env, ...await loadEnv(options.envFile) };
+  const inserted = [];
+  const fileValues = await loadEnv(options.envFile, inserted);
+  const environment = { ...process.env, ...fileValues };
+  redact = createRedactor({ fileValues, inserted, environment });
   const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
   let sql;
@@ -134,6 +141,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`Inventory failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(redact(`Inventory failed: ${error instanceof Error ? error.message : "unknown error"}`));
   process.exitCode = 1;
 });

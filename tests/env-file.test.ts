@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseEnvFile, quoteEnvValue } from "../scripts/lib/env-file.mjs";
+import { parseEnvFile, quoteEnvValue, setEnvValue } from "../scripts/lib/env-file.mjs";
 
 const directories: string[] = [];
 
@@ -303,5 +303,27 @@ describe("parseEnvFile", () => {
       expect(local, text).toEqual(fromNext);
     });
     expect(failures).toBeLessThan(cases.length / 4);
+  });
+});
+
+describe("setEnvValue", () => {
+  it("changes the assignment Next.js keeps and nothing else", () => {
+    const cases: [string, string][] = [
+      ["", "plain"],
+      ["# header\nOTHER=1", "with $ and 'quotes'"],
+      ["TARGET=old\n# keep this comment\nOTHER=2\n", "new"],
+      ["export TARGET: first # note\nTARGET=second\nOTHER=3\n", "new"],
+      ["TARGET=\nOTHER=4\n", "new"],
+      ["  TARGET = spaced   \r\nOTHER=5\r\n", "new"],
+      ['TARGET="multi\nline"\nOTHER=6\n', "new"],
+      ['TARGET=old\nNOTE="first\nTARGET=inside a note\nlast"\n', "new"],
+      // An unquoted value runs to the next line break, past U+2028.
+      ['TARGET="old"\u2028OTHER=7\n', "ends with a backslash\\"],
+    ];
+    for (const [text, value] of cases) {
+      const updated = setEnvValue(text, "TARGET", value);
+      const expected = { ...parseEnvFile(text, { env: {} }), TARGET: value };
+      expect(readWithNext(updated, Object.keys(expected)), JSON.stringify(text)).toEqual(expected);
+    }
   });
 });
