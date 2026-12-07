@@ -238,12 +238,6 @@ describe("parseEnvFile", () => {
       // Compared as text so that a failure cannot print the environment.
       expect(JSON.stringify(process.env) === before).toBe(true);
       expect(parseEnvFile(text, { env: {} })).toMatchObject({ ENV_TEST_ONLY_IN_FILE: "/extra", ENV_TEST_SHADOWED: "from file" });
-      // What the file itself holds, still reading other names from the process environment.
-      expect(parseEnvFile(text, { keepFileValues: true })).toEqual({
-        ENV_TEST_ONLY_IN_FILE: "from process/extra",
-        ENV_TEST_SHADOWED: "from file",
-        USES_SHADOWED: "from file",
-      });
     } finally {
       vi.unstubAllEnvs();
     }

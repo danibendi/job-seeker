@@ -81,22 +81,20 @@ export class EnvExpansionError extends Error {
  * `\$` becomes `$`, so files written with `quoteEnvValue` read back unchanged,
  * and a value ends at its first NUL character, as `process.env` stores it.
  * As in Next.js, a variable that `env` already defines keeps that value, run
- * through the same expansion, instead of the file's; with `keepFileValues`, the
- * file's own variables are read as if `env` did not set them (what the file
- * itself holds, which `npm run setup` relies on).
+ * through the same expansion, instead of the file's.
  *
  * `env` defaults to `process.env` and is never modified. Pass `{ env: {} }` to
  * read the file on its own. Where Next.js would fail to load the file, because
  * a reference loops or grows without end, this throws `EnvExpansionError`; the
  * message names the variable but no value.
  */
-export function parseEnvFile(text, { env = process.env, keepFileValues = false } = {}) {
+export function parseEnvFile(text, { env = process.env } = {}) {
   const parsed = splitEnvFile(text);
   // Names are looked up like properties of `process.env`, inherited ones such as
   // `constructor` included, and Next.js sets its marker before expanding.
   const environment = Object.create(Object.getPrototypeOf(process.env));
   for (const [name, value] of Object.entries(env)) {
-    if (typeof value === "string" && !(keepFileValues && Object.hasOwn(parsed, name))) {
+    if (typeof value === "string") {
       // A data property, so that a name such as `__proto__` is stored rather than handled by a setter.
       Object.defineProperty(environment, name, { value, writable: true, enumerable: true, configurable: true });
     }
@@ -113,6 +111,24 @@ export function parseEnvFile(text, { env = process.env, keepFileValues = false }
   }
   for (const name in parsed) parsed[name] = parsed[name].split("\0", 1)[0];
   return parsed;
+}
+
+/**
+ * Set `name` in a file's text by replacing its last assignment, which is the one
+ * the loader keeps, or by appending one. Assignments are found as the loader
+ * finds them, so text inside a multi-line quoted value is never mistaken for one,
+ * and `export NAME=` and `NAME: value` count. Line breaks become `\n`.
+ */
+export function setEnvValue(text, name, value) {
+  const normalized = String(text).replace(/\r\n?/gm, "\n");
+  const replacement = `${name}=${quoteEnvValue(value)}`;
+  const assignments = [...normalized.matchAll(new RegExp(ASSIGNMENT.source, "gmd"))].filter((match) => match[1] === name);
+  const last = assignments.at(-1);
+  if (!last) return `${normalized.replace(/\n*$/, "")}${normalized.trim() ? "\n\n" : ""}${replacement}\n`;
+  const [nameStart, nameEnd] = last.indices[1];
+  // The value ends where the loader's value group ends; without a value, after the separator.
+  const end = last.indices[2]?.[1] ?? nameEnd + normalized.slice(nameEnd).match(/^(?:\s*=|:\s)/)[0].length;
+  return normalized.slice(0, nameStart) + replacement + normalized.slice(end);
 }
 
 function unrepresentable(reason) {

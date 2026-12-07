@@ -77,7 +77,9 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     });
     const output = `${result.stdout}${result.stderr}`;
     const migrated = result.status === 0 ? JSON.parse(readFileSync(received, "utf8")) as Record<string, string | undefined> : null;
-    return { status: result.status, output, migrated, saved: parseEnvFile(readFileSync(file, "utf8"), { env: {} }) };
+    // What the file holds, read with the other exported variables its references may need.
+    const others = Object.fromEntries(Object.entries(environment).filter(([name]) => !name.startsWith("DATABASE_URL")));
+    return { status: result.status, output, migrated, saved: parseEnvFile(readFileSync(file, "utf8"), { env: others }) };
   }
 
   const fileTarget = "postgres://placeholder:placeholder@file.example.test/app";
@@ -106,6 +108,27 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     const referenced = setupAndMigrate("DATABASE_URL=${DATABASE_URL_UNPOOLED}\nDATABASE_URL_UNPOOLED=\n", { DATABASE_URL_UNPOOLED: exportedTarget });
     expect(referenced.status, referenced.output).toBe(0);
     expect(referenced.migrated).toEqual({ DATABASE_URL: exportedTarget, DATABASE_URL_UNPOOLED: exportedTarget });
+
+    // A line inside a multi-line quoted value is not an assignment.
+    const note = `"first line\nDATABASE_URL=words in a note\nlast line"`;
+    for (const exported of [fileTarget, exportedTarget]) {
+      const quoted = setupAndMigrate(`DATABASE_URL=${fileTarget}\nNOTE=${note}\n`, { DATABASE_URL: exported });
+      expect(quoted.status, quoted.output).toBe(0);
+      expect(quoted.saved).toMatchObject({ DATABASE_URL: exported, NOTE: "first line\nDATABASE_URL=words in a note\nlast line" });
+      expect(quoted.migrated?.DATABASE_URL).toBe(exported);
+    }
+  });
+
+  it("setup accepts what the app and driver accept", () => {
+    // Names setup does not write keep their exported values while it reads the file.
+    const host = setupAndMigrate("DB_HOST=$DB_HOST\nDATABASE_URL=postgres://fixture@${DB_HOST}/test\n", { DB_HOST: "exported.example.test" });
+    expect(host.status, host.output).toBe(0);
+    expect(host.migrated?.DATABASE_URL).toBe("postgres://fixture@exported.example.test/test");
+
+    const hosts = "postgres://fixture@db1.example.test:5432,db2.example.test:5432/app";
+    const multiple = setupAndMigrate("", { DATABASE_URL: hosts });
+    expect(multiple.status, multiple.output).toBe(0);
+    expect(multiple.migrated?.DATABASE_URL).toBe(hosts);
   });
 
   it("migration never prints a value an env file pulls in", () => {
@@ -116,12 +139,23 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     expect(status).not.toBe(0);
     expect(output).not.toContain(token);
 
-    // Drizzle quotes a URL it cannot parse; the script refuses it first, by name only.
-    const broken = protectedFile(scratch(), "DATABASE_URL=$ENV_TEST_URL\n");
-    const refused = run("migrate.mjs", ["--env-file", broken], { ENV_TEST_URL: "postgres://placeholder:placeholder@[broken]/app" });
-    expect(refused.status).not.toBe(0);
-    expect(refused.output).not.toContain("broken");
-    expect(refused.output).toContain("DATABASE_URL is not a valid postgres:// or postgresql:// URL");
+    // The driver quotes a connection string it rejects; the scripts refuse it first, by name only.
+    for (const [text, environment] of [
+      ["DATABASE_URL=$ENV_TEST_URL\n", { ENV_TEST_URL: "postgres://placeholder:placeholder@[broken]/app" }],
+      ["DATABASE_URL=postgres://fixture@127.0.0.1:1/test?target_session_attrs=$ENV_TEST_TOKEN\n", { ENV_TEST_TOKEN: token }],
+    ] as const) {
+      const broken = protectedFile(scratch(), text);
+      const migration = run("migrate.mjs", ["--env-file", broken], environment);
+      expect(migration.status).not.toBe(0);
+      expect(migration.output).toContain("DATABASE_URL is not a connection string the PostgreSQL driver accepts");
+      const inventory = run("db-inventory.mjs", ["--env-file", broken, "--output", path.join(path.dirname(broken), "inventory.json")], environment);
+      expect(inventory.status).not.toBe(0);
+      expect(inventory.output).toContain("The database URL is not a connection string the PostgreSQL driver accepts");
+      for (const output of [migration.output, inventory.output]) {
+        expect(output).not.toContain(token);
+        expect(output).not.toContain("broken");
+      }
+    }
   });
 
   it("verify:setup reports a file Next.js cannot load even when the environment has every credential", () => {

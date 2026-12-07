@@ -48,7 +48,13 @@ async function inventory(options) {
   const environment = { ...process.env, ...await loadEnv(options.envFile) };
   const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
-  const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2 });
+  let sql;
+  try {
+    sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2 });
+  } catch {
+    // The driver's message would quote the connection string.
+    throw new Error("The database URL is not a connection string the PostgreSQL driver accepts");
+  }
   try {
     const tableRows = await sql`
       select table_schema, table_name

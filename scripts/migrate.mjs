@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import postgres from "postgres";
 import { parseEnvFile } from "./lib/env-file.mjs";
 
 function optionsFor(argv) {
@@ -25,10 +26,11 @@ async function fileEnvironment(file) {
   }
 }
 
-function isPostgresUrl(value) {
+/** Whether the driver drizzle-kit uses accepts the connection string. It only parses here; nothing connects. */
+async function driverAccepts(url) {
   try {
-    const url = new URL(value);
-    return ["postgres:", "postgresql:"].includes(url.protocol);
+    await postgres(url, { max: 1 }).end({ timeout: 0 });
+    return true;
   } catch {
     return false;
   }
@@ -43,11 +45,12 @@ async function main() {
   const fromFile = await fileEnvironment(options.envFile);
   // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
   const environment = { ...process.env, ...fromFile };
-  // drizzle.config.ts makes the same choice. Drizzle quotes a URL it cannot parse, so check it first.
+  // drizzle.config.ts makes the same choice. The driver's errors for a connection
+  // string it rejects quote the string, so check it here and report only the name.
   const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
-  if (!isPostgresUrl(url)) {
-    throw new Error(`${environment.DATABASE_URL_UNPOOLED ? "DATABASE_URL_UNPOOLED" : "DATABASE_URL"} is not a valid postgres:// or postgresql:// URL`);
+  if (!(await driverAccepts(url))) {
+    throw new Error(`${environment.DATABASE_URL_UNPOOLED ? "DATABASE_URL_UNPOOLED" : "DATABASE_URL"} is not a connection string the PostgreSQL driver accepts`);
   }
   const cli = path.resolve("node_modules/drizzle-kit/bin.cjs");
   let result;
