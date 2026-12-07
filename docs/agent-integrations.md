@@ -48,6 +48,8 @@ job-seeker-worker --once
 
 The `api` executor uses an OpenAI-compatible model API and does not require Codex or Hermes. It needs `COMPASS_API_BASE_URL`, `COMPASS_API_KEY` or `COMPASS_API_KEY_FILE`, and `COMPASS_API_MODEL`. Optional task-kind and reasoning settings are documented in [docs/agents.md](agents.md).
 
+To choose it in **Operator → Setup**, the app's environment must offer it, for example `COMPASS_SELECTABLE_EXECUTORS=codex,api`; by default only Codex on a ChatGPT subscription is offered, and a stored Hermes or API choice the installation no longer offers is treated as Codex. The same applies to Hermes.
+
 The API adapter can handle questions and evaluations. Public web discovery depends on the selected provider exposing a compatible web-search capability. Results from that mode are exploratory and cannot establish source completeness.
 
 ## Codex and Hermes adapters

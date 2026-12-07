@@ -15,7 +15,7 @@ Each deployment owns one workspace and one candidate profile. Run separate deplo
 | [Home and pipeline](docs/product-tour.md#keep-the-whole-pipeline-in-view) | Review roles, compare fit, track applications, and follow up. |
 | [CVs](docs/product-tour.md#tailor-a-cv-while-keeping-control-of-the-wording) | Maintain variants and accept or reject proposed tailoring changes. |
 | [Interviews](docs/product-tour.md#prepare-for-each-interview) | Keep logistics, preparation, questions, briefs, and outcomes together. |
-| [Agent activity](docs/product-tour.md#see-what-agents-are-doing) | Ask questions and inspect background tasks, answers, and search history. |
+| [Agent activity](docs/product-tour.md#see-what-agents-are-doing) | Ask questions, follow searches in plain words, and inspect background tasks on the Operator page. |
 | [Insights](docs/product-tour.md#learn-from-progress-and-outcomes) | Review weekly progress, funnel stages, and reasons roles did not work out. |
 | [Agencies and watchlist](docs/product-tour.md#keep-your-network-and-sources-organised) | Organise recruiter relationships and sources to check. |
 | [Settings](docs/product-tour.md#make-the-search-yours) | Choose roles, locations, budgets, schedules, and execution preferences. |
