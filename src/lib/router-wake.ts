@@ -97,7 +97,8 @@ export function wakeAfterSubmit() {
     wake.thenSubmit = true;
     return;
   }
-  waitFor({ expectsMove: false });
+  // Remember the submission too: a navigation started before it runs first.
+  waitFor({ expectsMove: false, thenSubmit: true });
 }
 
 /** Connects the mounted RouterWake component; returns the disconnect function. */

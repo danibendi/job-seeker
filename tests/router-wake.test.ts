@@ -128,6 +128,18 @@ describe("router wake (DEV-140)", () => {
     expect(rendersDuring(10_000)).toBe(0);
   });
 
+  it("keeps a form submitted during a same-address update when a tab click replaces that update", () => {
+    wake.wakeAfterNavigation("/activity?tab=tasks", "replace"); // the tab already shown, reloading
+    wake.wakeAfterSubmit();
+    wake.wakeAfterNavigation("/activity?tab=requests", "push");
+    vi.advanceTimersByTime(1_000);
+
+    location.href = "http://app.test/activity?tab=requests";
+    expect(rendersDuring(250)).toBe(0);
+    expect(rendersDuring(30_000)).toBe(119);
+    expect(rendersDuring(10_000)).toBe(0);
+  });
+
   it("starts a queued form submission's wait on Back or Forward", () => {
     wake.wakeAfterNavigation("/activity?tab=timeline", "push");
     wake.wakeAfterSubmit();
