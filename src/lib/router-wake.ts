@@ -18,14 +18,26 @@ export const FAST_FOR_MS = 30_000;
 export const SLOW_EVERY_MS = 5_000;
 export const MOVE_GIVE_UP_MS = 5 * 60_000;
 
-type Wake = { from: string; startedAt: number; expectsMove: boolean };
+/**
+ * `from` is the address when the wait started. A navigation to another path or query watches
+ * only those parts, because an in-page anchor (a plain `#` link) can change the fragment while
+ * the navigation is still pending. A Next.js link that only changes the fragment watches it.
+ * `thenSubmit` marks a form submitted while a navigation was pending: Next runs it after the
+ * navigation, so its own wait starts when the navigation lands.
+ */
+type Wake = { from: string; watchesHash: boolean; startedAt: number; expectsMove: boolean; thenSubmit: boolean };
 
 let rerender: (() => void) | null = null;
 let wake: Wake | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function currentAddress(): string {
-  return window.location.href;
+function withoutHash(href: string): string {
+  const at = href.indexOf("#");
+  return at === -1 ? href : href.slice(0, at);
+}
+
+function currentAddress(watchesHash: boolean): string {
+  return watchesHash ? window.location.href : withoutHash(window.location.href);
 }
 
 function stop() {
@@ -46,37 +58,41 @@ function tick() {
   if (!wake || !rerender) return stop();
   const elapsed = Date.now() - wake.startedAt;
   // The address changed: the update landed, or the person went elsewhere (Back, a newer link).
-  if (currentAddress() !== wake.from) return stop();
+  if (currentAddress(wake.watchesHash) !== wake.from) return wake.thenSubmit ? waitFor({ expectsMove: false }) : stop();
   if (elapsed >= (wake.expectsMove ? MOVE_GIVE_UP_MS : FAST_FOR_MS)) return stop();
   rerender();
   schedule();
 }
 
-function start(expectsMove: boolean) {
-  if (!rerender) return;
-  const from = currentAddress();
-  // A form submission during a navigation still waits for that navigation to land.
-  const keepsMove = wake !== null && wake.from === from && wake.expectsMove;
-  wake = { from, startedAt: Date.now(), expectsMove: expectsMove || keepsMove };
+function waitFor({ expectsMove, watchesHash = false }: { expectsMove: boolean; watchesHash?: boolean }) {
+  if (!rerender) return stop();
+  wake = { from: currentAddress(watchesHash), watchesHash, startedAt: Date.now(), expectsMove, thenSubmit: false };
   schedule();
 }
 
-/** Called by Next.js when a push or replace navigation starts (see src/instrumentation-client.ts). */
+/** Called by Next.js when a navigation starts (see src/instrumentation-client.ts). */
 export function wakeAfterNavigation(href: string, navigationType: "push" | "replace" | "traverse") {
-  // Back and Forward update the router without waiting on data, so they cannot stall.
-  if (navigationType === "traverse") return;
+  // Back and Forward replace any pending navigation and update the router without waiting on data.
+  if (navigationType === "traverse") return stop();
   let target: string;
   try {
     target = new URL(href, window.location.href).href;
   } catch {
     return;
   }
-  start(target !== currentAddress());
+  // Each push or replace replaces the pending one, so it starts a fresh wait.
+  if (withoutHash(target) !== currentAddress(false)) waitFor({ expectsMove: true });
+  else if (target !== currentAddress(true)) waitFor({ expectsMove: true, watchesHash: true });
+  else waitFor({ expectsMove: false });
 }
 
 /** Called for each form submission: a server action updates the router the same way. */
 export function wakeAfterSubmit() {
-  start(false);
+  if (wake && wake.expectsMove && rerender) {
+    wake.thenSubmit = true;
+    return;
+  }
+  waitFor({ expectsMove: false });
 }
 
 /** Connects the mounted RouterWake component; returns the disconnect function. */

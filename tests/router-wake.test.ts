@@ -71,19 +71,56 @@ describe("router wake (DEV-140)", () => {
     expect(rendersDuring(60_000)).toBe(0);
   });
 
-  it("keeps a pending navigation's longer wait when a form is submitted meanwhile", () => {
+  it("waits for a pending navigation before helping a form submitted meanwhile", () => {
     wake.wakeAfterNavigation("/activity?tab=requests", "push");
     vi.advanceTimersByTime(1_000);
     wake.wakeAfterSubmit();
 
-    expect(rendersDuring(30_000)).toBe(120);
+    // Still the navigation's wait: fast until 30 s, then every five seconds.
+    expect(rendersDuring(29_000)).toBe(116);
     expect(rendersDuring(10_000)).toBe(2);
+    // The navigation lands; Next then runs the submission, which gets its own 30-second wait.
+    location.href = "http://app.test/activity?tab=requests";
+    expect(rendersDuring(5_000)).toBe(0);
+    expect(rendersDuring(30_000)).toBe(119);
+    expect(rendersDuring(10_000)).toBe(0);
   });
 
-  it("does nothing for Back and Forward", () => {
-    wake.wakeAfterNavigation("/activity?tab=timeline", "traverse");
+  it("keeps going when an in-page anchor changes only the fragment of a pending tab click", () => {
+    wake.wakeAfterNavigation("/activity?tab=timeline", "push");
+    expect(rendersDuring(250)).toBe(1);
 
+    location.href = "http://app.test/activity?tab=tasks#task-1"; // the plain "Held task" anchor
+    expect(rendersDuring(1_000)).toBe(4);
+
+    location.href = "http://app.test/activity?tab=timeline";
     expect(rendersDuring(5_000)).toBe(0);
+  });
+
+  it("stops when a link that only changes the fragment lands", () => {
+    wake.wakeAfterNavigation("/activity?tab=tasks#task-1", "push"); // "Parent search"
+    expect(rendersDuring(1_000)).toBe(4);
+
+    location.href = "http://app.test/activity?tab=tasks#task-1";
+    expect(rendersDuring(5_000)).toBe(0);
+  });
+
+  it("stops a pending navigation's wait on Back or Forward", () => {
+    wake.wakeAfterNavigation("/jobs/1", "push");
+    expect(rendersDuring(1_000)).toBe(4);
+
+    wake.wakeAfterNavigation("/activity?tab=timeline", "traverse");
+    expect(rendersDuring(60_000)).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives a newer navigation to the same address its own 30-second wait", () => {
+    wake.wakeAfterNavigation("/jobs/1", "push");
+    vi.advanceTimersByTime(1_000);
+    wake.wakeAfterNavigation("/activity?tab=tasks", "replace");
+
+    expect(rendersDuring(30_000)).toBe(119);
+    expect(rendersDuring(60_000)).toBe(0);
   });
 
   it("stops when the component leaves the page, and does nothing before it mounts", () => {
