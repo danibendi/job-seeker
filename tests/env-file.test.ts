@@ -191,6 +191,8 @@ describe("parseEnvFile", () => {
       // process.env keeps a value only up to its first NUL character.
       "WITH_NUL=prefix\0$ENV_TEST_HOST",
       `MANY=${"$ENV_TEST_HOST".repeat(1001)}`,
+      // A long value with a reference is fine; only growth from expanding is limited.
+      `LONG="${"a".repeat(2 ** 20)}\${ENV_TEST_MISSING:-z}"`,
       "",
     ].join("\n");
     const environment = {

@@ -59,7 +59,8 @@ async function inventory(options) {
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
   let sql;
   try {
-    sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2 });
+    // The default notice handler prints server notices, which can quote settings.
+    sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2, onnotice: () => {} });
   } catch {
     // The driver's message would quote the setting it rejects.
     throw new Error("The PostgreSQL driver rejects the database URL or a PG* setting");

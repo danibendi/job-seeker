@@ -86,7 +86,8 @@ async function verifyDatabase(env) {
   let sql;
   try {
     const { default: postgres } = await import("postgres");
-    sql = postgres(env.DATABASE_URL_UNPOOLED || env.DATABASE_URL, { max: 1, prepare: false, connect_timeout: 8, idle_timeout: 2 });
+    // The default notice handler prints server notices, which can quote settings, and would break --json.
+    sql = postgres(env.DATABASE_URL_UNPOOLED || env.DATABASE_URL, { max: 1, prepare: false, connect_timeout: 8, idle_timeout: 2, onnotice: () => {} });
     const [objects] = await sql`
       select
         to_regclass('drizzle.__drizzle_migrations') is not null as migrations,

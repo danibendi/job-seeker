@@ -35,10 +35,10 @@ const REFERENCE = /((?!(?<=\\))\${?([\w]+)(?::-([^}\\]*))?}?)/;
 // substitutions in one value depending on its text, which is also how a loop
 // ends. A value that grows without end can exhaust memory first. This port
 // loops instead, and refuses a value once it needs more substitutions than
-// Next.js can always perform, or while it is longer than 1 MiB and still has a
-// reference to expand.
+// Next.js can always perform, or once expanding has made it more than 1 MiB
+// longer than it started while a reference is still left.
 const MAX_SUBSTITUTIONS = 4000;
-const MAX_EXPANDING_LENGTH = 2 ** 20;
+const MAX_GROWTH = 2 ** 20;
 
 /** The index of the last `$` not preceded by a backslash, as `/(?!(?<=\\))\$/g` finds it. */
 function lastUnescapedDollar(value) {
@@ -49,12 +49,13 @@ function lastUnescapedDollar(value) {
 }
 
 function interpolate(value, environment, parsed, inserted) {
+  const limit = value.length + MAX_GROWTH;
   for (let substitutions = 0; ; substitutions += 1) {
     const index = lastUnescapedDollar(value);
     if (index === -1) return value;
     const match = value.slice(index).match(REFERENCE);
     if (match == null) return value;
-    if (substitutions >= MAX_SUBSTITUTIONS || value.length > MAX_EXPANDING_LENGTH) {
+    if (substitutions >= MAX_SUBSTITUTIONS || value.length > limit) {
       throw new RangeError("Expansion does not finish");
     }
     const [, reference, name, fallback] = match;
