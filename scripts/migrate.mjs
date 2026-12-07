@@ -32,7 +32,8 @@ async function main() {
     return;
   }
   const fromFile = await fileEnvironment(options.envFile);
-  const environment = { ...fromFile, ...process.env };
+  // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
+  const environment = { ...process.env, ...fromFile };
   if (!environment.DATABASE_URL_UNPOOLED && !environment.DATABASE_URL) {
     throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
   }

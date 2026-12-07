@@ -44,8 +44,9 @@ function identifier(...parts) {
 }
 
 async function inventory(options) {
-  const fileValues = await loadEnv(options.envFile);
-  const url = process.env.DATABASE_URL_UNPOOLED || fileValues.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || fileValues.DATABASE_URL;
+  // The environment the app would see: the file's variables, expanded, on top of the process environment.
+  const environment = { ...process.env, ...await loadEnv(options.envFile) };
+  const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
   const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2 });
   try {
