@@ -168,6 +168,17 @@ describe("router wake (DEV-140)", () => {
     expect(rendersDuring(10_000)).toBe(0);
   });
 
+  it("keeps a queued submission's longer wait when a navigation to the address already shown replaces the pending one", () => {
+    wake.wakeAfterNavigation("/activity?tab=timeline", "push");
+    wake.wakeAfterSubmit(); // Retry, queued behind the tab click
+    wake.wakeAfterNavigation("/activity?tab=tasks", "replace"); // the tab already shown
+
+    expect(rendersDuring(30_000)).toBe(120);
+    expect(rendersDuring(60_000)).toBe(12);
+    expect(rendersDuring(4 * 60_000)).toBe(41); // stops five minutes after that navigation started
+    expect(rendersDuring(60_000)).toBe(0);
+  });
+
   it("starts a queued form submission's wait on Back or Forward", () => {
     wake.wakeAfterNavigation("/activity?tab=timeline", "push");
     wake.wakeAfterSubmit();

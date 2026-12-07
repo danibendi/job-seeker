@@ -90,7 +90,9 @@ export function wakeAfterNavigation(href: string, navigationType: "push" | "repl
   const current = window.location.href;
   if (withoutHash(target) !== withoutHash(current)) waitFor({ giveUpMs: MOVE_GIVE_UP_MS, navigation: true, thenSubmit });
   else if (target !== current) waitFor({ giveUpMs: MOVE_GIVE_UP_MS, target, navigation: true, thenSubmit });
-  else waitFor({ giveUpMs: FAST_FOR_MS, navigation: true, thenSubmit });
+  // A navigation to the address already shown never changes it: when a queued submission waits
+  // behind it, keep the five-minute limit, since its landing cannot be seen.
+  else waitFor({ giveUpMs: thenSubmit ? MOVE_GIVE_UP_MS : FAST_FOR_MS, navigation: true, thenSubmit });
 }
 
 /** Called for each form submission: a server action updates the router the same way. */
