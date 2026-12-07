@@ -26,8 +26,10 @@ export const MOVE_GIVE_UP_MS = 5 * 60_000;
  * `thenSubmit` marks a form submitted while a navigation was pending: Next runs it after the
  * navigations queued before it, so its own wait starts when they land or Back replaces them.
  * `navigation` marks a wait started by a navigation rather than by a form submission.
+ * `fastUntil` and `giveUpAt` are times: re-render four times a second until `fastUntil`, then
+ * every five seconds, and stop at `giveUpAt`.
  */
-type Wake = { from: string; target: string | null; startedAt: number; expectsMove: boolean; navigation: boolean; thenSubmit: boolean };
+type Wake = { from: string; target: string | null; startedAt: number; fastUntil: number; giveUpAt: number; navigation: boolean; thenSubmit: boolean };
 
 let rerender: (() => void) | null = null;
 let wake: Wake | null = null;
@@ -52,24 +54,23 @@ function stop() {
 function schedule() {
   clearTimeout(timer);
   if (!wake) return;
-  const elapsed = Date.now() - wake.startedAt;
-  timer = setTimeout(tick, elapsed < FAST_FOR_MS ? FAST_EVERY_MS : SLOW_EVERY_MS);
+  timer = setTimeout(tick, Date.now() < wake.fastUntil ? FAST_EVERY_MS : SLOW_EVERY_MS);
 }
 
 function tick() {
   timer = undefined;
   if (!wake || !rerender) return stop();
-  const elapsed = Date.now() - wake.startedAt;
   // The navigation landed, or the person went elsewhere.
-  if (landed(wake)) return wake.thenSubmit ? waitFor({ expectsMove: false }) : stop();
-  if (elapsed >= (wake.expectsMove ? MOVE_GIVE_UP_MS : FAST_FOR_MS)) return stop();
+  if (landed(wake)) return wake.thenSubmit ? waitFor({ giveUpMs: FAST_FOR_MS }) : stop();
+  if (Date.now() >= wake.giveUpAt) return stop();
   rerender();
   schedule();
 }
 
-function waitFor({ expectsMove, target = null, navigation = false, thenSubmit = false }: { expectsMove: boolean; target?: string | null; navigation?: boolean; thenSubmit?: boolean }) {
+function waitFor({ giveUpMs, target = null, navigation = false, thenSubmit = false }: { giveUpMs: number; target?: string | null; navigation?: boolean; thenSubmit?: boolean }) {
   if (!rerender) return stop();
-  wake = { from: withoutHash(window.location.href), target, startedAt: Date.now(), expectsMove, navigation, thenSubmit };
+  const now = Date.now();
+  wake = { from: withoutHash(window.location.href), target, startedAt: now, fastUntil: now + FAST_FOR_MS, giveUpAt: now + giveUpMs, navigation, thenSubmit };
   schedule();
 }
 
@@ -78,7 +79,7 @@ export function wakeAfterNavigation(href: string, navigationType: "push" | "repl
   const thenSubmit = wake?.thenSubmit ?? false;
   // Back and Forward replace any pending navigation and update the router without waiting on
   // data; a form submitted meanwhile still runs afterwards.
-  if (navigationType === "traverse") return thenSubmit ? waitFor({ expectsMove: false }) : stop();
+  if (navigationType === "traverse") return thenSubmit ? waitFor({ giveUpMs: FAST_FOR_MS }) : stop();
   let target: string;
   try {
     target = new URL(href, window.location.href).href;
@@ -87,22 +88,26 @@ export function wakeAfterNavigation(href: string, navigationType: "push" | "repl
   }
   // Each push or replace replaces the pending navigation, so it starts a fresh wait.
   const current = window.location.href;
-  if (withoutHash(target) !== withoutHash(current)) waitFor({ expectsMove: true, navigation: true, thenSubmit });
-  else if (target !== current) waitFor({ expectsMove: true, target, navigation: true, thenSubmit });
-  else waitFor({ expectsMove: false, navigation: true, thenSubmit });
+  if (withoutHash(target) !== withoutHash(current)) waitFor({ giveUpMs: MOVE_GIVE_UP_MS, navigation: true, thenSubmit });
+  else if (target !== current) waitFor({ giveUpMs: MOVE_GIVE_UP_MS, target, navigation: true, thenSubmit });
+  else waitFor({ giveUpMs: FAST_FOR_MS, navigation: true, thenSubmit });
 }
 
 /** Called for each form submission: a server action updates the router the same way. */
 export function wakeAfterSubmit() {
-  if (wake && (wake.expectsMove || wake.navigation) && rerender) {
+  if (wake && wake.navigation && rerender) {
+    // Next runs the submission after the pending navigation. Help it quickly for 30 seconds
+    // from now, and keep the navigation's own five-minute limit: a navigation to the address
+    // already shown never changes it, so its landing cannot be seen.
+    const now = Date.now();
     wake.thenSubmit = true;
-    // A navigation to the address already shown never changes it, so its landing cannot be
-    // seen: keep helping on a navigation's longer schedule instead of 30 seconds from now.
-    wake.expectsMove = true;
+    wake.fastUntil = Math.max(wake.fastUntil, now + FAST_FOR_MS);
+    wake.giveUpAt = Math.max(wake.giveUpAt, wake.startedAt + MOVE_GIVE_UP_MS, now + FAST_FOR_MS);
+    schedule();
     return;
   }
   // Remember the submission too: a navigation started before it runs first.
-  waitFor({ expectsMove: false, thenSubmit: true });
+  waitFor({ giveUpMs: FAST_FOR_MS, thenSubmit: true });
 }
 
 /** Connects the mounted RouterWake component; returns the disconnect function. */

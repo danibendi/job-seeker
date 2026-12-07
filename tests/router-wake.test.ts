@@ -76,12 +76,12 @@ describe("router wake (DEV-140)", () => {
     vi.advanceTimersByTime(1_000);
     wake.wakeAfterSubmit();
 
-    // Still the navigation's wait: fast until 30 s, then every five seconds.
+    // Still the navigation's wait: fast until 30 s after the submission, then every five seconds.
     expect(rendersDuring(29_000)).toBe(116);
-    expect(rendersDuring(10_000)).toBe(2);
+    expect(rendersDuring(10_000)).toBe(5);
     // The navigation lands; Next then runs the submission, which gets its own 30-second wait.
     location.href = "http://app.test/activity?tab=requests";
-    expect(rendersDuring(5_000)).toBe(0);
+    expect(rendersDuring(1_000)).toBe(0); // the next tick (at 41 s) notices the landing
     expect(rendersDuring(30_000)).toBe(119);
     expect(rendersDuring(10_000)).toBe(0);
   });
@@ -149,9 +149,23 @@ describe("router wake (DEV-140)", () => {
 
     // That navigation's landing cannot be seen, so the navigation's schedule continues past 30 s.
     expect(rendersDuring(29_000)).toBe(116);
-    expect(rendersDuring(60_000)).toBe(12);
-    expect(rendersDuring(4 * 60_000)).toBe(41); // stops five minutes after the navigation started
+    expect(rendersDuring(60_000)).toBe(15);
+    expect(rendersDuring(4 * 60_000)).toBe(42); // stops five minutes after the navigation started
     expect(rendersDuring(60_000)).toBe(0);
+  });
+
+  it("gives a second form submission its own 30 seconds, even near the navigation's limit", () => {
+    wake.wakeAfterNavigation("/activity?tab=requests", "push"); // the tab already shown
+    location.href = "http://app.test/activity?tab=requests";
+    wake.wakeAfterNavigation("/activity?tab=requests", "push");
+    vi.advanceTimersByTime(1_000);
+    wake.wakeAfterSubmit();
+    vi.advanceTimersByTime(297_000); // t = 298 s, two seconds before the navigation's limit
+    wake.wakeAfterSubmit(); // a second Retry
+
+    expect(rendersDuring(1_000)).toBe(4);
+    expect(rendersDuring(29_000)).toBe(115);
+    expect(rendersDuring(10_000)).toBe(0);
   });
 
   it("starts a queued form submission's wait on Back or Forward", () => {
