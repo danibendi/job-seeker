@@ -10,10 +10,11 @@ import { createRedactor, runRedacted } from "./lib/redact.mjs";
 let redact = (text) => String(text);
 
 function optionsFor(argv) {
-  const options = { envFile: ".env.local" };
+  const options = { envFile: ".env.local", showOutput: false };
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (value === "--env-file") options.envFile = argv[++index] ?? "";
+    else if (value === "--show-output") options.showOutput = true;
     else if (value === "--help" || value === "-h") options.help = true;
     else throw new Error(`Unknown option: ${value}`);
   }
@@ -30,17 +31,19 @@ async function fileEnvironment(file, inserted) {
 }
 
 // Construct and end a client of the driver drizzle-kit uses, which parses the
-// connection string and the PG* settings it reads from its environment and
-// connects to nothing. Exits 0 when the driver accepts them; prints nothing.
+// connection string (chosen as drizzle.config.ts does, from the environment, so
+// it never appears in a command line) and the PG* settings, and connects to
+// nothing. Exits 0 when the driver accepts them; prints nothing.
 const driverCheck = `
 const { default: postgres } = await import(process.argv[1]);
-try { await postgres(process.argv[2], { max: 1 }).end({ timeout: 0 }); } catch { process.exitCode = 1; }
+const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
+try { await postgres(url, { max: 1 }).end({ timeout: 0 }); } catch { process.exitCode = 1; }
 `;
 
-/** Whether the driver accepts `url` in `environment`, the environment drizzle-kit will get. */
-function driverAccepts(url, environment) {
+/** Whether the driver accepts the connection settings in `environment`, the environment drizzle-kit will get. */
+function driverAccepts(environment) {
   try {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", driverCheck, import.meta.resolve("postgres"), url], {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", driverCheck, import.meta.resolve("postgres")], {
       cwd: process.cwd(),
       env: environment,
       stdio: "ignore",
@@ -54,7 +57,11 @@ function driverAccepts(url, environment) {
 async function main() {
   const options = optionsFor(process.argv.slice(2));
   if (options.help) {
-    console.log("Usage: npm run db:migrate -- [--env-file PATH]");
+    console.log(`Usage: npm run db:migrate -- [--env-file PATH] [--show-output]
+
+drizzle-kit's own messages can quote configuration values, so only a fixed
+summary is printed. --show-output also prints them, with recognised secrets
+masked; use it on a private terminal when a migration fails.`);
     return;
   }
   const inserted = [];
@@ -67,13 +74,18 @@ async function main() {
   // rejects quote them, so check them first and report only the variable names.
   const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
-  if (!driverAccepts(url, environment)) {
+  if (!driverAccepts(environment)) {
     const name = environment.DATABASE_URL_UNPOOLED ? "DATABASE_URL_UNPOOLED" : "DATABASE_URL";
     throw new Error(`The PostgreSQL driver rejects ${name} or a PG* setting`);
   }
   const cli = path.resolve("node_modules/drizzle-kit/bin.cjs");
-  const result = runRedacted(process.execPath, [cli, "migrate"], { env: environment }, redact);
-  if (result.error || result.status !== 0) throw new Error("Drizzle migration failed");
+  console.log("Applying database migrations");
+  const result = runRedacted(process.execPath, [cli, "migrate"], { env: environment, show: options.showOutput }, redact);
+  if (result.error || result.status !== 0) {
+    const detail = options.showOutput ? "" : "; run again with --show-output to see drizzle-kit's messages";
+    throw new Error(`drizzle-kit migrate exited with ${result.status ?? "an error"}${detail}`);
+  }
+  console.log("Database migrations applied");
 }
 
 main().catch((error) => {

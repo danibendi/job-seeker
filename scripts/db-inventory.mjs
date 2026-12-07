@@ -53,14 +53,16 @@ async function inventory(options) {
   const fileValues = await loadEnv(options.envFile, inserted);
   const environment = { ...process.env, ...fileValues };
   redact = createRedactor({ fileValues, inserted, environment });
+  // The driver reads PG* settings from process.env; give it the file's, as Next.js does at startup.
+  Object.assign(process.env, fileValues);
   const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
   let sql;
   try {
     sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2 });
   } catch {
-    // The driver's message would quote the connection string.
-    throw new Error("The database URL is not a connection string the PostgreSQL driver accepts");
+    // The driver's message would quote the setting it rejects.
+    throw new Error("The PostgreSQL driver rejects the database URL or a PG* setting");
   }
   try {
     const tableRows = await sql`

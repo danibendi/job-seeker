@@ -8,7 +8,8 @@ import path from "node:path";
 const MASK = "[redacted]";
 // Environment names whose values are treated as secrets wherever they come from.
 const SECRET_NAME = /PASS|SECRET|TOKEN|KEY|HASH|AUTH|CREDENTIAL|COOKIE|SESSION|DATABASE_URL|^PG/i;
-// Shorter values are too common in ordinary output to mask reliably.
+// Shorter values are too common in ordinary output to mask reliably. Masking is a
+// second line of defence: output that may quote configuration is not printed by default.
 const MIN_INSERTED = 4;
 const MIN_VALUE = 8;
 
@@ -22,11 +23,16 @@ function connectionParts(value) {
     for (const pair of value.slice(query + 1).split("#")[0].split("&")) parts.push(pair.slice(pair.indexOf("=") + 1));
   }
   return parts.flatMap((part) => {
-    try {
-      return [part, decodeURIComponent(part)];
-    } catch {
-      return [part];
+    const decoded = [part];
+    // Query strings may encode a space as `+`.
+    for (const form of [part, part.replaceAll("+", " ")]) {
+      try {
+        decoded.push(form, decodeURIComponent(form));
+      } catch {
+        decoded.push(form);
+      }
     }
+    return decoded;
   });
 }
 
@@ -45,7 +51,10 @@ export function createRedactor({ fileValues = {}, inserted = [], environment = {
   const secrets = new Set();
   const add = (value, minimum) => {
     if (typeof value !== "string") return;
-    for (const variant of new Set([value, value.replace(/\\\$/g, "$"), value.split("\0", 1)[0]])) {
+    const forms = [value, value.replace(/\\\$/g, "$"), value.split("\0", 1)[0]];
+    // The same text as JSON or a JavaScript string would print it.
+    for (const form of [...forms]) forms.push(JSON.stringify(form).slice(1, -1));
+    for (const variant of new Set(forms)) {
       if (variant.length >= minimum) secrets.add(variant);
       for (const part of connectionParts(variant)) if (part.length >= MIN_INSERTED) secrets.add(part);
     }
@@ -60,11 +69,12 @@ export function createRedactor({ fileValues = {}, inserted = [], environment = {
 }
 
 /**
- * Run a child process to completion with its output captured, then print that
- * output redacted. Output appears when the child ends rather than as it runs, so
- * that a secret split across two writes is still masked. Returns spawnSync's result.
+ * Run a child process to completion with its output captured. Masking text can
+ * miss a value the child has re-encoded, so the output is printed only with
+ * `show`, redacted, when the child ends (a secret split across two writes is
+ * still masked). Returns spawnSync's result.
  */
-export function runRedacted(command, args, { env, cwd = process.cwd() }, redact) {
+export function runRedacted(command, args, { env, cwd = process.cwd(), show = true }, redact) {
   let result;
   try {
     result = spawnSync(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -72,7 +82,7 @@ export function runRedacted(command, args, { env, cwd = process.cwd() }, redact)
     // Node's message would quote the offending environment value.
     throw new Error(`${path.basename(command)} could not start`);
   }
-  if (result.stdout) process.stdout.write(redact(result.stdout));
-  if (result.stderr) process.stderr.write(redact(result.stderr));
+  if (show && result.stdout) process.stdout.write(redact(result.stdout));
+  if (show && result.stderr) process.stderr.write(redact(result.stderr));
   return result;
 }

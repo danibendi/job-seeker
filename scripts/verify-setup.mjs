@@ -169,6 +169,8 @@ async function main() {
   // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== undefined)), ...config.values };
   redact = createRedactor({ fileValues: config.values, inserted, environment: env });
+  // The driver reads PG* settings from process.env; give it the file's, as Next.js does at startup.
+  Object.assign(process.env, config.values);
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   // A missing or placeholder file (such as /dev/null) is fine when the process environment
   // carries the configuration; a file Next.js cannot load is still reported.
@@ -204,17 +206,19 @@ async function main() {
   const appUrl = options.url || env.JOB_SEEKER_APP_URL || env.COMPASS_APP_URL || "";
   checks.push(...await verifyApplication(appUrl, env.OWNER_MCP_TOKEN || env.HERMES_API_TOKEN));
 
+  // Only the free-text details can carry configuration text; ids and statuses stay as documented.
+  const reported = checks.map((item) => ({ ...item, detail: redact(item.detail) }));
   const report = {
     schema_version: 1,
     generated_at: new Date().toISOString(),
     product: "Job Seeker",
-    checks,
+    checks: reported,
     summary: Object.fromEntries([...VALID_STATUSES].map((status) => [status, checks.filter((item) => item.status === status).length])),
   };
-  if (options.json) console.log(redact(JSON.stringify(report, null, 2)));
+  if (options.json) console.log(JSON.stringify(report, null, 2));
   else {
     console.log(`Job Seeker setup verification (${report.generated_at})`);
-    for (const item of checks) console.log(redact(`${item.status.padEnd(10)} ${item.id}: ${item.detail}`));
+    for (const item of reported) console.log(`${item.status.padEnd(10)} ${item.id}: ${item.detail}`);
     console.log(`Summary: ${Object.entries(report.summary).map(([status, count]) => `${status}=${count}`).join(", ")}`);
   }
   if (checks.some((item) => item.status === "failed")) process.exitCode = 1;

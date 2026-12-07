@@ -52,7 +52,13 @@ function stubProject({ printEnvironment = false } = {}) {
   mkdirSync(stub, { recursive: true });
   const received = path.join(directory, "received.json");
   writeFileSync(path.join(stub, "bin.cjs"), printEnvironment
-    ? `console.log(JSON.stringify(process.env));\nconsole.error(JSON.stringify(process.env));\nprocess.exitCode = 1;\n`
+    ? [
+      "console.log('STUB OUTPUT', JSON.stringify(process.env));",
+      "console.error(JSON.stringify(process.env));",
+      // As a driver would show it: query values decoded, with `+` as a space.
+      "console.error([...new URL(process.env.DATABASE_URL).searchParams.values()].join(' '));",
+      "process.exitCode = 1;",
+    ].join("\n")
     : `const { DATABASE_URL, DATABASE_URL_UNPOOLED } = process.env;\nrequire("node:fs").writeFileSync(${JSON.stringify(received)}, JSON.stringify({ DATABASE_URL, DATABASE_URL_UNPOOLED }));\n`);
   return { directory, path: `${bin}:${process.env.PATH ?? ""}`, received };
 }
@@ -145,25 +151,36 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
 
   it("no script prints a value that expansion pulled in, by any route", () => {
     const token = "fixture-token-5b2e9c";
+    // Values the child re-encodes: JSON escapes the backslash, URL decoding turns `+` into a space.
+    const slashed = "slash\\token-91cd";
+    const plussed = "plus+token-77ab";
+    const forms = [token, slashed, JSON.stringify(slashed).slice(1, -1), plussed, plussed.replace("+", " ")];
     // Each route by which a reference can carry the token into what a script or its child sees.
     const routes = [
+      "SLASHED=$FIXTURE_SLASHED",
       "PLAIN=$FIXTURE_TOKEN",
       "BRACED=prefix-${FIXTURE_TOKEN}-suffix",
       `DEFAULTED=\${FIXTURE_MISSING:-${token}}`,
       "PGAPPNAME=$FIXTURE_TOKEN",
       "WITH_NUL=prefix\0$FIXTURE_TOKEN",
-      "DATABASE_URL=postgres://${FIXTURE_TOKEN}@127.0.0.1:1/app?application_name=$FIXTURE_TOKEN",
+      "DATABASE_URL=postgres://${FIXTURE_TOKEN}@127.0.0.1:1/app?application_name=$FIXTURE_TOKEN&options=$FIXTURE_PLUSSED",
     ].join("\n");
-    const environment = { FIXTURE_TOKEN: token };
+    const environment = { FIXTURE_TOKEN: token, FIXTURE_SLASHED: slashed, FIXTURE_PLUSSED: plussed };
     const outputs: string[] = [];
     const project = stubProject({ printEnvironment: true });
     const file = protectedFile(project.directory, `${routes}\nSESSION_SECRET=${"s".repeat(64)}\nAUTH_PASSWORD_HASH='${hash.replaceAll("$", "\\$")}'\n`);
 
-    // drizzle-kit (the stub) prints its whole environment and fails.
+    // drizzle-kit (the stub) prints its whole environment and fails. By default
+    // only the summary is printed; --show-output adds its messages, masked.
     const migration = run("migrate.mjs", ["--env-file", file], environment, project.directory);
     expect(migration.status).not.toBe(0);
-    expect(migration.output).toContain("[redacted]");
-    outputs.push(migration.output);
+    expect(migration.output).not.toContain("STUB OUTPUT");
+    expect(migration.output).toContain("run again with --show-output");
+    const shown = run("migrate.mjs", ["--env-file", file, "--show-output"], environment, project.directory);
+    expect(shown.status).not.toBe(0);
+    expect(shown.output).toContain("STUB OUTPUT");
+    expect(shown.output).toContain("[redacted]");
+    outputs.push(migration.output, shown.output);
     const setup = run("setup.mjs", ["--env-file", file], { ...environment, PATH: project.path }, project.directory);
     expect(setup.status).not.toBe(0);
     outputs.push(setup.output);
@@ -185,7 +202,20 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     outputs.push(run("verify-setup.mjs", ["--env-file", file, "--json"], environment).output);
     outputs.push(run("db-inventory.mjs", ["--env-file", file, "--output", path.join(project.directory, "inventory.json")], environment).output);
 
-    for (const output of outputs) expect(output).not.toContain(token);
+    for (const output of outputs) for (const form of forms) expect(output).not.toContain(form);
+  });
+
+  it("inventory and verification use the file's PostgreSQL settings and keep their report intact", () => {
+    const directory = scratch();
+    const settings = protectedFile(directory, `DATABASE_URL=${closedDatabase}\nPGTARGETSESSIONATTRS=\${FIXTURE_MISSING:-not-a-session-kind}\n`);
+    const inventory = run("db-inventory.mjs", ["--env-file", settings, "--output", path.join(directory, "inventory.json")], {});
+    expect(inventory.output).toContain("The PostgreSQL driver rejects the database URL or a PG* setting");
+
+    // A value that is also a status or JSON text is masked in details only.
+    const labelled = protectedFile(scratch(), `LABEL=\${FIXTURE_MISSING:-failed}\nOTHER=\${FIXTURE_MISSING:-"status":}\n`);
+    const { output } = run("verify-setup.mjs", ["--env-file", labelled, "--json"], {});
+    const report = JSON.parse(output.slice(output.indexOf("{"))) as { checks: { status: string }[] };
+    expect(report.checks.some((item) => item.status === "failed")).toBe(true);
   });
 
   it("verify:setup reports a file Next.js cannot load even when the environment has every credential", () => {
