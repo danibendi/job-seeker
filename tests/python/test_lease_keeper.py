@@ -120,6 +120,9 @@ class _LeaseHandler(BaseHTTPRequestHandler):
                 )
             elif self.server.block_renewal:
                 self.server.release_renewal.wait(3)
+                # Set before replying, so a test that still sees it unset knows
+                # no renewal reply had been sent, even after a wait timeout.
+                self.server.renewal_answered = True
                 self._reply({"lease_expires_at": expiry(time.time() + 120)})
             else:
                 self._reply({"error": "temporary outage"}, 503)
@@ -282,20 +285,17 @@ class LeaseHttpProcessTest(unittest.TestCase):
                         while not children and time.monotonic() < deadline:
                             time.sleep(0.01)
                         self.assertEqual(len(children), 1, errors)
-                        pid = children[0].pid
+                        child = children[0]
+                        # The adapter reaps its own child, which sets returncode;
+                        # unlike probing the PID, this cannot match a reused PID.
                         deadline = time.monotonic() + 1
-                        child_stopped = False
-                        while time.monotonic() < deadline:
-                            try:
-                                os.kill(pid, 0)
-                            except ProcessLookupError:
-                                child_stopped = True
-                                break
+                        while child.returncode is None and time.monotonic() < deadline:
                             time.sleep(0.01)
-                        self.assertTrue(child_stopped, "child kept executing without a confirmed lease")
+                        self.assertIsNotNone(child.returncode, "child kept executing without a confirmed lease")
                         # In the blocked case this proves cancellation and physical
                         # child shutdown happened before any renewal response arrived.
                         self.assertFalse(server.release_renewal.is_set())
+                        self.assertFalse(getattr(server, "renewal_answered", False))
                         server.release_renewal.set()
                         worker.join(2)
                         self.assertFalse(worker.is_alive())
