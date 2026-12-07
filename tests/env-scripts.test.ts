@@ -57,11 +57,10 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     expect(output).not.toContain(secret);
   });
 
-  it("setup migrates with the database URL it wrote, from its own env file", () => {
+  /** Run setup with migration, where npm runs the real migration script and drizzle-kit is a stub that records the URLs it gets. */
+  function setupAndMigrate(fileText: string, environment: Record<string, string>) {
     const directory = scratch();
-    const url = "postgres://placeholder:placeholder@db.example.test/app$cash${X}";
-    const file = protectedFile(directory, `SESSION_SECRET=${"s".repeat(64)}\nAUTH_PASSWORD_HASH='${hash.replaceAll("$", "\\$")}'\n`);
-    // An npm that runs the migration script, which runs a drizzle-kit stub that records its URL.
+    const file = protectedFile(directory, `SESSION_SECRET=${"s".repeat(64)}\nAUTH_PASSWORD_HASH='${hash.replaceAll("$", "\\$")}'\n${fileText}`);
     const bin = path.join(directory, "bin");
     mkdirSync(bin);
     writeFileSync(path.join(bin, "npm"), `#!/bin/sh\n[ "$1 $2 $3" = "run db:migrate --" ] || exit 9\nshift 3\nexec "${process.execPath}" -- "${path.join(repository, "scripts", "migrate.mjs")}" "$@"\n`);
@@ -69,16 +68,44 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     const stub = path.join(directory, "node_modules", "drizzle-kit");
     mkdirSync(stub, { recursive: true });
     const received = path.join(directory, "received.json");
-    writeFileSync(path.join(stub, "bin.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(received)}, JSON.stringify(process.env.DATABASE_URL));\n`);
+    writeFileSync(path.join(stub, "bin.cjs"), `const { DATABASE_URL, DATABASE_URL_UNPOOLED } = process.env;\nrequire("node:fs").writeFileSync(${JSON.stringify(received)}, JSON.stringify({ DATABASE_URL, DATABASE_URL_UNPOOLED }));\n`);
     const result = spawnSync(process.execPath, ["--", path.join(repository, "scripts", "setup.mjs"), "--env-file", file], {
       cwd: directory,
-      env: { PATH: `${bin}:${process.env.PATH ?? ""}`, NODE_ENV: "production" as const, DATABASE_URL: url, X: "not expanded" },
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}`, NODE_ENV: "production" as const, ...environment },
       encoding: "utf8",
       timeout: 60_000,
     });
-    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
-    expect(JSON.parse(readFileSync(received, "utf8"))).toBe(url);
-    expect(parseEnvFile(readFileSync(file, "utf8"), { env: {} }).DATABASE_URL).toBe(url);
+    const output = `${result.stdout}${result.stderr}`;
+    const migrated = result.status === 0 ? JSON.parse(readFileSync(received, "utf8")) as Record<string, string | undefined> : null;
+    return { status: result.status, output, migrated, saved: parseEnvFile(readFileSync(file, "utf8"), { env: {} }) };
+  }
+
+  const fileTarget = "postgres://placeholder:placeholder@file.example.test/app";
+  const exportedTarget = "postgres://placeholder:placeholder@exported.example.test/app";
+
+  it("setup migrates with the database URL it wrote, from its own env file", () => {
+    const url = "postgres://placeholder:placeholder@db.example.test/app$cash${X}";
+    const { status, output, migrated, saved } = setupAndMigrate("", { DATABASE_URL: url, X: "not expanded" });
+    expect(status, output).toBe(0);
+    expect(migrated?.DATABASE_URL).toBe(url);
+    expect(saved.DATABASE_URL).toBe(url);
+  });
+
+  it("setup migrates the database the app would use with the same exported variables", () => {
+    const { status, output, migrated } = setupAndMigrate(`DATABASE_URL=$PG_TARGET\nPG_TARGET=${fileTarget}\n`, { PG_TARGET: exportedTarget });
+    expect(status, output).toBe(0);
+    expect(migrated?.DATABASE_URL).toBe(exportedTarget);
+  });
+
+  it("setup updates the assignment that counts and references to it", () => {
+    const duplicate = setupAndMigrate(`DATABASE_URL=${fileTarget}\nOTHER=x\nDATABASE_URL=${fileTarget}\n`, { DATABASE_URL: exportedTarget });
+    expect(duplicate.status, duplicate.output).toBe(0);
+    expect(duplicate.migrated?.DATABASE_URL).toBe(exportedTarget);
+    expect(duplicate.saved.DATABASE_URL).toBe(exportedTarget);
+
+    const referenced = setupAndMigrate("DATABASE_URL=${DATABASE_URL_UNPOOLED}\nDATABASE_URL_UNPOOLED=\n", { DATABASE_URL_UNPOOLED: exportedTarget });
+    expect(referenced.status, referenced.output).toBe(0);
+    expect(referenced.migrated).toEqual({ DATABASE_URL: exportedTarget, DATABASE_URL_UNPOOLED: exportedTarget });
   });
 
   it("migration never prints a value an env file pulls in", () => {
@@ -88,6 +115,13 @@ describe("env files in the setup and database scripts", { timeout: 60_000 }, () 
     const { status, output } = run("migrate.mjs", ["--env-file", file], { ENV_TEST_TOKEN: token });
     expect(status).not.toBe(0);
     expect(output).not.toContain(token);
+
+    // Drizzle quotes a URL it cannot parse; the script refuses it first, by name only.
+    const broken = protectedFile(scratch(), "DATABASE_URL=$ENV_TEST_URL\n");
+    const refused = run("migrate.mjs", ["--env-file", broken], { ENV_TEST_URL: "postgres://placeholder:placeholder@[broken]/app" });
+    expect(refused.status).not.toBe(0);
+    expect(refused.output).not.toContain("broken");
+    expect(refused.output).toContain("DATABASE_URL is not a valid postgres:// or postgresql:// URL");
   });
 
   it("verify:setup reports a file Next.js cannot load even when the environment has every credential", () => {

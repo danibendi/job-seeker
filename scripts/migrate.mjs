@@ -25,6 +25,15 @@ async function fileEnvironment(file) {
   }
 }
 
+function isPostgresUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["postgres:", "postgresql:"].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const options = optionsFor(process.argv.slice(2));
   if (options.help) {
@@ -34,8 +43,11 @@ async function main() {
   const fromFile = await fileEnvironment(options.envFile);
   // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
   const environment = { ...process.env, ...fromFile };
-  if (!environment.DATABASE_URL_UNPOOLED && !environment.DATABASE_URL) {
-    throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
+  // drizzle.config.ts makes the same choice. Drizzle quotes a URL it cannot parse, so check it first.
+  const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
+  if (!isPostgresUrl(url)) {
+    throw new Error(`${environment.DATABASE_URL_UNPOOLED ? "DATABASE_URL_UNPOOLED" : "DATABASE_URL"} is not a valid postgres:// or postgresql:// URL`);
   }
   const cli = path.resolve("node_modules/drizzle-kit/bin.cjs");
   let result;

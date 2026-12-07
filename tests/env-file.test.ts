@@ -187,6 +187,7 @@ describe("parseEnvFile", () => {
       // Next.js sets this marker before expanding, and looks names up like properties of process.env.
       "MARKER=$__NEXT_PROCESSED_ENV",
       "INHERITED=$constructor",
+      "PROTO=${__proto__}",
       // process.env keeps a value only up to its first NUL character.
       "WITH_NUL=prefix\0$ENV_TEST_HOST",
       `MANY=${"$ENV_TEST_HOST".repeat(1001)}`,
@@ -197,6 +198,8 @@ describe("parseEnvFile", () => {
       ENV_TEST_EMPTY: "",
       SHADOWED: "process value with \\$ and $BASE",
       ENV_TEST_REFERENCING: "process sees ${BASE}",
+      // An own property, as an exported variable of this name is.
+      ["__proto__"]: "exported proto",
     };
     const local = parseEnvFile(text, { env: withBase(environment) });
     expect(local).toEqual(readWithNext(text, Object.keys(local), environment));
@@ -216,6 +219,7 @@ describe("parseEnvFile", () => {
       FORWARD: "later value/forward",
       DATABASE_URL_UNPOOLED: "postgres://pooled.example.test/app",
       MARKER: "true",
+      PROTO: "exported proto",
       WITH_NUL: "prefix",
     });
   });

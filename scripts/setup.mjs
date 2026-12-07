@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { hash } from "bcryptjs";
-import { envFileNames, parseEnvFile, quoteEnvValue } from "./lib/env-file.mjs";
+import { parseEnvFile, quoteEnvValue } from "./lib/env-file.mjs";
 
 function usage() {
   console.log(`Usage: npm run setup -- [options]
@@ -43,9 +43,10 @@ function argumentsFor(argv) {
 
 function setEnvLine(text, name, value) {
   const lines = text.split(/\r?\n/);
-  const matcher = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`);
+  // Both assignment forms the loader accepts; the last assignment of a name is the one it keeps.
+  const matcher = new RegExp(`^\\s*(?:export\\s+)?${name}(?:\\s*=|:\\s)`);
   const replacement = `${name}=${quoteEnvValue(value)}`;
-  const index = lines.findIndex((line) => matcher.test(line));
+  const index = lines.findLastIndex((line) => matcher.test(line));
   if (index >= 0) lines[index] = replacement;
   else {
     if (lines.at(-1)?.trim()) lines.push("");
@@ -77,47 +78,52 @@ async function passwordFrom(options) {
   return process.env.JOB_SEEKER_LOGIN_PASSWORD ?? "";
 }
 
-function requireDatabase(values, migrate) {
-  if (values.DATABASE_URL) return;
-  if (migrate) throw new Error("DATABASE_URL is required. Put it in the environment file or process environment.");
-}
-
 async function main() {
   const options = argumentsFor(process.argv.slice(2));
   if (options.help) return usage();
 
   const target = path.resolve(options.envFile);
   let contents = await existingFile(target);
+  const written = new Map();
+  const write = (name, value) => {
+    contents = setEnvLine(contents, name, value);
+    written.set(name, value);
+  };
+
+  for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
+    if (process.env[name]) write(name, process.env[name]);
+  }
+
   // Decide from what the file holds, not from variables exported for this run that shadow it.
   let values = parseEnvFile(contents, { keepFileValues: true });
 
-  for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
-    if (process.env[name]) {
-      contents = setEnvLine(contents, name, process.env[name]);
-      values[name] = process.env[name];
-    }
-  }
-
-  if (!values.SESSION_SECRET) {
-    values.SESSION_SECRET = randomBytes(48).toString("base64url");
-    contents = setEnvLine(contents, "SESSION_SECRET", values.SESSION_SECRET);
-  }
+  if (!values.SESSION_SECRET) write("SESSION_SECRET", randomBytes(48).toString("base64url"));
 
   const password = await passwordFrom(options);
   if (password) {
     if (password.length < 12) throw new Error("The login password must contain at least 12 characters");
-    values.AUTH_PASSWORD_HASH = await hash(password, 12);
-    contents = setEnvLine(contents, "AUTH_PASSWORD_HASH", values.AUTH_PASSWORD_HASH);
+    write("AUTH_PASSWORD_HASH", await hash(password, 12));
   } else if (!values.AUTH_PASSWORD_HASH) {
     throw new Error("Provide JOB_SEEKER_LOGIN_PASSWORD or --password-file on the first setup run");
   }
 
-  if (options.ownerMcp && !values.OWNER_MCP_TOKEN) {
-    values.OWNER_MCP_TOKEN = randomBytes(32).toString("hex");
-    contents = setEnvLine(contents, "OWNER_MCP_TOKEN", values.OWNER_MCP_TOKEN);
+  if (options.ownerMcp && !values.OWNER_MCP_TOKEN) write("OWNER_MCP_TOKEN", randomBytes(32).toString("hex"));
+
+  values = parseEnvFile(contents, { keepFileValues: true });
+  for (const [name, value] of written) {
+    if (values[name] !== value) {
+      throw new Error(`${name} could not be set in the environment file; remove its other assignments and run setup again`);
+    }
   }
 
-  requireDatabase(values, options.migrate);
+  // The migration reads the finished file as the app does, with the exported
+  // variables except those setup has just written there.
+  const migrationEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !written.has(name) && name !== "JOB_SEEKER_LOGIN_PASSWORD"),
+  );
+  if (options.migrate && !{ ...migrationEnvironment, ...parseEnvFile(contents, { env: migrationEnvironment }) }.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required. Put it in the environment file or process environment.");
+  }
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, contents, { encoding: "utf8", mode: 0o600 });
   await chmod(target, 0o600);
@@ -132,13 +138,7 @@ async function main() {
     return;
   }
 
-  // Migrate from the file just written, as the app will read it: drop exported
-  // variables the file now defines, which would otherwise override it.
   const command = process.platform === "win32" ? "npm.cmd" : "npm";
-  const written = new Set(envFileNames(contents));
-  const migrationEnvironment = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !written.has(name) && name !== "JOB_SEEKER_LOGIN_PASSWORD"),
-  );
   let migration;
   try {
     migration = spawnSync(command, ["run", "db:migrate", "--", "--env-file", target], {

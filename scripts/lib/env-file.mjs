@@ -22,11 +22,6 @@ function splitEnvFile(text) {
   return values;
 }
 
-/** The names of the variables a file defines, in file order, without expanding anything. */
-export function envFileNames(text) {
-  return Object.keys(splitEnvFile(text));
-}
-
 // A port of dotenv-expand 11 as vendored in `@next/env` (`_interpolate`), kept
 // literal so its quirks match: the last unescaped `$` is expanded first and the
 // result is scanned again, so text a reference brings in is expanded too; the
@@ -101,7 +96,10 @@ export function parseEnvFile(text, { env = process.env, keepFileValues = false }
   // `constructor` included, and Next.js sets its marker before expanding.
   const environment = Object.create(Object.getPrototypeOf(process.env));
   for (const [name, value] of Object.entries(env)) {
-    if (typeof value === "string" && !(keepFileValues && Object.hasOwn(parsed, name))) environment[name] = value;
+    if (typeof value === "string" && !(keepFileValues && Object.hasOwn(parsed, name))) {
+      // A data property, so that a name such as `__proto__` is stored rather than handled by a setter.
+      Object.defineProperty(environment, name, { value, writable: true, enumerable: true, configurable: true });
+    }
   }
   environment.__NEXT_PROCESSED_ENV = "true";
   for (const name in parsed) {
