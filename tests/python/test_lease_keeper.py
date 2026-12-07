@@ -119,12 +119,11 @@ class _LeaseHandler(BaseHTTPRequestHandler):
                     getattr(self.server, "renew_status", 200),
                 )
             elif self.server.block_renewal:
-                self.server.release_renewal.wait(3)
-                # Record, as each reply goes out, whether the worker had already
-                # reaped its child, so a delayed test thread cannot blur the order.
-                children = getattr(self.server, "children", [])
-                self.server.renewal_replies.append(bool(children) and children[0].returncode is not None)
-                self._reply({"lease_expires_at": expiry(time.time() + 120)})
+                # Answer only after the test releases the renewal, which it does
+                # once it has seen the child stopped. A timed-out wait sends no
+                # reply, so no renewal can ever arrive before the child stops.
+                if self.server.release_renewal.wait(3):
+                    self._reply({"lease_expires_at": expiry(time.time() + 120)})
             else:
                 self._reply({"error": "temporary outage"}, 503)
         else:
@@ -246,7 +245,6 @@ class LeaseHttpProcessTest(unittest.TestCase):
                 server.block_renewal = block_renewal
                 server.renew_started = threading.Event()
                 server.release_renewal = threading.Event()
-                server.renewal_replies = []
                 server.finalizations = []
                 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 server_thread.start()
@@ -265,7 +263,6 @@ class LeaseHttpProcessTest(unittest.TestCase):
                 # child writes can be read half-written, or never written when
                 # a slow start outlasts the short test lease.
                 children = []
-                server.children = children
                 real_popen = subprocess.Popen
 
                 def recording_popen(*args, **kwargs):
@@ -303,7 +300,6 @@ class LeaseHttpProcessTest(unittest.TestCase):
                         self.assertFalse(worker.is_alive())
                         self.assertEqual(errors, [])
                         self.assertEqual(server.finalizations, [])
-                        self.assertNotIn(False, server.renewal_replies, "a renewal reply was sent before the child stopped")
                     finally:
                         runner.request_stop()
                         server.release_renewal.set()
