@@ -38,7 +38,13 @@ async function main() {
     throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
   }
   const cli = path.resolve("node_modules/drizzle-kit/bin.cjs");
-  const result = spawnSync(process.execPath, [cli, "migrate"], { cwd: process.cwd(), env: environment, stdio: "inherit" });
+  let result;
+  try {
+    result = spawnSync(process.execPath, [cli, "migrate"], { cwd: process.cwd(), env: environment, stdio: "inherit" });
+  } catch {
+    // Node's message would quote the offending environment value.
+    throw new Error("Drizzle migration could not start");
+  }
   if (result.error || result.status !== 0) throw new Error("Drizzle migration failed");
 }
 

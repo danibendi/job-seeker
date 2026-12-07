@@ -22,6 +22,11 @@ function splitEnvFile(text) {
   return values;
 }
 
+/** The names of the variables a file defines, in file order, without expanding anything. */
+export function envFileNames(text) {
+  return Object.keys(splitEnvFile(text));
+}
+
 // A port of dotenv-expand 11 as vendored in `@next/env` (`_interpolate`), kept
 // literal so its quirks match: the last unescaped `$` is expanded first and the
 // result is scanned again, so text a reference brings in is expanded too; the
@@ -30,10 +35,14 @@ function splitEnvFile(text) {
 // empty value counts as unset; a `$` that starts no reference stops all
 // expansion to its left.
 const REFERENCE = /((?!(?<=\\))\${?([\w]+)(?::-([^}\\]*))?}?)/;
-// Next.js recurses once per substitution and fails to load the file when a
-// reference loops (stack overflow) or grows without end (out of memory). These
-// limits refuse such files early, far below what a real configuration needs.
-const MAX_SUBSTITUTIONS = 1000;
+// Next.js recurses once per substitution and fails to load the file when its
+// stack runs out: with Node's default stack, after about 4,400 to 9,600
+// substitutions in one value depending on its text, which is also how a loop
+// ends. A value that grows without end can exhaust memory first. This port
+// loops instead, and refuses a value once it needs more substitutions than
+// Next.js can always perform, or while it is longer than 1 MiB and still has a
+// reference to expand.
+const MAX_SUBSTITUTIONS = 4000;
 const MAX_EXPANDING_LENGTH = 2 ** 20;
 
 /** The index of the last `$` not preceded by a backslash, as `/(?!(?<=\\))\$/g` finds it. */
@@ -74,21 +83,29 @@ export class EnvExpansionError extends Error {
  * `$NAME`, `${NAME}` and `${NAME:-default}` references are expanded, looking a
  * name up in `env` first, then the default, then the file's own variables
  * (earlier ones already expanded); an unknown name becomes empty. Finally every
- * `\$` becomes `$`, so files written with `quoteEnvValue` read back unchanged.
+ * `\$` becomes `$`, so files written with `quoteEnvValue` read back unchanged,
+ * and a value ends at its first NUL character, as `process.env` stores it.
  * As in Next.js, a variable that `env` already defines keeps that value, run
- * through the same expansion, instead of the file's.
+ * through the same expansion, instead of the file's; with `keepFileValues`, the
+ * file's own variables are read as if `env` did not set them (what the file
+ * itself holds, which `npm run setup` relies on).
  *
  * `env` defaults to `process.env` and is never modified. Pass `{ env: {} }` to
  * read the file on its own. Where Next.js would fail to load the file, because
  * a reference loops or grows without end, this throws `EnvExpansionError`; the
  * message names the variable but no value.
  */
-export function parseEnvFile(text, { env = process.env } = {}) {
-  // A plain copy, like process.env it inherits Object.prototype for names such as `constructor`.
-  const environment = Object.fromEntries(Object.entries(env).filter(([, value]) => typeof value === "string"));
+export function parseEnvFile(text, { env = process.env, keepFileValues = false } = {}) {
   const parsed = splitEnvFile(text);
+  // Names are looked up like properties of `process.env`, inherited ones such as
+  // `constructor` included, and Next.js sets its marker before expanding.
+  const environment = Object.create(Object.getPrototypeOf(process.env));
+  for (const [name, value] of Object.entries(env)) {
+    if (typeof value === "string" && !(keepFileValues && Object.hasOwn(parsed, name))) environment[name] = value;
+  }
+  environment.__NEXT_PROCESSED_ENV = "true";
   for (const name in parsed) {
-    const value = Object.prototype.hasOwnProperty.call(environment, name) ? environment[name] : parsed[name];
+    const value = Object.hasOwn(environment, name) ? environment[name] : parsed[name];
     try {
       parsed[name] = interpolate(value, environment, parsed).replace(/\\\$/g, "$");
     } catch {
@@ -96,6 +113,7 @@ export function parseEnvFile(text, { env = process.env } = {}) {
       throw new EnvExpansionError(name);
     }
   }
+  for (const name in parsed) parsed[name] = parsed[name].split("\0", 1)[0];
   return parsed;
 }
 

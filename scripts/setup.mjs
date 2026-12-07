@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { hash } from "bcryptjs";
-import { parseEnvFile, quoteEnvValue } from "./lib/env-file.mjs";
+import { envFileNames, parseEnvFile, quoteEnvValue } from "./lib/env-file.mjs";
 
 function usage() {
   console.log(`Usage: npm run setup -- [options]
@@ -88,7 +88,8 @@ async function main() {
 
   const target = path.resolve(options.envFile);
   let contents = await existingFile(target);
-  let values = parseEnvFile(contents);
+  // Decide from what the file holds, not from variables exported for this run that shadow it.
+  let values = parseEnvFile(contents, { keepFileValues: true });
 
   for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
     if (process.env[name]) {
@@ -131,14 +132,24 @@ async function main() {
     return;
   }
 
+  // Migrate from the file just written, as the app will read it: drop exported
+  // variables the file now defines, which would otherwise override it.
   const command = process.platform === "win32" ? "npm.cmd" : "npm";
-  const migrationEnvironment = { ...process.env, ...values };
-  delete migrationEnvironment.JOB_SEEKER_LOGIN_PASSWORD;
-  const migration = spawnSync(command, ["run", "db:migrate"], {
-    cwd: process.cwd(),
-    env: migrationEnvironment,
-    stdio: "inherit",
-  });
+  const written = new Set(envFileNames(contents));
+  const migrationEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !written.has(name) && name !== "JOB_SEEKER_LOGIN_PASSWORD"),
+  );
+  let migration;
+  try {
+    migration = spawnSync(command, ["run", "db:migrate", "--", "--env-file", target], {
+      cwd: process.cwd(),
+      env: migrationEnvironment,
+      stdio: "inherit",
+    });
+  } catch {
+    // Node's message would quote the offending environment value.
+    throw new Error("Database migration could not start");
+  }
   if (migration.error || migration.status !== 0) throw new Error("Database migration failed");
   console.log("Database migration: passed");
   console.log("Next step: start the app and finish /onboarding in your browser.");

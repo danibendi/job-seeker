@@ -55,7 +55,7 @@ async function readConfiguration(file) {
     };
   } catch (error) {
     if (error?.code === "ENOENT") return { values: {}, check: check("environment_file", "failed", "File is missing") };
-    if (error instanceof EnvExpansionError) return { values: {}, check: check("environment_file", "failed", error.message) };
+    if (error instanceof EnvExpansionError) return { values: {}, expansionFailed: true, check: check("environment_file", "failed", error.message) };
     return { values: {}, check: check("environment_file", "failed", "File could not be inspected") };
   }
 }
@@ -164,7 +164,10 @@ async function main() {
   // parseEnvFile already gives a variable the process environment sets the value Next.js would give it.
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== undefined)), ...config.values };
   const nodeMajor = Number(process.versions.node.split(".")[0]);
+  // A missing or placeholder file (such as /dev/null) is fine when the process environment
+  // carries the configuration; a file Next.js cannot load is still reported.
   const environmentFileCheck = config.check.status === "failed"
+    && !config.expansionFailed
     && Object.keys(config.values).length === 0
     && Boolean(process.env.DATABASE_URL && process.env.SESSION_SECRET && process.env.AUTH_PASSWORD_HASH)
     ? check("environment_file", "not tested", "Configuration is supplied through the process environment")

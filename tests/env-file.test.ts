@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseEnvFile, quoteEnvValue } from "../scripts/lib/env-file.mjs";
 
 const directories: string[] = [];
@@ -20,7 +20,10 @@ loadEnvConfig(directory, false, { info() {}, error() {} }, true);
 process.stdout.write(JSON.stringify(Object.fromEntries(names.map((name) => [name, process.env[name] ?? null]))));
 `;
 
-const baseEnvironment = { PATH: process.env.PATH ?? "", NODE_ENV: "production" as const };
+// Every comparison runs on a synthetic environment, so a variable exported where the
+// tests run can neither change a result nor appear in a failure message.
+const baseEnvironment = { PATH: "/usr/bin:/bin", NODE_ENV: "production" as const };
+const withBase = (environment: Record<string, string> = {}) => ({ ...baseEnvironment, ...environment });
 
 function readWithNext(text: string, names: string[], environment: Record<string, string> = {}) {
   const directory = mkdtempSync(path.join(tmpdir(), "env-file-test-"));
@@ -28,7 +31,7 @@ function readWithNext(text: string, names: string[], environment: Record<string,
   writeFileSync(path.join(directory, ".env"), text);
   const output = execFileSync(process.execPath, ["-e", loader, directory, ...names], {
     cwd: process.cwd(),
-    env: { ...baseEnvironment, ...environment },
+    env: withBase(environment),
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -73,7 +76,7 @@ function roundTrip(values: Record<string, string>) {
   const text = names.map((name) => `${name}=${quoteEnvValue(values[name])}`).join("\n") + "\n";
   // The process environment defines HOME and PATH, which the values reference.
   const environment = { HOME: "/home/example", PATH: "/usr/bin" };
-  return { next: readWithNext(text, names, environment), local: parseEnvFile(text, { env: environment }) };
+  return { next: readWithNext(text, names, environment), local: parseEnvFile(text, { env: withBase(environment) }) };
 }
 
 describe("quoteEnvValue through @next/env", () => {
@@ -148,7 +151,7 @@ describe("parseEnvFile", () => {
       "# A comment line",
       "",
     ].join("\r\n");
-    const local = parseEnvFile(text);
+    const local = parseEnvFile(text, { env: withBase() });
     expect(local).toEqual(readWithNext(text, Object.keys(local)));
     expect(local.AUTH_PASSWORD_HASH).toBe("$2b$10$abc");
     expect(local.DATABASE_URL).toBe("postgres://user@host/db");
@@ -181,6 +184,12 @@ describe("parseEnvFile", () => {
       "TRAILING_DOLLAR=$BASE costs 5$",
       "DATABASE_URL_UNPOOLED=$DATABASE_URL",
       "DATABASE_URL=postgres://pooled.example.test/app",
+      // Next.js sets this marker before expanding, and looks names up like properties of process.env.
+      "MARKER=$__NEXT_PROCESSED_ENV",
+      "INHERITED=$constructor",
+      // process.env keeps a value only up to its first NUL character.
+      "WITH_NUL=prefix\0$ENV_TEST_HOST",
+      `MANY=${"$ENV_TEST_HOST".repeat(1001)}`,
       "",
     ].join("\n");
     const environment = {
@@ -189,8 +198,9 @@ describe("parseEnvFile", () => {
       SHADOWED: "process value with \\$ and $BASE",
       ENV_TEST_REFERENCING: "process sees ${BASE}",
     };
-    const local = parseEnvFile(text, { env: environment });
+    const local = parseEnvFile(text, { env: withBase(environment) });
     expect(local).toEqual(readWithNext(text, Object.keys(local), environment));
+    expect(local.MANY).toBe("db.example.test".repeat(1001));
     expect(local).toMatchObject({
       PLAIN: "postgres://user@db.example.test/app",
       BRACED: "postgres://user@db.example.test/app/extra",
@@ -205,17 +215,34 @@ describe("parseEnvFile", () => {
       SHADOWED: "process value with $ and postgres://user@db.example.test/app",
       FORWARD: "later value/forward",
       DATABASE_URL_UNPOOLED: "postgres://pooled.example.test/app",
+      MARKER: "true",
+      WITH_NUL: "prefix",
     });
   });
 
   it("reads references against the process environment without changing it", () => {
-    const before = { ...process.env };
-    const name = "ENV_TEST_ONLY_IN_FILE";
-    const values = parseEnvFile(`${name}=$PATH:/extra\nPATH=/file/bin\n`);
-    expect(values[name]).toBe(`${process.env.PATH}:/extra`);
-    expect(values.PATH).toBe(process.env.PATH);
-    expect(process.env).toEqual(before);
-    expect(parseEnvFile(`${name}=$PATH\n`, { env: {} })[name]).toBe("");
+    vi.stubEnv("ENV_TEST_SOURCE", "from process");
+    vi.stubEnv("ENV_TEST_SHADOWED", "exported");
+    try {
+      const before = JSON.stringify(process.env);
+      const text = "ENV_TEST_ONLY_IN_FILE=$ENV_TEST_SOURCE/extra\nENV_TEST_SHADOWED=from file\nUSES_SHADOWED=$ENV_TEST_SHADOWED\n";
+      expect(parseEnvFile(text)).toEqual({
+        ENV_TEST_ONLY_IN_FILE: "from process/extra",
+        ENV_TEST_SHADOWED: "exported",
+        USES_SHADOWED: "exported",
+      });
+      // Compared as text so that a failure cannot print the environment.
+      expect(JSON.stringify(process.env) === before).toBe(true);
+      expect(parseEnvFile(text, { env: {} })).toMatchObject({ ENV_TEST_ONLY_IN_FILE: "/extra", ENV_TEST_SHADOWED: "from file" });
+      // What the file itself holds, still reading other names from the process environment.
+      expect(parseEnvFile(text, { keepFileValues: true })).toEqual({
+        ENV_TEST_ONLY_IN_FILE: "from process/extra",
+        ENV_TEST_SHADOWED: "from file",
+        USES_SHADOWED: "from file",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("stops with a clear error where Next.js could not load the file", () => {
