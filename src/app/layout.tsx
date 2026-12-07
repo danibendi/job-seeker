@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Manrope } from "next/font/google";
 import { Navigation } from "@/components/navigation";
 import { PwaInstall } from "@/components/pwa-install";
+import { RouterWake } from "@/components/router-wake";
 import { isOpenAccess } from "@/lib/open-access";
 import "./globals.css";
 
@@ -25,6 +26,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <div className="shell">
           <Navigation showLogout={!isOpenAccess()} />
           <main className="main">{children}<PwaInstall /></main>
+          <RouterWake />
         </div>
       </body>
     </html>
