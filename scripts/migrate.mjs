@@ -33,25 +33,33 @@ async function fileEnvironment(file, inserted) {
 // Construct and end a client of the driver drizzle-kit uses, which parses the
 // connection string (chosen as drizzle.config.ts does, from the environment, so
 // it never appears in a command line) and the PG* settings, and connects to
-// nothing. Exits 0 when the driver accepts them; prints nothing.
+// nothing. Prints nothing; exits 0 when the driver accepts them and
+// DRIVER_REJECTED when it does not, so any other ending means the check failed.
+const DRIVER_REJECTED = 3;
 const driverCheck = `
 const { default: postgres } = await import(process.argv[1]);
 const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
-try { await postgres(url, { max: 1 }).end({ timeout: 0 }); } catch { process.exitCode = 1; }
+try { await postgres(url, { max: 1 }).end({ timeout: 0 }); } catch { process.exitCode = ${DRIVER_REJECTED}; }
 `;
 
-/** Whether the driver accepts the connection settings in `environment`, the environment drizzle-kit will get. */
+/**
+ * Whether the driver accepts the connection settings in `environment`, the
+ * environment drizzle-kit will get. Throws, without values, when the check cannot run.
+ */
 function driverAccepts(environment) {
+  let result;
   try {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", driverCheck, import.meta.resolve("postgres")], {
+    result = spawnSync(process.execPath, ["--input-type=module", "-e", driverCheck, import.meta.resolve("postgres")], {
       cwd: process.cwd(),
       env: environment,
       stdio: "ignore",
     });
-    return result.status === 0;
   } catch {
-    return false;
+    throw new Error("The PostgreSQL driver check could not start; run npm ci and try again");
   }
+  if (result.status === 0) return true;
+  if (result.status === DRIVER_REJECTED) return false;
+  throw new Error("The PostgreSQL driver check could not finish; run npm ci and try again");
 }
 
 async function main() {
