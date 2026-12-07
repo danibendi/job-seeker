@@ -105,6 +105,39 @@ describe("router wake (DEV-140)", () => {
     expect(rendersDuring(5_000)).toBe(0);
   });
 
+  it("keeps going when a different fragment appears before a fragment-only link lands", () => {
+    wake.wakeAfterNavigation("/activity?tab=tasks#task-1", "push"); // "Parent search"
+    expect(rendersDuring(250)).toBe(1);
+
+    location.href = "http://app.test/activity?tab=tasks#task-2"; // "Held task" clicked meanwhile
+    expect(rendersDuring(1_000)).toBe(4);
+
+    location.href = "http://app.test/activity?tab=tasks#task-1";
+    expect(rendersDuring(5_000)).toBe(0);
+  });
+
+  it("keeps a queued form submission's wait when a newer navigation replaces the pending one", () => {
+    wake.wakeAfterNavigation("/activity?tab=timeline", "push");
+    wake.wakeAfterSubmit();
+    wake.wakeAfterNavigation("/activity?tab=requests", "push");
+    vi.advanceTimersByTime(1_000);
+
+    location.href = "http://app.test/activity?tab=requests";
+    expect(rendersDuring(250)).toBe(0); // this tick notices the landing and starts the submission's wait
+    expect(rendersDuring(30_000)).toBe(119);
+    expect(rendersDuring(10_000)).toBe(0);
+  });
+
+  it("starts a queued form submission's wait on Back or Forward", () => {
+    wake.wakeAfterNavigation("/activity?tab=timeline", "push");
+    wake.wakeAfterSubmit();
+    location.href = "http://app.test/activity?tab=runs";
+    wake.wakeAfterNavigation("/activity?tab=runs", "traverse");
+
+    expect(rendersDuring(30_000)).toBe(119);
+    expect(rendersDuring(10_000)).toBe(0);
+  });
+
   it("stops a pending navigation's wait on Back or Forward", () => {
     wake.wakeAfterNavigation("/jobs/1", "push");
     expect(rendersDuring(1_000)).toBe(4);
