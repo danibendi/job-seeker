@@ -159,7 +159,6 @@ try {
   const target = targetInfos.find(item => item.type === 'page' && item.url.includes(`/jobs/view/${jobId}/`));
   if (!target) throw new Error('fixture_target_missing');
   const { sessionId } = await cdp('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-  await new Promise(resolve => setTimeout(resolve, 300));
   const evaluate = async expression => {
     const value = await cdp('Runtime.evaluate', {
       expression, returnByValue: true, awaitPromise: true,
@@ -167,6 +166,18 @@ try {
     if (value.exceptionDetails) throw new Error('generated_expression_failed');
     return value.result.value;
   };
+  // Chrome lists the startup target before its document is necessarily
+  // committed, loaded and laid out; on a slow or cold runner that takes longer
+  // than any fixed sleep. Wait until the fixture's expander is rendered on the
+  // job page. Evaluation can fail while the first document is replaced.
+  const fixtureReady = `document.readyState === 'complete' &&
+    location.pathname === '/jobs/view/${jobId}/' &&
+    Boolean(document.querySelector('main #more')?.getClientRects().length)`;
+  const readyDeadline = Date.now() + 20000;
+  while (!(await evaluate(fixtureReady).catch(() => false))) {
+    if (Date.now() > readyDeadline) throw new Error('fixture_page_not_ready');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
 
   const expansion = await evaluate(expansionExpression);
   if (!expansion.expanded || !expansion.boundaryKnown || expansion.expansionAmbiguous) {
@@ -246,6 +257,14 @@ try {
     list.addEventListener('scroll',populate); populate();`);
   const scrollExpression = generate(scrollTemplate);
   const rowsExpression = generate(rowsTemplate);
+  // Cards fill from scroll events, which Chrome dispatches once per rendered
+  // frame. After each scroll, wait for two frames so its scroll event has run
+  // before the next observation; a fixed sleep lets a busy runner scroll past
+  // cards that never received one.
+  const nextFrames = `new Promise(resolve => {
+    const timeout = setTimeout(() => resolve(false), 5000);
+    requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timeout); resolve(true); }));
+  })`;
   let stable = 0, priorCount = -1, populated = 0;
   for (let attempt=0; attempt<35; attempt++) {
     populated = await evaluate(`[...document.querySelectorAll('[data-occludable-job-id]')].filter(card=>card.innerText).length`);
@@ -253,7 +272,7 @@ try {
     stable = atEnd.boundaryKnown && atEnd.atEnd && populated === priorCount ? stable + 1 : 0;
     priorCount = populated;
     if (stable >= 3) break;
-    await new Promise(resolve=>setTimeout(resolve,50));
+    if (!(await evaluate(nextFrames))) throw new Error('animation_frame_timeout');
   }
   const scrollPositions = await evaluate(`({outer:document.querySelector('.scaffold-layout__list').scrollTop,inner:document.querySelector('#actual-list').scrollTop})`);
   if (populated !== 25 || stable < 3 || scrollPositions.outer !== 0 || scrollPositions.inner <= 0) {

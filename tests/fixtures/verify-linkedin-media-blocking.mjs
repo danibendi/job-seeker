@@ -134,7 +134,25 @@ try {
   const target = targetInfos.find(item => item.type === 'page' && item.url === 'about:blank');
   const { sessionId } = await cdp('Target.attachToTarget', { targetId: target.targetId, flatten: true });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/jobs/view/${jobId}/` }, sessionId);
-  await new Promise(resolve => setTimeout(resolve, 1200));
+  // Wait until the page has loaded, its functional fetch has finished and each
+  // blocked image, video and font request has failed in the page, rather than
+  // sleeping for a fixed time that a slow runner can exceed.
+  const pageSettled = `(() => {
+    const image = document.querySelector('main img');
+    const video = document.querySelector('main video');
+    return document.readyState === 'complete' && location.pathname === '/jobs/view/${jobId}/' &&
+      window.fixtureScript === true && window.fixtureFetch === true &&
+      Boolean(image?.complete) && Boolean(video?.error) &&
+      [...document.fonts].some(font => font.family === 'FixtureFont' && font.status === 'error');
+  })()`;
+  const settledDeadline = Date.now() + 20000;
+  for (;;) {
+    const settled = await cdp('Runtime.evaluate', { expression: pageSettled, returnByValue: true }, sessionId)
+      .catch(() => null);
+    if (settled?.result?.value === true) break;
+    if (Date.now() > settledDeadline) throw new Error('fixture_page_not_settled');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
   const probe = await command({ op: 'probe' });
   const stats = probe._resourceBlocking;
   if (!stats || stats.byType.Image < 1 || stats.byType.Media < 1 || stats.byType.Font < 1) {
