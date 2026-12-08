@@ -44,6 +44,8 @@ SECRET_FIELDS = {
     "workerTokenFile",
     "schedulerTokenFile",
 }
+# Phone-notification sender keys are optional; give both or neither.
+WEB_PUSH_SECRET_FIELDS = ("webPushPublicKeyFile", "webPushPrivateKeyFile")
 TASK_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate"}
 
 
@@ -127,6 +129,11 @@ def validate(config: object) -> tuple[dict, list[str]]:
     if missing:
         fail("missing secret file fields: " + ", ".join(missing))
     for name in SECRET_FIELDS:
+        secrets[name] = absolute_path(secrets[name], f"secrets.{name}")
+    push_fields = [name for name in WEB_PUSH_SECRET_FIELDS if name in secrets]
+    if push_fields and len(push_fields) != len(WEB_PUSH_SECRET_FIELDS):
+        fail("secrets.webPushPublicKeyFile and secrets.webPushPrivateKeyFile must be given together")
+    for name in push_fields:
         secrets[name] = absolute_path(secrets[name], f"secrets.{name}")
 
     worker = object_at(config.get("worker"), "worker")
@@ -288,6 +295,16 @@ def render(config: dict, output: Path, warnings: list[str]) -> dict:
             "COMPASS_SCHEDULER_TOKEN": secret_values["schedulerTokenFile"],
             "JOB_SEEKER_SOURCE_REVISION": config["sourceRevision"],
         }
+        if all(name in secret_paths for name in WEB_PUSH_SECRET_FIELDS):
+            public_key = protected_secret(secret_paths["webPushPublicKeyFile"], "secrets.webPushPublicKeyFile")
+            private_key = protected_secret(secret_paths["webPushPrivateKeyFile"], "secrets.webPushPrivateKeyFile")
+            if not re.fullmatch(r"B[A-Za-z0-9_-]{86}", public_key) or not re.fullmatch(r"[A-Za-z0-9_-]{40,43}", private_key):
+                fail("web push sender keys must be the base64url values written by npm run setup")
+            app_values.update({
+                "WEB_PUSH_VAPID_PUBLIC_KEY": public_key,
+                "WEB_PUSH_VAPID_PRIVATE_KEY": private_key,
+                "WEB_PUSH_CONTACT": config["appUrl"],
+            })
         worker_values = {
             "JOB_SEEKER_APP_URL": config["appUrl"],
             "COMPASS_WORKER_TOKEN_FILE": config["worker"]["workerTokenFile"],
