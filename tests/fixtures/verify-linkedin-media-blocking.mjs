@@ -99,7 +99,13 @@ try {
     if (!request) return; pending.delete(message.id);
     message.error ? request.reject(new Error('cdp_failed')) : request.resolve(message.result);
   });
+  // A closed connection fails every outstanding and later call at once.
+  browserSocket.addEventListener('close', () => {
+    for (const request of pending.values()) request.reject(new Error('cdp_closed'));
+    pending.clear();
+  });
   const cdp = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    if (browserSocket.readyState !== WebSocket.OPEN) return reject(new Error('cdp_closed'));
     const id = ++sequence; pending.set(id, { resolve, reject });
     browserSocket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
@@ -145,12 +151,24 @@ try {
       Boolean(image?.complete) && Boolean(video?.error) &&
       [...document.fonts].some(font => font.family === 'FixtureFont' && font.status === 'error');
   })()`;
-  const settledDeadline = Date.now() + 20000;
+  // The limit applies even while Chrome has not replied, so a stalled browser
+  // ends the fixture with this code well inside Python's 60 s timeout.
+  const settledDeadline = Date.now() + 15000;
   for (;;) {
-    const settled = await cdp('Runtime.evaluate', { expression: pageSettled, returnByValue: true }, sessionId)
-      .catch(() => null);
+    let timer;
+    const expired = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('fixture_page_not_settled')),
+        Math.max(0, settledDeadline - Date.now()));
+    });
+    const settled = await Promise.race([
+      cdp('Runtime.evaluate', { expression: pageSettled, returnByValue: true }, sessionId).catch(error => {
+        if (error.message === 'cdp_closed') throw error;
+        return null;
+      }),
+      expired,
+    ]).finally(() => clearTimeout(timer));
     if (settled?.result?.value === true) break;
-    if (Date.now() > settledDeadline) throw new Error('fixture_page_not_settled');
+    if (Date.now() >= settledDeadline) throw new Error('fixture_page_not_settled');
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   const probe = await command({ op: 'probe' });
