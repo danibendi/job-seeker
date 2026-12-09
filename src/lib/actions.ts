@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
@@ -21,6 +21,7 @@ import {
   interviewers,
   interviews,
   jobs,
+  jobPostingOpens,
   jobStatusHistory,
   notificationPreferences,
   rejections,
@@ -31,6 +32,7 @@ import {
   workspaces,
   type InterviewOutcome,
   type InterviewStage,
+  type JobStatus,
   type TailoringChange,
   FEEDBACK_REASONS,
 } from "@/db/schema";
@@ -52,6 +54,8 @@ import { lockSearchSettings } from "@/lib/search-settings-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
+import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
+import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -110,28 +114,182 @@ function tokens(form: FormData, key: string, limit: number) {
   return uniqueTokens(form.getAll(key).map(String), limit);
 }
 
-export async function addFeedback(form: FormData) {
-  await requireAgentControlSession();
-  const jobId = required(form, "jobId");
-  const verdict = required(form, "verdict") as "relevant" | "irrelevant" | "maybe";
-  if (!["relevant", "irrelevant", "maybe"].includes(verdict)) throw new Error("Invalid verdict");
-  const reasons = form.getAll("reasons").map(String).filter((value): value is (typeof FEEDBACK_REASONS)[number] => FEEDBACK_REASONS.includes(value as never));
-  const note = form.get("note")?.toString().trim() || null;
-  const now = new Date();
-  await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
-    if (!current) throw new Error("Job not found");
-    if (current.triagedAt) return;
-    const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
-    await tx.insert(feedback).values({ jobId, verdict, reasons, note });
-    await tx.update(jobs).set({ triagedAt: now, status: nextStatus, ...(nextStatus !== current.status ? { statusChangedAt: now } : {}) }).where(eq(jobs.id, jobId));
-    if (nextStatus !== current.status) await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: nextStatus, note: `Triage decision: ${verdict}`, fromTriaged: Boolean(current.triagedAt), actor: "owner" });
-    const message = verdict === "relevant" ? "Shortlisted this role." : verdict === "maybe" ? "Saved this role for later." : "Passed on this role.";
-    await emitOwnerEvent(tx, "feedback_added", { job_id: jobId, verdict, reasons, note, resulting_status: nextStatus }, message, jobId);
-  });
+type Verdict = "relevant" | "irrelevant" | "maybe";
+
+const VERDICT_MESSAGES: Record<Verdict, string> = {
+  relevant: "Shortlisted this role.",
+  maybe: "Saved this role for later.",
+  irrelevant: "Passed on this role.",
+};
+
+function feedbackReasons(form: FormData) {
+  return form.getAll("reasons").map(String).filter((value): value is (typeof FEEDBACK_REASONS)[number] => FEEDBACK_REASONS.includes(value as never));
+}
+
+function revalidateJob(jobId: string) {
   revalidatePath("/");
   revalidatePath("/pipeline");
   revalidatePath(`/jobs/${jobId}`);
+}
+
+/** Ends an unanswered "Did you apply?" question; a later opening of the posting asks again. */
+async function closeApplyPrompt(tx: Tx, jobId: string, now: Date) {
+  await tx.update(jobPostingOpens).set({ answeredAt: now })
+    .where(and(eq(jobPostingOpens.jobId, jobId), or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt))));
+}
+
+type JobState = { status: JobStatus; triagedAt: Date | null; statusChangedAt: Date };
+
+function stateOf(job: JobState) {
+  return { status: job.status, triagedAt: job.triagedAt?.toISOString() ?? null, statusChangedAt: job.statusChangedAt.toISOString() };
+}
+
+function sameState(job: JobState, expected: ReturnType<typeof stateOf>) {
+  const actual = stateOf(job);
+  return actual.status === expected.status && actual.triagedAt === expected.triagedAt && actual.statusChangedAt === expected.statusChangedAt;
+}
+
+async function lockJob(tx: Tx, jobId: string) {
+  const [job] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt, statusChangedAt: jobs.statusChangedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
+  if (!job) throw new Error("Job not found");
+  return job;
+}
+
+/**
+ * Shortlist, save for later or pass on a role still to review. Returns a signed receipt so Home
+ * can undo it, or null when the role is no longer to review.
+ */
+export async function addFeedback(form: FormData): Promise<DecisionResult | null> {
+  await requireAgentControlSession();
+  const jobId = required(form, "jobId");
+  const verdict = required(form, "verdict") as Verdict;
+  if (!["relevant", "irrelevant", "maybe"].includes(verdict)) throw new Error("Invalid verdict");
+  const reasons = feedbackReasons(form);
+  const note = form.get("note")?.toString().trim() || null;
+  const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
+    const current = await lockJob(tx, jobId);
+    // Timed after the lock, so a posting opened while this waited is older than this decision.
+    const now = new Date();
+    // Only roles still to review: a stale view must not overwrite a move made elsewhere.
+    if (current.triagedAt || current.status !== "sourced") return null;
+    const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
+    const result: JobState = { status: nextStatus, triagedAt: now, statusChangedAt: nextStatus !== current.status ? now : current.statusChangedAt };
+    const [row] = await tx.insert(feedback).values({ jobId, verdict, reasons, note, createdAt: now }).returning({ id: feedback.id });
+    await tx.update(jobs).set(result).where(eq(jobs.id, jobId));
+    const historyIds: string[] = [];
+    if (nextStatus !== current.status) {
+      const [history] = await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: nextStatus, note: `Triage decision: ${verdict}`, fromTriaged: false, actor: "owner", createdAt: now }).returning({ id: jobStatusHistory.id });
+      historyIds.push(history.id);
+    }
+    await emitOwnerEvent(tx, "feedback_added", { job_id: jobId, verdict, reasons, note, resulting_status: nextStatus }, VERDICT_MESSAGES[verdict], jobId);
+    return { jobId, feedbackId: row.id, historyIds, prior: stateOf(current), result: stateOf(result) };
+  });
+  revalidateJob(jobId);
+  return receipt ? { token: await signDecisionReceipt(receipt), feedbackId: receipt.feedbackId } : null;
+}
+
+/** Adds reasons and a note to a pass made with one tap on Home. */
+export async function addPassReasons(form: FormData) {
+  await requireAgentControlSession();
+  const jobId = required(form, "jobId");
+  const feedbackId = required(form, "feedbackId");
+  const reasons = feedbackReasons(form);
+  const note = form.get("note")?.toString().trim() || null;
+  await getDb().transaction(async (tx) => {
+    // Lock the role first, in the same order as Undo, so the two cannot deadlock.
+    await lockJob(tx, jobId);
+    const [row] = await tx.update(feedback).set({ reasons, note }).where(and(eq(feedback.id, feedbackId), eq(feedback.jobId, jobId), eq(feedback.verdict, "irrelevant"))).returning({ id: feedback.id });
+    if (!row) throw new Error("That pass was not found");
+    await emitOwnerEvent(tx, "feedback_updated", { job_id: jobId, verdict: "irrelevant", reasons, note }, "Added reasons for passing on this role.", jobId);
+  });
+  revalidateJob(jobId);
+  revalidatePath("/insights");
+  return { reasons };
+}
+
+/** Answers "Did you apply?" on Home. Applied moves the role to Applied (through Shortlisted when it was still to review). */
+export async function answerApplyPrompt(form: FormData): Promise<DecisionResult | null> {
+  await requireAgentControlSession();
+  const jobId = required(form, "jobId");
+  const answer = required(form, "answer");
+  if (answer !== "applied" && answer !== "not_yet") throw new Error("Invalid answer");
+  const openedAt = required(form, "openedAt");
+  const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
+    const current = await lockJob(tx, jobId);
+    // Timed after the lock, so a posting opened while this waited is older than this decision.
+    const now = new Date();
+    const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
+    // Each answer names the opening it answers, so an older tab cannot answer a newer opening.
+    if (!prompt || prompt.openedAt.toISOString() !== openedAt) throw new Error("This question no longer applies");
+    // A question answered, or a role moved or reviewed, in another tab no longer applies.
+    const open = applyPromptOpen(current, prompt);
+    if (answer === "not_yet") {
+      // Writing an answer to a question that already ended would hide it if that ending is undone.
+      if (open) await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
+      return null;
+    }
+    if (!open) throw new Error("This question no longer applies");
+    await tx.update(jobPostingOpens).set({ answeredAt: now }).where(eq(jobPostingOpens.jobId, jobId));
+    const settings = await currentSettings(tx);
+    const followUpOn = new Date(now.getTime() + settings.followUpDays * 86_400_000).toISOString().slice(0, 10);
+    const steps: Array<{ from: JobStatus; to: JobStatus; fromTriaged: boolean; at: Date }> = [];
+    if (current.status === "sourced") steps.push({ from: "sourced", to: "to_apply", fromTriaged: Boolean(current.triagedAt), at: now });
+    // A millisecond apart, so the move to Applied is always the latest entry.
+    steps.push({ from: "to_apply", to: "applied", fromTriaged: current.status === "sourced" ? true : Boolean(current.triagedAt), at: new Date(now.getTime() + 1) });
+    const result: JobState = { status: "applied", statusChangedAt: steps[steps.length - 1].at, triagedAt: current.triagedAt ?? now };
+    await tx.update(jobs).set(result).where(eq(jobs.id, jobId));
+    const historyIds: string[] = [];
+    for (const step of steps) {
+      const [history] = await tx.insert(jobStatusHistory).values({ jobId, fromStatus: step.from, toStatus: step.to, note: "Answered “Did you apply?”", fromTriaged: step.fromTriaged, actor: "owner", createdAt: step.at }).returning({ id: jobStatusHistory.id });
+      historyIds.push(history.id);
+      const payload: Record<string, unknown> = { job_id: jobId, from_status: step.from, to_status: step.to, note: "Answered “Did you apply?”" };
+      if (step.to === "applied") payload.suggested_follow_up_on = followUpOn;
+      await emitOwnerEvent(tx, "status_changed", payload, `Moved role from ${step.from} to ${step.to}.`, jobId);
+    }
+    return { jobId, feedbackId: null, historyIds, prior: stateOf(current), result: stateOf(result), promptAnsweredAt: prompt.answeredAt?.toISOString() ?? null };
+  });
+  revalidateJob(jobId);
+  return receipt ? { token: await signDecisionReceipt(receipt), feedbackId: null } : null;
+}
+
+/** Undoes a one-tap decision from Home, provided nothing has changed the role since. */
+export async function undoDecision(form: FormData) {
+  await requireAgentControlSession();
+  const receipt = await readDecisionReceipt(form.get("receipt"));
+  const { jobId, prior } = receipt;
+  const moved = new Error("This role has changed since. Change it from its page.");
+  await getDb().transaction(async (tx) => {
+    const current = await lockJob(tx, jobId);
+    // The role must still be exactly as the decision left it.
+    if (!sameState(current, receipt.result)) throw moved;
+    const count = receipt.historyIds.length;
+    const latest = await tx.select({ id: jobStatusHistory.id, createdAt: jobStatusHistory.createdAt })
+      .from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(Math.max(count, 1));
+    let decision: typeof feedback.$inferSelect | undefined;
+    if (receipt.feedbackId) {
+      [decision] = await tx.select().from(feedback).where(eq(feedback.jobId, jobId)).orderBy(desc(feedback.createdAt)).limit(1);
+      if (decision?.id !== receipt.feedbackId) throw moved;
+    }
+    if (count > 0) {
+      const expected = [...receipt.historyIds].reverse();
+      if (latest.length < count || latest.slice(0, count).some((row, index) => row.id !== expected[index])) throw moved;
+    } else if (!decision || (latest[0] && latest[0].createdAt > decision.createdAt)) {
+      throw moved;
+    }
+    await tx.update(jobs).set({ status: prior.status, statusChangedAt: new Date(prior.statusChangedAt), triagedAt: prior.triagedAt ? new Date(prior.triagedAt) : null }).where(eq(jobs.id, jobId));
+    if (count > 0) await tx.delete(jobStatusHistory).where(and(eq(jobStatusHistory.jobId, jobId), inArray(jobStatusHistory.id, receipt.historyIds)));
+    if (receipt.promptAnsweredAt !== undefined) {
+      await tx.update(jobPostingOpens).set({ answeredAt: receipt.promptAnsweredAt ? new Date(receipt.promptAnsweredAt) : null }).where(eq(jobPostingOpens.jobId, jobId));
+    }
+    if (decision) {
+      await tx.delete(feedback).where(eq(feedback.id, decision.id));
+      await emitOwnerEvent(tx, "feedback_undone", { job_id: jobId, verdict: decision.verdict, restored_status: prior.status }, "Undid the review decision.", jobId);
+    } else {
+      await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: prior.status, undo: true }, `Undid the move to ${current.status}.`, jobId);
+    }
+  });
+  revalidateJob(jobId);
+  revalidatePath("/insights");
 }
 
 export async function moveJob(form: FormData) {
@@ -142,12 +300,14 @@ export async function moveJob(form: FormData) {
   if (!isJobDestination(destination)) throw new Error("Invalid status");
   const { status: toStatus, triaged } = resolveJobDestination(destination);
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
     const now = new Date();
     if (current.status === toStatus) {
       if (toStatus !== "sourced" || Boolean(current.triagedAt) === triaged) return;
       await tx.update(jobs).set({ triagedAt: triaged ? now : null }).where(eq(jobs.id, jobId));
+      // Moving between review and later leaves the status alone, so end any "Did you apply?" question explicitly.
+      await closeApplyPrompt(tx, jobId, now);
       await emitOwnerEvent(tx, "triage_changed", { job_id: jobId, saved_for_later: triaged, note }, triaged ? "Saved this role for later." : "Returned this role to review.", jobId);
       return;
     }
@@ -171,7 +331,7 @@ export async function undoLastJobMove(form: FormData) {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     const [latest] = await tx.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
     const now = new Date();
@@ -482,7 +642,11 @@ export async function saveInterviewPrep(form: FormData) {
   const questionsMd = form.get("questionsMd")?.toString().trim() || null;
   const postInterviewNotesMd = form.get("postInterviewNotesMd")?.toString().trim() || null;
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ jobId: interviews.jobId, checklist: interviews.checklist }).from(interviews).where(eq(interviews.id, interviewId)).limit(1);
+    // Lock the role before the interview, in the same order as rescheduling, so the two cannot deadlock.
+    const [owner] = await tx.select({ jobId: interviews.jobId }).from(interviews).where(eq(interviews.id, interviewId)).limit(1);
+    if (!owner) throw new Error("Interview not found");
+    await lockJob(tx, owner.jobId);
+    const [current] = await tx.select({ jobId: interviews.jobId, checklist: interviews.checklist }).from(interviews).where(eq(interviews.id, interviewId)).limit(1).for("update");
     if (!current) throw new Error("Interview not found");
     const baseChecklist = current.checklist.length ? current.checklist : [
       { id: "research", label: "Review the company and interviewer brief", done: false },
@@ -509,7 +673,7 @@ export async function recordRejection(form: FormData) {
   const learningMd = form.get("learningMd")?.toString().trim() || null;
   const responseNeeded = form.get("responseNeeded") === "on";
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
     await tx.insert(rejections).values({ jobId, occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded }).onConflictDoUpdate({
       target: rejections.jobId,
