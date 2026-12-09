@@ -119,6 +119,9 @@ p { margin: 0; }
 .row .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .row .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .row .chev { color: var(--line-2); width: 18px; }
+.row .note, .board-card .note { display: block; color: var(--ink-2); font-size: 12px; font-weight: 600; margin-top: 3px; }
+.row .note.warn, .board-card .note.warn { color: var(--warn-ink); }
+.fact .v.warn { color: var(--warn-ink); }
 .monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-family: var(--font-display); font-weight: 650; font-size: 16px; color: var(--brand-ink); background: var(--brand-soft); flex: 0 0 40px; }
 .monogram.sm { width: 34px; height: 34px; border-radius: 10px; font-size: 14px; flex-basis: 34px; }
 .monogram.lg { width: 52px; height: 52px; border-radius: 16px; font-size: 22px; flex-basis: 52px; }

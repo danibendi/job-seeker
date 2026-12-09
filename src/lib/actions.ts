@@ -36,6 +36,8 @@ import {
 } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
+import { schedulePostingRecheck } from "@/lib/posting-checks";
+import { isPostingMoved } from "@/lib/posting-status";
 import { availableJobTransitions, canTransitionJob, isJobDestination, resolveJobDestination } from "@/lib/job-workflow";
 import {
   INTERVIEW_OUTCOMES,
@@ -119,9 +121,11 @@ export async function addFeedback(form: FormData) {
   const note = form.get("note")?.toString().trim() || null;
   const now = new Date();
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).for("no key update").limit(1);
     if (!current) throw new Error("Job not found");
     if (current.triagedAt) return;
+    // A posting check may have moved it to Closed since the page loaded.
+    if (current.status !== "sourced") throw new Error("This role is no longer waiting for review");
     const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
     await tx.insert(feedback).values({ jobId, verdict, reasons, note });
     await tx.update(jobs).set({ triagedAt: now, status: nextStatus, ...(nextStatus !== current.status ? { statusChangedAt: now } : {}) }).where(eq(jobs.id, jobId));
@@ -142,7 +146,7 @@ export async function moveJob(form: FormData) {
   if (!isJobDestination(destination)) throw new Error("Invalid status");
   const { status: toStatus, triaged } = resolveJobDestination(destination);
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).for("no key update").limit(1);
     if (!current) throw new Error("Job not found");
     const now = new Date();
     if (current.status === toStatus) {
@@ -171,15 +175,41 @@ export async function undoLastJobMove(form: FormData) {
   await requireAgentControlSession();
   const jobId = required(form, "jobId");
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt, postingMovedReason: jobs.postingMovedReason }).from(jobs).where(eq(jobs.id, jobId)).for("no key update").limit(1);
     const [latest] = await tx.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
+    // Undoing Bring back would archive the role without its Closed reason, hiding it everywhere.
+    if (latest.fromStatus === "archived") throw new Error("This move cannot be undone; move the role instead");
     const now = new Date();
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
-    await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage }).where(eq(jobs.id, jobId));
+    // Undoing a posting check's move is a Bring back: the check never moves the role again.
+    const posting = current.postingMovedReason ? { postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now } : {};
+    await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage, ...posting }).where(eq(jobs.id, jobId));
     await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: latest.fromStatus, note: "Undid the previous status move", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
     await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: latest.fromStatus, undo: true }, `Undid the move to ${current.status}.`, jobId);
+  });
+  revalidatePath("/");
+  revalidatePath("/pipeline");
+  revalidatePath(`/jobs/${jobId}`);
+}
+
+/** Returns a role a posting check moved to Closed to where it was; checks never move it again. */
+export async function bringBackJob(form: FormData) {
+  await requireAgentControlSession();
+  const jobId = required(form, "jobId");
+  await getDb().transaction(async (tx) => {
+    const [current] = await tx.select({ status: jobs.status, statusChangedAt: jobs.statusChangedAt, triagedAt: jobs.triagedAt, postingMovedAt: jobs.postingMovedAt, postingMovedReason: jobs.postingMovedReason }).from(jobs).where(eq(jobs.id, jobId)).for("no key update").limit(1);
+    if (!current) throw new Error("Job not found");
+    if (!isPostingMoved(current)) throw new Error("This role was not moved by a posting check");
+    const [move] = await tx.select().from(jobStatusHistory).where(and(eq(jobStatusHistory.jobId, jobId), eq(jobStatusHistory.toStatus, "archived"), eq(jobStatusHistory.actor, "system"))).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
+    const restored = move?.fromStatus === "to_apply" ? "to_apply" as const : "sourced" as const;
+    const now = new Date();
+    // As with undo: put it back in the bucket it came from (to review, or saved for later).
+    const triage = move?.fromTriaged == null ? {} : { triagedAt: move.fromTriaged ? current.triagedAt ?? now : null };
+    await tx.update(jobs).set({ status: restored, statusChangedAt: now, postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now, ...triage }).where(eq(jobs.id, jobId));
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: "archived", toStatus: restored, note: "Brought back", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await emitOwnerEvent(tx, "job_brought_back", { job_id: jobId, to_status: restored, moved_reason: current.postingMovedReason }, "Brought this role back from Closed.", jobId);
   });
   revalidatePath("/");
   revalidatePath("/pipeline");
@@ -509,7 +539,7 @@ export async function recordRejection(form: FormData) {
   const learningMd = form.get("learningMd")?.toString().trim() || null;
   const responseNeeded = form.get("responseNeeded") === "on";
   await getDb().transaction(async (tx) => {
-    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
+    const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).for("no key update").limit(1);
     if (!current) throw new Error("Job not found");
     await tx.insert(rejections).values({ jobId, occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded }).onConflictDoUpdate({
       target: rejections.jobId,
@@ -706,6 +736,7 @@ export async function saveScheduleSettings(form: FormData) {
 export async function queueSearchNow() {
   await requireAgentControlSession();
   const result = await enqueueSearchTask({ purpose: "search_now" });
+  if (result.created) schedulePostingRecheck(result.task.id);
   revalidatePath("/"); revalidatePath("/activity"); revalidatePath("/settings");
   return result.created ? "queued" as const : "already_queued" as const;
 }

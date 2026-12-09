@@ -42,7 +42,7 @@ function assertInterviewInput(scheduledAt: Date, timeZone: string) {
 export async function createInterviewRecord(input: CreateInterviewInput, actor: MutationActor) {
   assertInterviewInput(input.scheduledAt, input.timeZone);
   return getDb().transaction(async (tx) => {
-    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, input.jobId)).limit(1);
+    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, input.jobId)).for("no key update").limit(1);
     if (!job) throw new Error("Job not found");
     const [created] = await tx.insert(interviews).values({
       jobId: input.jobId,
@@ -82,6 +82,10 @@ export async function createInterviewRecord(input: CreateInterviewInput, actor: 
 
 export async function updateInterviewRecord(input: UpdateInterviewInput, actor: MutationActor) {
   return getDb().transaction(async (tx) => {
+    // Lock the job before reading its status (the same order as creating an interview), so a
+    // concurrent status change cannot be overwritten from a stale read.
+    const [target] = await tx.select({ jobId: interviews.jobId }).from(interviews).where(eq(interviews.id, input.interviewId)).limit(1);
+    if (target) await tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, target.jobId)).for("no key update").limit(1);
     const [row] = await tx.select({ interview: interviews, jobStatus: jobs.status })
       .from(interviews)
       .innerJoin(jobs, eq(interviews.jobId, jobs.id))

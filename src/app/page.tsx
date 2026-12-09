@@ -10,6 +10,7 @@ import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
 import { zonedDateParts } from "@/lib/time";
+import { postingRowWarning } from "@/lib/posting-status";
 import { redirect } from "next/navigation";
 
 export const metadata: Metadata = { title: "Home" };
@@ -25,7 +26,7 @@ export default async function HomePage() {
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: data.timeZone, weekday: "long", day: "numeric", month: "long" }).format(now);
   const needsYou = data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
-  const review = data.jobs.slice(0, REVIEW_ROWS);
+  const review = data.jobs.slice(0, REVIEW_ROWS).map((row) => ({ ...row, posting: postingRowWarning(row.job, now, data.timeZone) }));
 
   const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
 
@@ -86,16 +87,18 @@ export default async function HomePage() {
     <section className="section">
       <div className="section-head"><h2>Review next</h2>{data.stats.review > REVIEW_ROWS && <Link href="/pipeline?stage=sourced">All {data.stats.review}</Link>}</div>
       {review.length ? <div className="card"><div className="list">
-        {review.map(({ job, company }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
+        {review.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
           <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
           <span style={{ minWidth: 0 }}>
             <span className="title truncate">{job.title}</span>
             <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}{job.workMode ? ` · ${workModeLabel(job.workMode)}` : ""}{company.tier === "a" ? " · Priority" : ""}</span>
+            {posting && <span className="note warn truncate">{posting}</span>}
           </span>
           <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={job.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
         </Link>)}
       </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
       {data.stats.hidden > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{data.stats.hidden} low-fit {data.stats.hidden === 1 ? "role" : "roles"} hidden · <Link className="link" href="/pipeline?stage=sourced&min=0">show</Link></p>}
+      {data.stats.movedToClosed > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{data.stats.movedToClosed} {data.stats.movedToClosed === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <Link className="link" href="/pipeline?stage=closed">show</Link></p>}
     </section>
 
     {data.interviews.length > 0 && <section className="section">
