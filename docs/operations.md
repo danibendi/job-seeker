@@ -19,6 +19,10 @@ replace `.env.local` in both commands with its explicit path when needed. Keep t
 configured for the same database. Do not let inherited database variables override that file. Supply `--url` for live HTTP/MCP
 checks as shown in the [deployment guide](deployment-vercel-neon.md#4-deploy-and-verify).
 
+`db:migrate` prints only a summary, because drizzle-kit's own messages can quote configuration
+values. When a migration fails, run it again with `--show-output` on a private terminal to see
+those messages; recognised secrets in them are masked, but masking cannot catch every form.
+
 Stop writes or put the old app into maintenance during a migration that changes live data. Keep the prior application version and backup until login, onboarding state, counts, notes, task history, and representative job records pass verification.
 
 ## Health and diagnostics

@@ -5,6 +5,10 @@ import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import postgres from "postgres";
 import { parseEnvFile } from "./lib/env-file.mjs";
+import { createRedactor } from "./lib/redact.mjs";
+
+// Until the env file is read there is nothing to mask.
+let redact = (text) => String(text);
 
 function parseArgs(argv) {
   const options = { envFile: ".env.local", output: "", compare: [], allowDifferences: false };
@@ -30,9 +34,9 @@ row counts plus SHA-256 digests of canonical PostgreSQL JSON. Compare mode never
 connects to a database. Reports contain no row values or connection strings.`);
 }
 
-async function loadEnv(file) {
+async function loadEnv(file, inserted) {
   try {
-    return parseEnvFile(await readFile(path.resolve(file), "utf8"));
+    return parseEnvFile(await readFile(path.resolve(file), "utf8"), { inserted });
   } catch (error) {
     if (error?.code === "ENOENT") return {};
     throw error;
@@ -44,10 +48,23 @@ function identifier(...parts) {
 }
 
 async function inventory(options) {
-  const fileValues = await loadEnv(options.envFile);
-  const url = process.env.DATABASE_URL_UNPOOLED || fileValues.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || fileValues.DATABASE_URL;
+  // The environment the app would see: the file's variables, expanded, on top of the process environment.
+  const inserted = [];
+  const fileValues = await loadEnv(options.envFile, inserted);
+  const environment = { ...process.env, ...fileValues };
+  redact = createRedactor({ fileValues, inserted, environment });
+  // The driver reads PG* settings from process.env; give it the file's, as Next.js does at startup.
+  Object.assign(process.env, fileValues);
+  const url = environment.DATABASE_URL_UNPOOLED || environment.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL or DATABASE_URL_UNPOOLED is required");
-  const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2 });
+  let sql;
+  try {
+    // The default notice handler prints server notices, which can quote settings.
+    sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10, idle_timeout: 2, onnotice: () => {} });
+  } catch {
+    // The driver's message would quote the setting it rejects.
+    throw new Error("The PostgreSQL driver rejects the database URL or a PG* setting");
+  }
   try {
     const tableRows = await sql`
       select table_schema, table_name
@@ -127,6 +144,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`Inventory failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(redact(`Inventory failed: ${error instanceof Error ? error.message : "unknown error"}`));
   process.exitCode = 1;
 });
