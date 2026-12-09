@@ -2,7 +2,7 @@
 
 The active [GitHub Actions workflow](../.github/workflows/ci.yml) runs lint, type checking, TypeScript and Python tests, privacy scanning, dependency-notice verification, and a production build. It uses Node.js 22 and Python 3.11 and requires no deployment credentials.
 
-It runs on pushes and pull requests. It does not deploy to Vercel, connect to a real database, call a model, or modify a Hermes installation. It checks code contracts and buildability; deployment and provider verification remain separate.
+It runs on pushes and pull requests using temporary PostgreSQL services for database checks. The services and the browser workspace are discarded after each run. The workflow needs no deployment or provider credentials.
 
 | Check | What it catches |
 | --- | --- |
@@ -11,6 +11,8 @@ It runs on pushes and pull requests. It does not deploy to Vercel, connect to a 
 | Privacy scan | Known secret patterns and forbidden private files |
 | Dependency notices | A notice manifest that differs from the lockfile |
 | Production build | A Next.js application that cannot build |
+| Fresh database migrations | Migration ordering and repeatability on PostgreSQL 15 and 18 |
+| Browser navigation | A click that fails to reach its destination in the signed-in production build |
 
 The workflow is enabled in this repository. To enable it in a copy or fork:
 
@@ -36,3 +38,26 @@ npm run licenses:generate
 git diff --exit-code -- THIRD_PARTY_NOTICES.json
 npm run build
 ```
+
+## Browser navigation
+
+Browser navigation uses Chromium at 1280 × 900 and 390 × 844. It signs in, switches the Activity tabs 30 times per width, and checks Parent search, Held task, a role link, browser Back, the menu destinations, and Retry. Each click has eight seconds to reach its expected state. The step log names the click, and a test failure saves a screenshot in the `browser-navigation-screenshots` artifact. Failed tests have zero retries.
+
+To run the same check locally, start a fresh, empty disposable PostgreSQL database on loopback. Use a clean checkout with no deployment environment files or credentials. The URL below uses a local PostgreSQL instance configured like the CI service. Adjust the port, role, and database name to match your disposable instance.
+
+```sh
+npm ci
+npx playwright install chromium
+export DATABASE_URL=postgresql://ci@127.0.0.1:5432/job_seeker
+export JOB_SEEKER_DISPOSABLE_DATABASE=true
+export JOB_SEEKER_DEMO_SEED=I_UNDERSTAND_THIS_REQUIRES_AN_EMPTY_DISPOSABLE_DATABASE
+export COMPASS_WORKERS_JSON='[]'
+export JOB_SEEKER_LOGIN_PASSWORD="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
+npm run setup
+node scripts/demo-data.mjs
+node tests/browser/seed-navigation.mjs
+npm run build
+npm run test:browser
+```
+
+On a Linux host that lacks Chromium's system dependencies, use `npx playwright install --with-deps chromium`. Playwright starts and stops the production server on `127.0.0.1:3177`, prints the same steps as CI, and saves failure screenshots under `test-results/`. Start with a fresh database for each run because Retry changes the fictional requests. Activity reloads between rounds so the first click on a fresh page is exercised. Retry runs after the navigation steps to keep queued-work refreshes from rescuing stalls.

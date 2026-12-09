@@ -788,6 +788,11 @@
       "license": "MIT"
     },
     {
+      "name": "@playwright/test",
+      "version": "1.65.2",
+      "license": "Apache-2.0"
+    },
+    {
       "name": "@rollup/rollup-android-arm-eabi",
       "version": "4.62.3",
       "license": "MIT"
@@ -2781,6 +2786,16 @@
       "name": "picomatch",
       "version": "4.0.5",
       "license": "MIT"
+    },
+    {
+      "name": "playwright",
+      "version": "1.65.2",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "playwright-core",
+      "version": "1.65.2",
+      "license": "Apache-2.0"
     },
     {
       "name": "possible-typed-array-names",
