@@ -12,7 +12,7 @@ Use `scripts/lib/env-file.mjs` for protected env files: write every value with `
 
 Keep the app usable without an agent, Hermes, Codex, Browser Use, Docker, Neon, Vercel, or a secret manager. Environment variables and protected files are the baseline credential mechanism. Maintain separate authority for owner MCP, workers, scheduler, task attempts, and collectors.
 
-Do not claim complete source coverage from general web search. Describe it as exploratory unless a connector durably enumerates a bounded source, records progress and failures, and verifies the observed ID set. An adapter's configuration check proves only that local configuration is valid.
+Do not claim complete source coverage from general web search. Describe it as exploratory unless a connector durably enumerates a bounded source, records progress and failures, and verifies the observed ID set. An adapter's configuration check proves only that local configuration is valid. Watchlist sites on Greenhouse, Lever or Ashby, whose full public lists the app reads itself (`src/lib/watchlist-sources.ts`), are the only Watchlist sites that may be called complete; a site the assistant reads may miss roles.
 
 Never print or commit secret values. Setup and diagnostic output may include versions, timestamps, enabled/disabled states, HTTP status, and counts. It must omit connection strings, hashes, tokens, candidate IDs, profile names, and private URLs.
 

@@ -13,6 +13,7 @@ import { linkedinPolicy } from "@/lib/linkedin-store";
 import { linkedinSnapshotIsClosed } from "@/lib/linkedin-availability";
 import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } from "@/lib/public-source-fetch";
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
+import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
 
@@ -85,9 +86,14 @@ function publicSourceReceipts(task: TaskRow) {
   return receipts as Record<string, unknown>;
 }
 
+/** Public web search and Watchlist sites both save public employer/ATS vacancies through verify_public_source and save_job. */
+export function taskSavesPublicVacancies(task: Pick<TaskRow, "payload">) {
+  return Array.isArray(task.payload.sources) && (task.payload.sources.includes("public") || task.payload.sources.includes(WATCHLIST_SOURCE));
+}
+
 export async function storePublicSourceReceipt(task: TaskRow, receipt: TrustedPublicSourceReceipt, tx: TaskTx) {
   requireTaskKind(task, ["search"]);
-  if (!Array.isArray(task.payload.sources) || !task.payload.sources.includes("public")) throw new WorkerHttpError("Public search is not enabled for this task", 403);
+  if (!taskSavesPublicVacancies(task)) throw new WorkerHttpError("Public search is not enabled for this task", 403);
   const parsed = trustedPublicSourceReceiptSchema.parse(receipt);
   if (parsed.task_id !== task.id || parsed.attempt !== task.attemptCount) throw new WorkerHttpError("Server source receipt belongs to another task attempt", 400);
   const serverState = task.checkpoint._server && typeof task.checkpoint._server === "object" && !Array.isArray(task.checkpoint._server)
@@ -150,8 +156,10 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     [request] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
     if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(request?.jobId ? eq(jobs.id, request.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
   }
+  const watchlist = task.kind === "search" ? await watchlistTaskContext(task, tx) : null;
   return {
     task: publicAgentTask(task), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
+    ...(watchlist ? { watchlist } : {}),
     instructions: buildTaskContextInstructions(task),
   };
 }
@@ -421,7 +429,7 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
     if (input.url !== snapshot.canonicalUrl || input.title !== snapshot.title || !snapshot.company || input.company !== snapshot.company) throw new WorkerHttpError("Promotion must match the stored LinkedIn identity");
     if (linkedinSnapshotIsClosed(snapshot)) throw new WorkerHttpError("Stored LinkedIn evidence marks this vacancy closed; it cannot be promoted", 400);
   } else {
-    if (!Array.isArray(task.payload.sources) || !task.payload.sources.includes("public")) throw new WorkerHttpError("Public search is not enabled for this task", 403);
+    if (!taskSavesPublicVacancies(task)) throw new WorkerHttpError("Public search is not enabled for this task", 403);
     if (/(^|\.)linkedin\.com$/i.test(url.hostname) || input.source.toLowerCase() === "linkedin") throw new WorkerHttpError("LinkedIn jobs must go through snapshot evaluation", 400);
     const publicInput = input as z.infer<typeof publicDiscoveredJobSchema>;
     if (!publicInput.source_verification) throw new WorkerHttpError("Current direct-employer source verification is required", 400);
@@ -444,7 +452,13 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:save-job'))`);
   const dedupeKey = makeDedupeKey(input.company, input.title, input.location);
   const [existing] = await tx.select().from(jobs).where(or(eq(jobs.dedupeKey, dedupeKey), eq(jobs.url, input.url))).limit(1);
-  if (existing) return { job_id: existing.id, outcome: "already_known" as const };
+  if (existing) {
+    if (!snapshot) {
+      await linkSavedWatchlistRoles(tx, { url: input.url }, task.id);
+      await rememberSearchJob(tx, task, existing.id);
+    }
+    return { job_id: existing.id, outcome: "already_known" as const };
+  }
   if (input.recommended_cv_variant_id) {
     const [variant] = await tx.select({ id: cvVariants.id }).from(cvVariants).where(eq(cvVariants.id, input.recommended_cv_variant_id)).limit(1);
     if (!variant) throw new WorkerHttpError("Recommended CV variant does not exist; use a supplied context CV ID", 400);
@@ -458,6 +472,11 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
   const [job] = await tx.insert(jobs).values({ companyId: company.id, title: input.title, url: input.url, source: snapshot ? "linkedin" : input.source, location: input.location, workMode: input.work_mode, salaryText: input.salary_text, descriptionMd: input.description_md, fitScore: input.fit_score, fitAnalysisMd: input.fit_analysis_md, fitFactors: input.fit_factors, recommendedCvVariantId: input.recommended_cv_variant_id, dedupeKey, analysisStatus: "complete" }).returning({ id: jobs.id });
   const sourceVerification = snapshot ? undefined : (input as z.infer<typeof publicDiscoveredJobSchema>).source_verification;
   const serverSourceReceipt = sourceVerification ? trustedPublicSourceReceiptSchema.parse(publicSourceReceipts(task)[sourceVerification.server_receipt_id]) : undefined;
+  // A Watchlist role with this link counts as saved, whichever source found it first.
+  if (!snapshot) {
+    await linkSavedWatchlistRoles(tx, { url: input.url }, task.id);
+    await rememberSearchJob(tx, task, job.id);
+  }
   await tx.insert(activityLog).values({ actor: "system", type: "job_discovered", jobId: job.id, message: `${task.executor === "api" ? "API worker" : task.executor === "codex" ? "Codex" : "Hermes"} found ${input.title} at ${input.company}.`, payload: { task_id: task.id, search_task_id: quotaId, policyHash, policyEvidence: input.policy_evidence, ...(sourceVerification ? { sourceVerification, serverSourceReceipt, sourceVerificationAuthority: "server_direct_fetch" } : {}) } });
   return { job_id: job.id, outcome: "created" as const };
 }

@@ -402,7 +402,9 @@ class CodexAdapter:
         return {item for item in sources if isinstance(item, str)} if isinstance(sources, list) else set()
 
     def _web_search_mode(self, task: Mapping[str, Any]) -> str:
-        return "live" if task.get("kind") == "search" and "public" in self._sources(task) else "disabled"
+        # Watchlist sites the app cannot read as a full list are opened by the model.
+        sources = self._sources(task)
+        return "live" if task.get("kind") == "search" and ("public" in sources or "watchlist" in sources) else "disabled"
 
     def _uses_browser(self, task: Mapping[str, Any]) -> bool:
         # Only LinkedIn collection needs a browser. Questions, evaluations of

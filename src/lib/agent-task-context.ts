@@ -52,6 +52,7 @@ export const TASK_CONTEXT_SECTION_NAMES = [
   "cvs",
   "learning",
   "related_jobs",
+  "watchlist",
 ] as const;
 export type TaskContextSectionName = (typeof TASK_CONTEXT_SECTION_NAMES)[number];
 
@@ -67,6 +68,7 @@ type FullTaskContext = Record<string, unknown> & {
   cvs?: unknown;
   learning?: unknown;
   relatedJobs?: unknown;
+  watchlist?: unknown;
   instructions?: unknown;
 };
 
@@ -121,11 +123,14 @@ function taskContextSections(context: FullTaskContext): Record<TaskContextSectio
     cvs: Array.isArray(context.cvs) ? context.cvs : [],
     learning: Array.isArray(context.learning) ? context.learning : [],
     related_jobs: Array.isArray(context.relatedJobs) ? context.relatedJobs : [],
+    watchlist: context.watchlist ?? null,
   };
 }
 
 function describeSections(sections: Record<TaskContextSectionName, unknown>) {
-  return TASK_CONTEXT_SECTION_NAMES.map((name): SectionDescriptor => {
+  // The watchlist section exists only for a search with Watchlist sites, so a
+  // worker that predates it never meets an unknown section on other tasks.
+  return TASK_CONTEXT_SECTION_NAMES.filter((name) => name !== "watchlist" || sections.watchlist !== null).map((name): SectionDescriptor => {
     const value = sections[name];
     const encoded = json(value);
     return {
@@ -268,6 +273,13 @@ const LINKEDIN_INSTRUCTIONS = [
   "Each new ready snapshot creates its own evaluation task. A search finishes collection; report evaluations still pending. Do not claim all evaluation work is done.",
 ];
 
+const WATCHLIST_INSTRUCTIONS = [
+  "Watchlist sites come first, before any public web search. The watchlist section holds this search's share: roles_to_screen are open roles not yet decided, from job lists Job Seeker read in full itself or from earlier checks; sites_to_read are sites Job Seeker could not read as a full list; sites_checked says what this search already recorded for each site, including sites that could not be reached. Never search the web for more roles on a site that Job Seeker read in full.",
+  "For each entry in sites_to_read, open its url directly and list every open role the page shows, with title, place and link (leave the link out when the page does not show one). Call record_watchlist_site once per site: outcome checked with those roles and a one-sentence note on what you saw, or outcome failed with a reason of a few words (for example \"The page did not load\") only when the page cannot be read at all. Report only roles the page shows; never invent one. The reply's new_roles are roles to screen with the others; for a role without its own link, find its vacancy page on that employer's site before saving it.",
+  "Screen every role by title and place against effectivePolicy first, and open the vacancy page only for a plausible role. Save a role that fits with verify_public_source and save_job as described below; the search's limit on saved roles applies. Then call record_watchlist_decisions for every role you decided, in batches: saved with the job_id that save_job returned (also when it reports the job as already known), or not_fit with a few words of reason. Leave a role undecided only when time or the saving limit runs out; it waits for the next search.",
+  "When watchlist.prepared is false, Job Seeker has not finished reading this search's full lists; do not read those sites yourself.",
+];
+
 const FINAL_INSTRUCTIONS = [
   "Do not send messages, apply to jobs, edit CVs or change pipeline status. These capabilities are outside this worker task contract.",
   "Respect task page/detail/time budgets and checkpoint progress. Only the parent worker completes the task or renews its lease.",
@@ -324,19 +336,25 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
   const sources = searchSources(task);
   const linkedinEnabled = sources.includes("linkedin");
   const publicEnabled = sources.includes("public");
+  const watchlistEnabled = sources.includes("watchlist");
   const instructions = [
     ...COMMON_INSTRUCTIONS,
-    publicEnabled && !linkedinEnabled
+    (publicEnabled || watchlistEnabled) && !linkedinEnabled
       ? "Evaluate all excludedKeywords in context against the source title and description, along with company, role, language and location rules, before attesting eligibility. If any eligibility rule is uncertain, do not call save_job. Eligibility attestations record your model assessment, not an independent server classification."
       : "Evaluate all excludedKeywords in context against the source title and description, along with company, role, language and location rules, before attesting eligibility. If any eligibility rule is uncertain, do not call save_job; return needs_review for a LinkedIn evaluation. Eligibility attestations record your model assessment, not an independent server classification.",
   ];
 
   if (linkedinEnabled) instructions.push(...LINKEDIN_INSTRUCTIONS);
-  if (publicEnabled) {
+  if (watchlistEnabled) instructions.push(...WATCHLIST_INSTRUCTIONS);
+  if (publicEnabled || watchlistEnabled) {
     instructions.push(
       "When deferred Job Seeker tool schemas are needed, request every schema you expect to use in one tool_describe call (up to its documented limit), then perform the useful calls; do not spend separate round trips describing tools one by one.",
       "Retrieve the exact canonical vacancy page directly from the employer or ATS. Search snippets, aggregators, cached copies, cached tool responses, vacancy lists and search-result pages are discovery leads only. Require an HTTP 200 full vacancy page that is still open. A 404, inaccessible, blocked, partial, removed or explicitly closed page must not be saved. Immediately after that final direct fetch, call verify_public_source with the exact URL, title and company. Use its final_url as job.url and its server_receipt_id and checked_at in source_verification, then save promptly. The server receipt independently establishes current HTTP 200, source identity and vacancy-shaped static HTML without explicit closed/soft-404 signals; you remain responsible for the semantic full-vacancy/open and closing-date attestation. If the vacancy states a closing date, it must not be earlier than the receipt checked_at date. Record your current retrieval as direct_live_fetch and never relabel cached or earlier content.",
       "When one supplied CV is clearly the best evidence match, set recommended_cv_variant_id to that CV's supplied ID in save_job. Omit it when the evidence does not support a clear choice; never invent an ID or rewrite CV facts. Saving an already-known job does not replace its existing recommendation.",
+    );
+  }
+  if (publicEnabled) {
+    instructions.push(
       "Stop public discovery with at least 60 seconds left in the task budget. Use that reserve to persist every fully supported eligible result with save_job and perform the worker's required terminal completion handoff. If no eligible result exists, still complete with an honest bounded summary.",
     );
   }

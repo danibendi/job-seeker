@@ -6,8 +6,11 @@ import { completeAgentTask, failAgentTask, recordWorkerContact, renewAgentTaskLe
 import { unauthorized } from "@/lib/api-auth";
 import { authenticateWorker, readWorkerJson, workerError, WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
+import { prepareWatchlistChecks } from "@/lib/watchlist-checks";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// The watchlist step reads public job lists; each call stops starting new reads after about ten seconds.
+export const maxDuration = 60;
 const record = z.record(z.string(), z.unknown());
 const inputSchema = z.object({ claim_token: z.string().min(32).max(512), checkpoint: record.optional(), result: z.object({ summary: z.string().min(1).max(100_000) }).catchall(z.unknown()).optional(), error: z.string().min(1).max(10_000).optional(), retryable: z.boolean().optional(), waiting_for_user: z.boolean().optional(), pause_worker: z.enum(WORKER_PAUSE_REASONS).optional(), external_ref: z.string().max(500).optional(), message: z.string().max(2000).optional() });
 export async function POST(request: Request, context: { params: Promise<{ id: string; operation: string }> }) {
@@ -15,7 +18,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const worker = authenticateWorker(request);
     if (!worker) return unauthorized();
     const params = await context.params;
-    if (!["renew", "progress", "complete", "fail"].includes(params.operation)) return Response.json({ error: "Unknown operation" }, { status: 404 });
+    if (!["renew", "progress", "complete", "fail", "watchlist"].includes(params.operation)) return Response.json({ error: "Unknown operation" }, { status: 404 });
     await recordWorkerContact(worker.id, worker.executor);
     const id = z.uuid().parse(params.id);
     const input = inputSchema.parse(await readWorkerJson(request, 200_000));
@@ -31,6 +34,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         return { ...updated, ...(input.external_ref ? { externalRef: input.external_ref } : {}) };
       });
       return Response.json({ task: publicAgentTask(task) });
+    }
+    if (params.operation === "watchlist") {
+      // Trusted worker code calls this before the assistant starts; the app reads the full lists itself.
+      return Response.json(await prepareWatchlistChecks(id, grant));
     }
     if (params.operation === "complete") {
       if (!input.result) throw new WorkerHttpError("result is required", 400);
