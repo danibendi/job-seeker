@@ -87,3 +87,51 @@ jobs:
             console.log(`expected ${expected}, applied ${row.applied}, distinct ${row.distinct_applied}`);
             if (row.applied !== expected || row.distinct_applied !== expected) process.exit(1);
           '
+
+  browser-navigation:
+    name: Browser navigation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: job_seeker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d job_seeker"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci@127.0.0.1:5432/job_seeker
+      JOB_SEEKER_DISPOSABLE_DATABASE: "true"
+      JOB_SEEKER_DEMO_SEED: I_UNDERSTAND_THIS_REQUIRES_AN_EMPTY_DISPOSABLE_DATABASE
+      COMPASS_WORKERS_JSON: "[]"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Build and test with the fictional workspace
+        run: |
+          export JOB_SEEKER_LOGIN_PASSWORD="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
+          echo "::add-mask::$JOB_SEEKER_LOGIN_PASSWORD"
+          npm run setup
+          node scripts/demo-data.mjs > /dev/null
+          node tests/browser/seed-navigation.mjs
+          npm run build
+          npm run test:browser
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-navigation-screenshots
+          path: test-results/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
