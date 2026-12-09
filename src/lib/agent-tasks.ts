@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, asc, eq, gt, inArray, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   activityLog,
@@ -23,6 +23,7 @@ import { settingsFromRow } from "@/lib/data";
 import {
   getDueScheduleOccurrence,
   isFreshTerminalLinkedInDecision,
+  OPT_IN_AGENT_TASK_KINDS,
   isSupersededAgentTaskCheckpoint,
   mergeWorkerCheckpoint,
   searchScopeKey,
@@ -45,6 +46,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -495,7 +497,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         eq(agentTasks.status, "queued"),
         lte(agentTasks.availableAt, now),
         eq(agentTasks.executor, input.executor),
-        input.kinds ? inArray(agentTasks.kind, input.kinds) : undefined,
+        input.kinds ? inArray(agentTasks.kind, input.kinds) : notInArray(agentTasks.kind, [...OPT_IN_AGENT_TASK_KINDS]),
       )).orderBy(asc(agentTasks.availableAt), asc(agentTasks.createdAt)).limit(1).for("update", { skipLocked: true });
       if (!candidate) return { claim: null, pause: null };
       try {
@@ -556,11 +558,16 @@ export async function updateAgentTaskProgress(taskId: string, grant: AgentTaskGr
   return inTransaction(tx, async (store) => {
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
     if (!current) throw new Error("Task claim is invalid or expired");
-    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, checkpoint);
+    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({ checkpoint: mergedCheckpoint, updatedAt: now }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     return publicTask(updated);
   });
+}
+
+/** A search review needs no resumable worker state; keep only a fixed status category. */
+function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint {
+  return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
 function requestResponse(result: AgentTaskResult) {
@@ -589,6 +596,11 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
         eq(agentTasks.claimTokenHash, grantHash),
       )).limit(1);
       if (!existing) throw new Error("Task claim is invalid or expired");
+      if (existing.kind === "search_review") {
+        // The stored result is server-written, so compare the worker's original request instead.
+        if (jsonRecord(existing.checkpoint._server).completionRequestHash !== stableJsonHash(result)) throw new Error("Task was already completed with a different result");
+        return { task: publicTask(existing), replayed: true };
+      }
       const replayResult = existing.kind === "search"
         ? {
             ...result,
@@ -611,7 +623,11 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       }
     }
 
-    let storedResult = result;
+    if (current.kind === "search_review") await assertSearchReviewTaskDelivered(current, store);
+
+    // Review tasks keep a server-written summary so CV text or answers repeated
+    // by the model never reach task records or events.
+    let storedResult: AgentTaskResult = current.kind === "search_review" ? await searchReviewTaskResult(current, result, store) : result;
     let tailoring: ReturnType<typeof cvTailoringOutcome> = null;
     if (current.kind === "cv_tailor") {
       tailoring = cvTailoringOutcome(current.checkpoint);
@@ -653,6 +669,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     const resultHash = stableJsonHash(storedResult);
     const [updated] = await store.update(agentTasks).set({
       status: "succeeded",
+      ...(current.kind === "search_review" ? { checkpoint: { ...current.checkpoint, _server: { ...jsonRecord(current.checkpoint._server), completionRequestHash: stableJsonHash(result) } } } : {}),
       result: storedResult,
       resultHash,
       lastError: null,
@@ -823,6 +840,10 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
     const now = options.now ?? new Date();
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
     if (!current) throw new Error("Task claim is invalid or expired");
+    if (current.kind === "search_review") {
+      error = reviewWorkerText(error);
+      options = { ...options, checkpoint: {} };
+    }
     let retry = options.retryable !== false && current.attemptCount < current.maxAttempts;
     let checkpoint = mergeWorkerCheckpoint(current.checkpoint, options.checkpoint ?? {});
     let payload = current.payload;
@@ -880,7 +901,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     // grant that expired meanwhile cannot hold the task or pause the worker.
     const now = nowOverride ?? new Date();
     if (!current.leaseExpiresAt || current.leaseExpiresAt <= now) throw new Error("Task claim is invalid or expired");
-    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, checkpoint);
+    const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({
       status: "waiting_for_user",
       checkpoint: mergedCheckpoint,
@@ -946,6 +967,7 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
       inArray(agentTasks.status, [...retryableStatuses]),
     )).limit(1).for("update");
     if (!current) throw new Error("Only a failed, cancelled or waiting task can be retried");
+    if (current.kind === "search_review") await assertSearchReviewTaskRetryable(current, store);
     // CV tailoring obeys one run per role whichever screen retries it. Lock order
     // matches the worker's save: task row, then role lock, then request row.
     if (current.kind === "cv_tailor" && typeof current.payload.jobId === "string") {

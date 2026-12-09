@@ -27,8 +27,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (params.operation === "progress") {
       const task = await getDb().transaction(async (tx) => {
         const updated = await updateAgentTaskProgress(id, grant, { ...input.checkpoint, ...(input.message ? { message: input.message } : {}) }, undefined, tx);
-        if (input.external_ref) await tx.update(agentTasks).set({ externalRef: input.external_ref }).where(eq(agentTasks.id, id));
-        return { ...updated, ...(input.external_ref ? { externalRef: input.external_ref } : {}) };
+        // A search review keeps no worker-supplied text: an external reference could carry review content.
+        const externalRef = updated.kind === "search_review" ? undefined : input.external_ref;
+        if (externalRef) await tx.update(agentTasks).set({ externalRef }).where(eq(agentTasks.id, id));
+        return { ...updated, ...(externalRef ? { externalRef } : {}) };
       });
       return Response.json({ task: publicAgentTask(task) });
     }

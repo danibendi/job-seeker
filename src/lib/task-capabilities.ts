@@ -13,6 +13,7 @@ import { linkedinPolicy } from "@/lib/linkedin-store";
 import { linkedinSnapshotIsClosed } from "@/lib/linkedin-availability";
 import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } from "@/lib/public-source-fetch";
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
+import { searchReviewTaskContext } from "@/lib/search-review-store";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
 
@@ -144,11 +145,13 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     : [];
   let snapshot = null;
   if (task.snapshotId) [snapshot] = await tx.select().from(linkedinSnapshots).where(eq(linkedinSnapshots.id, task.snapshotId)).limit(1);
-  let request = null;
+  let request: unknown = null;
   let relatedJobs: unknown[] = [];
-  if (task.requestId) {
-    [request] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
-    if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(request?.jobId ? eq(jobs.id, request.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
+  if (task.kind === "search_review") ({ request, relatedJobs } = await searchReviewTaskContext(task, policy.settings, tx));
+  else if (task.requestId) {
+    const [stored] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
+    request = stored ?? null;
+    if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(stored?.jobId ? eq(jobs.id, stored.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
   }
   return {
     task: publicAgentTask(task), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,

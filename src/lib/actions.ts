@@ -1,7 +1,7 @@
 "use server";
 
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
@@ -9,14 +9,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
 import {
-  activityLog,
   agentTasks,
   agencies,
   companies,
   cvDocuments,
   cvTailorings,
   cvVariants,
-  eventsOutbox,
   feedback,
   interviewers,
   interviews,
@@ -25,9 +23,9 @@ import {
   notificationPreferences,
   rejections,
   requests,
+  searchReviews,
   searchSettings,
   watchlistItems,
-  weeklyTargets,
   workspaces,
   type InterviewOutcome,
   type InterviewStage,
@@ -47,8 +45,10 @@ import { CV_TAILORING_PURPOSE, hasRoleCopy } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, normalizeSchedule, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
-import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
-import { lockSearchSettings } from "@/lib/search-settings-store";
+import { isValidTimeZone } from "@/lib/time";
+import { applySearchReviewInTransaction, emitOwnerEvent, lockSearchReviewRow as lockReview, persistSettings, undoSearchReviewInTransaction } from "@/lib/settings-writer";
+import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers } from "@/lib/search-review";
+import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, storedQuestions } from "@/lib/search-review-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
@@ -59,11 +59,6 @@ async function requireAgentControlSession() {
 }
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
-
-async function emitOwnerEvent(tx: Tx, type: string, payload: Record<string, unknown>, message: string, jobId?: string) {
-  await tx.insert(eventsOutbox).values({ type, payload });
-  await tx.insert(activityLog).values({ actor: "owner", type, payload, message, jobId });
-}
 
 function required(form: FormData, key: string) {
   const value = form.get(key)?.toString().trim();
@@ -80,26 +75,6 @@ function boundedInt(form: FormData, key: string, min: number, max: number) {
 async function currentSettings(tx: Tx): Promise<SearchSettingsValues> {
   const [row] = await tx.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1);
   return settingsFromRow(row);
-}
-
-async function currentTimeZone(tx: Tx) {
-  const workspace = await getWorkspace(tx);
-  const [row] = await tx.select({ timeZone: notificationPreferences.timeZone }).from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
-  return row?.timeZone && isValidTimeZone(row.timeZone) ? row.timeZone : workspace.timeZone || DEFAULT_TIME_ZONE;
-}
-
-/** Writes the typed settings row used directly by discovery and evaluation. */
-async function persistSettings(tx: Tx, patch: Partial<SearchSettingsValues>, pace?: { applicationsTarget: number; conversationsTarget: number }, message = "Updated search settings.") {
-  const merged = { ...(await lockSearchSettings(tx)), ...patch };
-  const now = new Date();
-  const timeZone = await currentTimeZone(tx);
-  await tx.insert(searchSettings).values({ id: WORKSPACE_ID, ...merged, updatedAt: now }).onConflictDoUpdate({ target: searchSettings.id, set: { ...merged, updatedAt: now } });
-  const weekStart = startOfWeek(now, timeZone);
-  if (pace) {
-    await tx.insert(weeklyTargets).values({ weekStart, ...pace }).onConflictDoUpdate({ target: weeklyTargets.weekStart, set: pace });
-    await tx.update(weeklyTargets).set(pace).where(gte(weeklyTargets.weekStart, weekStart));
-  }
-  await emitOwnerEvent(tx, "settings_updated", { settings: merged, time_zone: timeZone, weekly_pace: pace ?? null }, message);
 }
 
 function revalidateSettings() {
@@ -733,6 +708,8 @@ export async function controlAgentTask(form: FormData) {
     const executor = required(form, "executor");
     if (executor !== "hermes" && executor !== "codex" && executor !== "api") throw new Error("Choose an executor");
     await getDb().transaction(async (tx) => {
+      const [target] = await tx.select({ kind: agentTasks.kind }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1);
+      if (target?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
       if (!updated) throw new Error("Only a queued task can be assigned");
       await emitOwnerEvent(tx, "agent_task_assigned", { task_id: id, executor }, `Assigned a task to ${executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes"}.`);
@@ -866,4 +843,161 @@ export async function linkCvOriginal(form: FormData) {
     await emitOwnerEvent(tx, "cv_source_linked", { variant_id: variantId, variant_slug: variant.slug, drive_file_id: id }, id ? `Linked the ${variant.slug} source file.` : `Removed the ${variant.slug} source link.`);
   });
   revalidatePath("/cv");
+}
+
+// ---------------------------------------------------------------------------
+// Search review (DEV-127). The assistant asks and proposes; only these signed-in
+// actions change settings, through persistSettings like any hand edit.
+
+export type SearchReviewActionResult = { ok: true; href?: string; message?: string } | { ok: false; error: string };
+
+function reviewHref(id: string) {
+  return `/search-review/${id}`;
+}
+
+function revalidateReview(id?: string) {
+  revalidatePath("/"); revalidatePath("/settings"); revalidatePath("/activity");
+  if (id) revalidatePath(reviewHref(id));
+}
+
+async function reviewAction(work: () => Promise<SearchReviewActionResult>): Promise<SearchReviewActionResult> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof ReviewValidationError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+/** Serializes owner actions on one review before any row lock (task tools never take it). */
+async function lockReviewActions(tx: Tx, id: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`compass:search-review:${id}`}))`);
+}
+
+async function lockReviewTasks(tx: Tx, id: string) {
+  if (!UUID_PATTERN.test(id)) return [];
+  return tx.select().from(agentTasks).where(and(eq(agentTasks.kind, "search_review"),
+    inArray(agentTasks.dedupeKey, [reviewTaskDedupeKey(id, "questions"), reviewTaskDedupeKey(id, "proposal")]))).for("update");
+}
+
+
+export async function startSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const note = form.get("note")?.toString().trim().slice(0, REVIEW_LIMITS.note) || null;
+  return reviewAction(async () => {
+    const id = await getDb().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:search-review'))`);
+      const active = await getActiveSearchReview(tx);
+      if (active) return active.id;
+      const execution = await getAgentExecutionSettings(tx);
+      if (execution.searchExecutor === "unassigned") throw new ReviewValidationError("Choose who runs searches and questions in Settings → Schedule first");
+      if (execution.searchExecutor !== "codex") throw new ReviewValidationError("A search review runs on the Codex assistant. Choose Codex for searches and questions in Settings → Schedule first");
+      const workspace = await getWorkspace(tx);
+      const [review] = await tx.insert(searchReviews).values({ noteMd: note }).returning({ id: searchReviews.id });
+      await enqueueAgentTask({
+        kind: "search_review", executor: execution.searchExecutor, dedupeKey: reviewTaskDedupeKey(review.id, "questions"),
+        payload: { candidateId: workspace.candidateId, reviewId: review.id, phase: "questions", budgets: { maxDurationSeconds: execution.maxDurationSeconds } },
+      }, tx);
+      // Notes and answers stay out of event payloads.
+      await emitOwnerEvent(tx, "search_review_started", { review_id: review.id, has_note: Boolean(note) }, "Started a search review.");
+      return review.id;
+    });
+    revalidateReview(id);
+    return { ok: true, href: reviewHref(id) };
+  });
+}
+
+export async function answerSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      await lockReviewActions(tx, id);
+      const review = await lockReview(tx, id);
+      if (review.status !== "questions") throw new ReviewValidationError("These questions were already answered");
+      const questions = storedQuestions(review);
+      // Question IDs come from the model, so keep them off Object.prototype.
+      const selections: Record<string, string[]> = Object.create(null);
+      const notes: Record<string, string> = Object.create(null);
+      for (const question of questions) {
+        selections[question.id] = form.getAll(`q:${question.id}`).map(String);
+        notes[question.id] = form.get(`note:${question.id}`)?.toString() ?? "";
+      }
+      const answers = parseReviewAnswers(questions, { selections, notes, anythingElse: form.get("anythingElse")?.toString() ?? "" });
+      const execution = await getAgentExecutionSettings(tx);
+      const workspace = await getWorkspace(tx);
+      const [questionTask] = await tx.select({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.dedupeKey, reviewTaskDedupeKey(id, "questions"))).limit(1);
+      // A review runs on Codex; keep the questions' executor if searches moved elsewhere meanwhile.
+      const executor = execution.searchExecutor === "codex" ? execution.searchExecutor : questionTask?.executor ?? "codex";
+      await tx.update(searchReviews).set({ answers, status: "proposal_pending", updatedAt: new Date() }).where(eq(searchReviews.id, id));
+      await enqueueAgentTask({
+        kind: "search_review", executor, dedupeKey: reviewTaskDedupeKey(id, "proposal"),
+        payload: { candidateId: workspace.candidateId, reviewId: id, phase: "proposal", budgets: { maxDurationSeconds: execution.maxDurationSeconds } },
+      }, tx);
+      await emitOwnerEvent(tx, "search_review_answered", { review_id: id, answered: answers.answers.length, questions: questions.length }, "Answered the search review questions.");
+    });
+    revalidateReview(id);
+    return { ok: true };
+  });
+}
+
+export async function applySearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  const acceptedIds = form.getAll("accept").map(String);
+  return reviewAction(async () => {
+    const outcome = await getDb().transaction((tx) => applySearchReviewInTransaction(tx, id, acceptedIds));
+    revalidateSettings(); revalidateReview(id);
+    return { ok: true, message: outcome };
+  });
+}
+
+export async function undoSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction((tx) => undoSearchReviewInTransaction(tx, id));
+    revalidateSettings(); revalidateReview(id);
+    return { ok: true, href: "/settings?tab=search&review=undone" };
+  });
+}
+
+export async function retrySearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      // Task rows before the review row: the same order as the assistant's task tools.
+      await lockReviewActions(tx, id);
+      const tasks = await lockReviewTasks(tx, id);
+      const review = await lockReview(tx, id);
+      const phase = review.status === "questions_pending" ? "questions" : review.status === "proposal_pending" ? "proposal" : null;
+      if (!phase) throw new ReviewValidationError("This review is not waiting for the assistant");
+      const task = tasks.find((candidate) => candidate.dedupeKey === reviewTaskDedupeKey(id, phase));
+      if (!task) throw new ReviewValidationError("This review has no assistant task to retry");
+      if (["queued", "running"].includes(task.status)) return;
+      await retryAgentTask(task.id, undefined, tx);
+    });
+    revalidateReview(id);
+    return { ok: true };
+  });
+}
+
+export async function dismissSearchReview(form: FormData): Promise<SearchReviewActionResult> {
+  await requireAgentControlSession();
+  const id = required(form, "reviewId");
+  return reviewAction(async () => {
+    await getDb().transaction(async (tx) => {
+      // After any Send answers has committed its proposal task; task rows before the review row.
+      await lockReviewActions(tx, id);
+      const tasks = await lockReviewTasks(tx, id);
+      const review = await lockReview(tx, id);
+      if (!isActiveReviewStatus(review.status)) throw new ReviewValidationError("This review is already closed");
+      for (const task of tasks) if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Search review dismissed", undefined, tx);
+      await tx.update(searchReviews).set({ status: "dismissed", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
+      await emitOwnerEvent(tx, "search_review_dismissed", { review_id: id }, "Dismissed a search review.");
+    });
+    revalidateReview(id);
+    return { ok: true, href: "/settings?tab=search&review=dismissed" };
+  });
 }

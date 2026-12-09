@@ -80,6 +80,32 @@ Checks ran on Node.js 24.19.0 against a disposable local PostgreSQL 18:
 - Owner MCP requests of 5 MB, and 6 MB streamed without a declared length, were refused with 413. A 3.9 MB request succeeded. Arguments with 100,001 elements were refused before validation on both endpoints.
 - On the fictional demo, a real browser (Chromium through Playwright) passed sign-in, a wrong password, saving a role note and reloading, and Pipeline stage filters. Over HTTP, owner tool discovery, worker claim and task context, and refusal of the owner credential on the worker endpoints also passed. Home, CV, Activity and Settings rendered without console errors, and Pipeline and a role page fit a 390 px phone width.
 
+## Search review, 1 December 2026
+
+The career-advisor search review (DEV-127) was checked on Node.js 24.19.0 against disposable local PostgreSQL 18 databases holding only the [fictional demo](../examples/demo/README.md), with Codex CLI 0.171.0 signed in with a ChatGPT subscription and GPT-6.2 Sol at medium effort. Before building, one real demo question was answered in 18 s to confirm the existing Codex worker still worked.
+
+Each of the ticket's acceptance flows ran in Chromium at 390 × 844 through the app's own screens, with a real Codex worker unless stated:
+
+| Flow | Result |
+| --- | --- |
+| Start a review with a note | Six questions grounded in the demo's decisions and interviews were saved in 21 s and appeared first under **Needs you** on Home. |
+| Answer and send | A three-change proposal arrived in 17 s, each change with its current value, proposed value and reason. The search settings were byte-for-byte unchanged. |
+| Accept two, skip one, apply | Target roles and office locations changed; the skipped preferences note did not. **Activity** named the applied changes. |
+| Undo | Every Search and Where value returned to its earlier state; the card said "Changes undone". |
+| Hand edit before Apply | After a role was added in Settings, Apply showed "Nothing was applied" and the added role stayed. |
+| Assistant stops | With `tests/fixtures/codex-usage-limit.py` standing in for the CLI while drafting, the review showed the paused state and Home the paused assistant. After **Resume worker** and **Retry**, one proposal was delivered on the second attempt with one completion event. |
+| Hand edit on Where | A work-mode change saved and showed after reload. |
+
+`npm run verify:protocol` passed 70 checks on a fresh database, 20 of them new: claiming by kind and never receiving a review without asking for it, refusal to complete before output is saved, question and proposal validation, phase separation, the settings fingerprint and its refusal when stale, unchanged settings after a proposal, a recovered attempt that completes without redrafting, replay of identical and refusal of changed completions, progress that keeps no worker-supplied text, and a server-written task summary with no model text in Activity. Applying the migration twice to the demo database was a no-op the second time. Type checking, lint (no errors), 154 TypeScript and 188 Python tests, the build and the privacy scan passed.
+
+An independent browser pass on the tailnet owner preview (production build, Chrome 151, phone and 1280 × 900 desktop) repeated starting, answering, applying two of five changes, Undo, the stale-proposal refusal, Dismiss and the empty-answer error with the real Codex worker. All passed; it found that the empty-answer error sat below the phone viewport, so action errors now scroll into view, and that a pick-several question mixed an all-or-none option with individual ones, so the question instructions now forbid that. One unidentified 404 appeared once on desktop and did not recur.
+
+Not tested: Hermes and direct-API workers (the app starts reviews only on Codex), a real provider usage-limit response, unattended operation, and the paused review on Home with a second Codex worker online.
+
+`tests/search-review-concurrency.test.ts` forces both orders of Apply and a Search save, the same with an older applied review (the former deadlock), Undo on either side of a save, and Schedule and General saves that keep Undo, against PostgreSQL. It runs only when `JOB_SEEKER_DISPOSABLE_DATABASE=true` and `JOB_SEEKER_TEST_DATABASE_URL` name a migrated disposable database, and passed there; the normal suite skips it.
+
+After CodeRabbit's review, a browser recheck on the preview confirmed that the empty-answer error lands inside the phone viewport and that a failed submission (the browser taken offline) keeps the picked answers and typed text.
+
 ## Boundaries of the evidence
 
 The cloud browser reached the login page, but its post-login automation stopped on a test-selector error; cloud runtime-error logs were not checked. Full authenticated browser flows passed on the local production server. The cloud snapshot preceded the final health metadata/privacy correction and optional derived-credential configuration; final local build, health and credential checks cover those changes.
