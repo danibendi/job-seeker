@@ -499,20 +499,23 @@ account name.
 
 Store the Browser Use key in a mode-0600 file, set `linkedin.enabled` to `true`,
 and render a new output directory. Before enabling search, load the worker
-configuration and create the persistent profile interactively:
+configuration and create the persistent profile:
 
 ```sh
 sudo -u job-seeker sh -c '
   set -a
   . /etc/job-seeker/worker.env
   set +a
-  exec /opt/job-seeker/venv/bin/job-seeker-linkedin-login --login --create-profile
+  exec /opt/job-seeker/venv/bin/job-seeker-linkedin-login --create-profile
 '
 ```
 
-Open the returned live URL yourself, sign in, send `probe`, and confirm the unique
-expected account identity before sending `finish`. Put the returned profile ID in
-the protected stack configuration, rerender, and reinstall `worker.env`. The
+Put the returned profile ID in the protected stack configuration, rerender, and
+reinstall `worker.env`. Then sign in from the app: **Settings → Search → Connect
+LinkedIn** opens LinkedIn's sign-in in the hosted browser, and the worker saves the
+account name LinkedIn shows (see [the browser connector](agents.md#browser-connector)).
+The rendered `COMPASS_LINKEDIN_EXPECTED_NAME` (`linkedin.expectedAccountName`)
+overrides that saved name, so set it to the account you sign in with. The
 connector never imports or exports cookies, never solves CAPTCHAs, and turns login,
 identity, access, progress, and budget failures into explicit handoffs. A loopback
 CDP browser may be used through `COMPASS_LINKEDIN_CDP_URL`; non-loopback local CDP

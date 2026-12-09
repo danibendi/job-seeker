@@ -93,6 +93,7 @@ const WORKING_KIND_PRIORITY: Record<AgentTaskKind, number> = {
   question: 1,
   cv_tailor: 1,
   linkedin_evaluate: 2,
+  linkedin_signin: 1,
 };
 
 /** True when a running task's worker lease has already expired without renewal. */
@@ -324,6 +325,7 @@ function workingHeadline(label: string, kind: AgentTaskKind) {
   if (kind === "search") return `${label} is searching for roles`;
   if (kind === "linkedin_evaluate") return `${label} is scoring a role`;
   if (kind === "cv_tailor") return `${label} is preparing CV changes`;
+  if (kind === "linkedin_signin") return `${label} is waiting for your LinkedIn sign-in`;
   return `${label} is answering a question`;
 }
 

@@ -1,4 +1,4 @@
-"""Deterministic, resumable LinkedIn collection before Hermes evaluation.
+"""Deterministic, resumable LinkedIn collection before the assistant's public search.
 
 Completeness means the declared, visible search lanes were exhausted. LinkedIn's
 index, ranking, delayed postings and result cap prevent a global completeness
@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .browser import BrowserError, CloudLifecycleUncertain, configured_browser
 from .client import ApiError, TaskClaim
 from .mcp import TaskMcp
+from .linkedin_signin import LinkedInSignin
 from .runner import AdapterResult
 
 LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS = 30 * 24 * 60 * 60
@@ -138,11 +139,22 @@ def sanitized_auth_evidence(auth, expected, *, operation=None, track=None,
     return evidence
 
 
+def expected_account_name(task) -> str:
+    """The account a search must see: the operator override, else the name saved at sign-in."""
+    override = os.environ.get("COMPASS_LINKEDIN_EXPECTED_NAME", "").strip()
+    if override:
+        return override
+    payload = task.get("payload") if isinstance(task, dict) else None
+    account = payload.get("linkedinAccount") if isinstance(payload, dict) else None
+    name = account.get("expectedName") if isinstance(account, dict) else None
+    return " ".join(name.split()) if isinstance(name, str) else ""
+
+
 def assert_account(auth, expected, **context):
     evidence = sanitized_auth_evidence(auth, expected, **context)
     if not auth.get("authenticated") or auth.get("challenge"):
         raise AuthenticationRequired(
-            "LinkedIn needs a human sign-in or verification in the configured browser profile",
+            "LinkedIn signed you out or asked for a check. Searches skip LinkedIn until you sign in again in Settings → Search.",
             evidence,
         )
     identities = {
@@ -152,7 +164,7 @@ def assert_account(auth, expected, **context):
     }
     if identities != {" ".join(expected.casefold().split())}:
         raise AuthenticationRequired(
-            "LinkedIn account identity does not match COMPASS_LINKEDIN_EXPECTED_NAME",
+            "LinkedIn shows a different account from the one connected in Settings",
             evidence,
         )
 
@@ -245,9 +257,9 @@ class LinkedInCollector:
             }
 
         try:
-            expected = os.environ.get("COMPASS_LINKEDIN_EXPECTED_NAME", "").strip()
+            expected = expected_account_name(claim.task)
             if not expected:
-                return AdapterResult(status="waiting_for_user", summary="Configure the expected LinkedIn account name after the interactive sign-in pilot", cleanup_confirmed=True,
+                return AdapterResult(status="waiting_for_user", summary="Connect LinkedIn in Settings → Search before searches read it", cleanup_confirmed=True,
                                      result=result_data(gap_recorded=False))
             context = mcp.call("get_task_context")
             plan = lane_plan(context["effectivePolicy"], context["policyHash"])
@@ -497,7 +509,7 @@ class LinkedInCollector:
             return AdapterResult(status="waiting_for_user", summary=str(error), cleanup_confirmed=cleanup_confirmed,
                                  checkpoint=failure_checkpoint(failure_result), result=failure_result)
         except ValueError as error:
-            recorded = record_failure("authentication_required")
+            recorded = record_failure("configuration_required")
             failure_result = result_data(gap_recorded=recorded,
                 resume_required=False, provider_blocked=True,
                 block_reason="configuration_required")
@@ -530,13 +542,19 @@ class LinkedInCollector:
                                  checkpoint=failure_checkpoint(failure_result), result=failure_result)
 
 class SearchRoutingAdapter:
-    """Use deterministic collection for LinkedIn and Hermes for semantic work."""
+    """Fixed code reads LinkedIn and runs the owner's sign-in; the assistant does the rest.
+
+    It wraps the Hermes or Codex adapter (``hermes`` keeps its historical name).
+    A search reads LinkedIn first, then hands the remaining budget to the
+    assistant for public sites, without LinkedIn in its sources or a browser.
+    """
     _PUBLIC_RESERVE_RATIO = 0.20
     _MIN_PUBLIC_SECONDS = 60
 
-    def __init__(self, app_url, hermes, *, clock=time.monotonic):
+    def __init__(self, app_url, hermes, *, clock=time.monotonic, signin=None):
         self.hermes = hermes
         self.collector = LinkedInCollector(app_url)
+        self.signin = signin or LinkedInSignin(app_url)
         self._clock = clock
 
     @staticmethod
@@ -561,6 +579,19 @@ class SearchRoutingAdapter:
         )
 
     @staticmethod
+    def _stopped_for_sign_in(collection, control) -> bool:
+        """LinkedIn signed the owner out and the app has recorded it.
+
+        The app marks the connection Signed out and asks the owner to sign in
+        (Settings and Home), and later searches skip LinkedIn. Holding this
+        search for the owner would only stop those later searches from running.
+        """
+        result = collection.result if isinstance(collection.result, dict) else {}
+        return (collection.status == "waiting_for_user" and collection.cleanup_confirmed
+                and not control.cancelled and result.get("block_reason") == "authentication_required"
+                and result.get("gap_recorded") is True)
+
+    @staticmethod
     def _used(collection, name):
         counters = collection.result.get("collection", {})
         value = counters.get(name, 0) if isinstance(counters, dict) else 0
@@ -571,11 +602,17 @@ class SearchRoutingAdapter:
         )
 
     def run(self, claim, control):
+        if claim.task.get("kind") == "linkedin_signin":
+            return self.signin.run(claim, control)
         sources = claim.task.get("payload", {}).get("sources", [])
         if claim.task.get("kind") != "search" or "linkedin" not in sources:
             return self.hermes.run(claim, control)
         if "public" not in sources:
-            return self.collector.run(claim, control)
+            collection = self.collector.run(claim, control)
+            if self._stopped_for_sign_in(collection, control):
+                return AdapterResult(status="succeeded", summary=collection.summary, cleanup_confirmed=True,
+                                     result={**collection.result, "status": "partial"})
+            return collection
 
         initial = {
             "maxPages": self._budget(claim.task, "maxPages", 10),
@@ -646,6 +683,12 @@ class SearchRoutingAdapter:
             }
         payload = dict(task.get("payload", {}))
         payload["budgets"] = remaining
+        # LinkedIn is done for this attempt. The assistant's stage gets only the
+        # other sources, so it receives no LinkedIn instructions or browser.
+        public_sources = [source for source in sources if source != "linkedin"]
+        payload["sources"] = public_sources
+        if isinstance(payload.get("execution"), dict):
+            payload["execution"] = {**payload["execution"], "sources": public_sources}
         task["payload"] = payload
 
         if not control.report_progress(
@@ -664,13 +707,15 @@ class SearchRoutingAdapter:
                 cleanup_confirmed=collection.cleanup_confirmed,
             )
 
+        signed_out = self._stopped_for_sign_in(collection, control)
         if (
             remaining["maxPages"] < 1
             or remaining["maxDetailFetches"] < 1
             or remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS
         ):
             return AdapterResult(
-                status=collection.status if partial else "succeeded",
+                # A sign-out alone is the owner's to fix in Settings; it does not hold the search.
+                status="succeeded" if signed_out or not partial else collection.status,
                 cleanup_confirmed=collection.cleanup_confirmed,
                 summary=(
                     f"{collection.summary} Public-web search was skipped because the shared "
@@ -709,8 +754,10 @@ class SearchRoutingAdapter:
             **(semantic.checkpoint or {}),
             **task["checkpoint"],
         }
+        # A paused assistant (usage limit, expired sign-in) must keep its pause so
+        # the worker stops taking work; only other public-stage problems become a gap.
         if (collection.status == "succeeded" and semantic.status != "succeeded"
-                and semantic.cleanup_confirmed):
+                and semantic.cleanup_confirmed and semantic.pause_worker is None):
             public_status = "blocked" if semantic.status == "waiting_for_user" else "failed"
             return AdapterResult(
                 status="succeeded",

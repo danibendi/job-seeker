@@ -8,6 +8,7 @@ import { isSupersededAgentTaskCheckpoint } from "@/lib/agent-task-contract";
 import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecord } from "@/lib/agent-tasks";
 import { isInterruptedTask } from "@/lib/assistant-status";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
+import { linkedinLookbackDays } from "@/lib/linkedin-connection-state";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -34,6 +35,27 @@ function coverageSummary(task: AgentTaskRecord) {
   if (coverage.phase === "bootstrap_30d") return [trackCoverage("Initial 30 days", coverage.backfill)].filter((line): line is string => Boolean(line));
   if (coverage.phase === "daily_1d") return [trackCoverage("Past day", coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
+}
+
+/** Names the days a daily LinkedIn read covered; after a gap it catches up, at most 30 days. */
+function dailyReadLabel(task: AgentTaskRecord, timeZone: string) {
+  const fresh = record(record(task.result?.linkedin_coverage)?.fresh);
+  const lookback = fresh?.lookback_seconds_at_start;
+  const started = typeof fresh?.scan_started_at === "string" ? new Date(fresh.scan_started_at) : null;
+  const days = typeof lookback === "number" ? linkedinLookbackDays(lookback) : 1;
+  if (days <= 1 || !started || Number.isNaN(started.getTime()) || typeof lookback !== "number") return "LinkedIn daily search: past day.";
+  return `LinkedIn search: past ${days} days, since ${formatShortDate(new Date(started.getTime() - lookback * 1_000), timeZone)}.`;
+}
+
+function skippedLinkedinLabel(task: AgentTaskRecord) {
+  if (task.kind !== "search") return null;
+  if (task.payload.linkedinSkipped === "signed_out") return "LinkedIn skipped: signed out. Sign in again in Settings → Search.";
+  if (task.payload.linkedinSkipped === "not_connected") return "LinkedIn skipped: not connected.";
+  return null;
+}
+
+function taskTitle(kind: string) {
+  return kind === "search" ? "Job search" : kind === "linkedin_evaluate" ? "LinkedIn evaluation" : kind === "cv_tailor" ? "CV tailoring" : kind === "linkedin_signin" ? "LinkedIn sign-in" : "Question";
 }
 
 function hasIncompleteLinkedinCoverage(task: AgentTaskRecord) {
@@ -109,9 +131,10 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const pillTone = task.status === "failed" ? "bad" : interrupted || partial ? "warn" : task.status === "succeeded" ? "good" : "outline";
     const pillLabel = interrupted ? "Interrupted" : partial ? "Partial" : humanize(task.status);
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
-      <div className="between"><strong>{task.kind === "search" ? "Job search" : task.kind === "linkedin_evaluate" ? "LinkedIn evaluation" : task.kind === "cv_tailor" ? "CV tailoring" : "Question"}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
+      <div className="between"><strong>{taskTitle(task.kind)}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
-      {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : "LinkedIn daily search: past day."}{continuing && " Continuing from the saved position in the next task."}</p>}
+      {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : dailyReadLabel(task, timeZone)}{continuing && " Continuing from the saved position in the next task."}</p>}
+      {skippedLinkedinLabel(task) && <p className="small">{skippedLinkedinLabel(task)}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${executorName(task.executor)} worker stopped during this task on its final attempt.` : `The ${executorName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? "Choose an executor below to let its worker pick this up." : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${executorName(task.executor)} worker is resumed or another ${executorName(task.executor)} worker comes back online.` : `Waiting until the paused ${executorName(task.executor)} worker is resumed.`) : `Waiting for the ${executorName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
@@ -127,7 +150,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "start" }}>
         {task.status === "queued" && <SaveForm action={controlAgentTask} label="Assign" pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><label className="sr-only" htmlFor={`executor-${task.id}`}>Executor</label><Select name="executor" id={`executor-${task.id}`} defaultValue={task.executor === "unassigned" ? "api" : task.executor}><option value="api">Direct API</option><option value="hermes">Hermes</option><option value="codex">Codex</option></Select></SaveForm>}
         {active && <SaveForm action={controlAgentTask} label="Cancel" pendingLabel="Cancelling…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="cancel" /></SaveForm>}
-        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
+        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && task.kind !== "linkedin_signin" && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
       </div>
     </article>;
   })}</div>;

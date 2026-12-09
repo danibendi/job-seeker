@@ -32,10 +32,10 @@ Record the digest and install that wheel on the worker host with `python -m pip 
 | Executor | Task kinds | External runtime | Current limitations |
 | --- | --- | --- | --- |
 | `api` | `question`, `cv_tailor`, `linkedin_evaluate`; optional `search` | OpenAI-compatible `/chat/completions` HTTP API | Public search requires the provider's `web_search_options` extension. It is exploratory and does not establish source-registry completeness. It does not support LinkedIn collection. |
-| `codex` | `question`, `cv_tailor`, `search`, `linkedin_evaluate` according to the worker registration | Codex CLI | Browser work requires a separately configured browser MCP URL and explicit tool allowlist. Validation of the local CLI is not proof that a provider task completed. |
-| `hermes` | `question`, `cv_tailor`, `search`, `linkedin_evaluate` according to the worker registration | Hermes native Kanban CLI | Requires an operator-owned profile, reserved board, absent staging profile, and disabled gateway dispatch. The example is not a live deployment recipe for every Hermes version. |
+| `codex` | `question`, `cv_tailor`, `search`, `linkedin_evaluate`, `linkedin_signin` according to the worker registration | Codex CLI | LinkedIn is read by the worker's fixed collector, not by Codex (see [Browser connector](#browser-connector)). Validation of the local CLI is not proof that a provider task completed. |
+| `hermes` | `question`, `cv_tailor`, `search`, `linkedin_evaluate`, `linkedin_signin` according to the worker registration | Hermes native Kanban CLI | Requires an operator-owned profile, reserved board, absent staging profile, and disabled gateway dispatch. The example is not a live deployment recipe for every Hermes version. |
 
-Upgrade the app and run its migrations before upgrading workers: an older app rejects a claim that names `cv_tailor`, and the new default API and Hermes kind lists include it. An explicit kind list (`COMPASS_API_TASK_KINDS`, `COMPASS_CODEX_TASK_KINDS`, `COMPASS_HERMES_TASK_KINDS`, or the reference stack's `taskKinds`) must include `cv_tailor` for **Tailor my CV** to run; otherwise those requests wait. A worker that sends no list receives every kind; the tailoring instructions and the `save_cv_tailoring` tool come from the app's task context, so an older worker without a list can run it too.
+Upgrade the app and run its migrations before upgrading workers: an older app rejects a claim that names `cv_tailor` or `linkedin_signin`, and the new default kind lists include them. An explicit kind list (`COMPASS_API_TASK_KINDS`, `COMPASS_CODEX_TASK_KINDS`, `COMPASS_HERMES_TASK_KINDS`, or the reference stack's `taskKinds`) must include `cv_tailor` for **Tailor my CV** to run; otherwise those requests wait. A worker that sends no list receives every kind; the tailoring instructions and the `save_cv_tailoring` tool come from the app's task context, so an older worker without a list can run it too.
 
 The app worker registration fixes the executor identity. Each worker requests only the task kinds it can execute; task kinds are a client capability filter, not a separate server-side permission boundary. For `api`, `COMPASS_API_TASK_KINDS` is also sent with claims so unsupported kinds are never requested. Configure API search tasks with `sources: ["public"]`; the API adapter refuses mixed public/LinkedIn tasks.
 
@@ -59,7 +59,9 @@ The direct evaluator imports only the shared evaluation contract and validators.
 
 ## Codex executor
 
-Set `COMPASS_CODEX_BIN` and sign the Codex CLI in with the account that should pay for the work, for example a ChatGPT subscription. The installed wheel includes the fixed prompt and output schema. The child receives the current task capability and, for LinkedIn collection only, the explicitly configured browser capability. It does not receive the reusable worker or scheduler credential.
+Set `COMPASS_CODEX_BIN` and sign the Codex CLI in with the account that should pay for the work, for example a ChatGPT subscription. The installed wheel includes the fixed prompt and output schema. The child receives the current task capability. It does not receive the reusable worker or scheduler credential.
+
+As with Hermes, the worker wraps Codex in its search router. A search that includes LinkedIn first reads LinkedIn with the worker's fixed collector (see [Browser connector](#browser-connector)), then hands the remaining budget to Codex for public sites. That public stage gets no LinkedIn source, no LinkedIn instructions and no browser.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -74,7 +76,7 @@ Set `COMPASS_CODEX_BIN` and sign the Codex CLI in with the account that should p
 
 The [24 November 2026 proof](verification-results.md#codex-on-a-chatgpt-subscription-24-november-2026) used `COMPASS_CODEX_MODEL=gpt-6.2-sol` with `COMPASS_CODEX_REASONING_EFFORT=medium` for every kind. GPT-6 Luna at low effort was faster on evaluations but misjudged one of the four fictional cases, so it is not the tested evaluation setting.
 
-Each run is isolated from the operator's own Codex setup: user configuration and rules are ignored, sessions are not persisted, and the shell, ChatGPT connectors, plugins, hooks, memories, image tools, browser and computer control, and sub-agents are disabled. Live web search is enabled only for a search task with the public source. The browser MCP (`COMPASS_CODEX_BROWSER_MCP_URL`, an optional token or token file, and `COMPASS_CODEX_BROWSER_MCP_ENABLED_TOOLS`) is attached only to a search task with the LinkedIn source, so questions and evaluations keep working while the browser is down.
+Each run is isolated from the operator's own Codex setup: user configuration and rules are ignored, sessions are not persisted, and the shell, ChatGPT connectors, plugins, hooks, memories, image tools, browser and computer control, and sub-agents are disabled. Live web search is enabled only for a search task with the public source. The older browser MCP settings (`COMPASS_CODEX_BROWSER_MCP_URL`, an optional token or token file, and `COMPASS_CODEX_BROWSER_MCP_ENABLED_TOOLS`) are still accepted, but searches no longer attach them: Codex never receives a search with the LinkedIn source, because the collector reads LinkedIn first.
 
 Codex still reads `AGENTS.md` and skills from its home directory. On a host where the same account also runs personal coding agents, set `COMPASS_CODEX_HOME` to a separate directory and sign in there with `CODEX_HOME=<directory> codex login --device-auth`. Do not copy another home's `auth.json`: sign-ins refresh their tokens, and two copies can invalidate each other.
 
@@ -104,6 +106,24 @@ This check validates files and the staging/gateway invariants. It does not call 
 
 ## Browser connector
 
-LinkedIn collection is optional. Set `COMPASS_LINKEDIN_EXPECTED_NAME` to the account identity that must be uniquely visible. Choose either a loopback CDP endpoint through `COMPASS_LINKEDIN_CDP_URL`, or Browser Use with `BROWSER_USE_API_KEY` and `COMPASS_LINKEDIN_PROFILE_ID`. Cloud API URL, profile name, profile user ID, proxy country, Node executable, and media blocking are configurable. The default cloud connection uses no proxy (`COMPASS_LINKEDIN_PROXY_COUNTRY=direct`).
+LinkedIn is optional. The worker reads it with fixed code; no model navigates. Searches read new LinkedIn roles first, then public sites, and Codex or Hermes scores every new role with a full description as its own `linkedin_evaluate` task.
 
-No cookie import/export or access-control bypass is implemented. Login-required and identity-mismatch states become explicit human handoffs.
+**Hosted browser.** Set `BROWSER_USE_API_KEY` and `COMPASS_LINKEDIN_PROFILE_ID` on the worker that runs searches. The profile holds the LinkedIn sign-in. Create one with:
+
+```bash
+BROWSER_USE_API_KEY=... python -m scripts.compass_worker.browser --create-profile
+```
+
+Cloud API URL, profile name and user ID (for a new profile), proxy country, Node executable and media blocking are configurable. The default connection uses no proxy (`COMPASS_LINKEDIN_PROXY_COUNTRY=direct`). A loopback CDP browser (`COMPASS_LINKEDIN_CDP_URL`) can be used instead; it has no live view, so its operator signs in on that computer and **Connect LinkedIn** only records which account is signed in.
+
+**Signing in.** The owner connects LinkedIn from **Settings → Search**. The LinkedIn card appears there while LinkedIn is a search source, and shows Not connected, Connected or Signed out. **Connect LinkedIn** queues a `linkedin_signin` task for the search executor. A worker with a LinkedIn browser that runs searches adds that kind to its claims automatically, also to an explicit kind list, and the app hands it the sign-in before any other queued work, even while the worker is paused for its model provider. The worker opens LinkedIn's sign-in page in the hosted browser with resizing allowed, and the card offers **Open LinkedIn sign-in**: the provider's live view with `fit=1`, so the page fits the phone. When LinkedIn shows exactly one signed-in account, the worker stops the browser (the profile saves the sign-in when the browser stops) and the app stores that account name as the one every search must see. The card then shows "Connected as" that name. `COMPASS_LINKEDIN_EXPECTED_NAME` on the worker still overrides the stored name.
+
+The window is 30 minutes from when the link is ready. Without a sign-in the worker stops the browser and the card offers **Try again**; nothing is saved, and a sign-in first seen after the window counts as none. Two sign-in browsers never share the profile. Before it starts one, the worker stops any sign-in browser still running on that profile and waits for the provider to confirm it, for example one left by a worker that crashed. The app also waits: until the worker reports that the last one stopped, **Connect LinkedIn** waits for the provider's own time limit to have closed it (three minutes after a Cancel, while the worker is running). If the provider cannot confirm a stop, the link disappears at once and the same wait applies. For a test, set `COMPASS_LINKEDIN_SIGNIN_MINUTES` (1–30) on the **app**. **Sign in again** on a connected card switches account: if the browser opens already signed in, the worker waits for a different account until the window closes.
+
+The live view link is a credential: anyone holding it can use that browser while it is open. It is shown only on the owner's Settings card, never in owner MCP, Activity, the Timeline, logs or notifications, and it is erased when the session ends. `COMPASS_OPEN_ACCESS` shows every page without a login, so use it only on a private network.
+
+**Signed out.** When a search finds LinkedIn signed out, asking for a check, or showing a different account, the collector records an `authentication_required` stop. The app marks the connection Signed out, Home shows **Sign in to LinkedIn again** under Needs you, and an outbox event (`linkedin_signed_out`) is available to a phone notifier. That search still finishes its public stage, with a LinkedIn gap. The assistant is told the gap is not a reason to wait; any wait it does report stays with the owner. Later searches skip LinkedIn when they are claimed and open no hosted browser; a search retried after the owner signs in again reads LinkedIn again. A search with no other source is cancelled with that reason. A search that was admitted before a reconnect cannot sign out the new connection.
+
+**Catching up.** The daily LinkedIn read looks back to the start of the last finished read of the same plan (every lane read to its end), at least one day and at most 30 days; with no finished read in the last 30 days it looks back 30 days. After a sign-out every lane starts again with that window, and Activity names the days covered, for example "LinkedIn search: past 6 days, since 26 Nov."
+
+No cookie import/export or access-control bypass is implemented. LinkedIn may restrict accounts it finds automated; reads stay at one bounded scan a day. September's measured cost was about $0.22 for the first 30-day pass and $0.03–0.05 a day after that.

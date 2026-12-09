@@ -11,7 +11,21 @@ type StrategySectionContext = {
 type TaskContextInput = {
   kind: AgentTaskKind;
   payload: Record<string, unknown>;
+  checkpoint?: Record<string, unknown>;
+  attemptCount?: number;
 };
+
+/**
+ * The worker reads LinkedIn with fixed code before the model's public stage.
+ * Once that stage has finished for this attempt, the model gets no LinkedIn
+ * instructions (the worker also gives it no browser).
+ */
+export function linkedinStageFinished(task: TaskContextInput) {
+  const collection = task.checkpoint?.linkedin_collection;
+  if (!collection || typeof collection !== "object" || Array.isArray(collection)) return false;
+  const stage = collection as Record<string, unknown>;
+  return (stage.collected === true || stage.stage_finished === true) && stage.attempt === task.attemptCount;
+}
 
 export function buildLinkedinEvaluationContext(input: {
   candidateId: string;
@@ -322,7 +336,7 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
   }
 
   const sources = searchSources(task);
-  const linkedinEnabled = sources.includes("linkedin");
+  const linkedinEnabled = sources.includes("linkedin") && !linkedinStageFinished(task);
   const publicEnabled = sources.includes("public");
   const instructions = [
     ...COMMON_INSTRUCTIONS,
@@ -332,6 +346,7 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
   ];
 
   if (linkedinEnabled) instructions.push(...LINKEDIN_INSTRUCTIONS);
+  else if (sources.includes("linkedin")) instructions.push("The LinkedIn stage has already run for this attempt. Do not browse, search, fetch or ingest LinkedIn. Its outcome, including a LinkedIn sign-in the owner must renew, is already recorded and shown to the owner by the app: it is not a reason to return waiting_for_user. Report only the public search.");
   if (publicEnabled) {
     instructions.push(
       "When deferred Job Seeker tool schemas are needed, request every schema you expect to use in one tool_describe call (up to its documented limit), then perform the useful calls; do not spend separate round trips describing tools one by one.",
