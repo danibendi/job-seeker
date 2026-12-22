@@ -60,8 +60,11 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     expect(target.hash).toMatch(/^#task-[\da-f-]+$/);
     await click(label, link, async () => {
       await expect(page).toHaveURL(`${taskPage}${target.hash}`, clickDeadline);
-      // DEV-179 changes scroll positioning. Verify the intended card exists.
       await expect(page.locator(target.hash).getByText(taskTitle, { exact: true })).toBeVisible(clickDeadline);
+      // DEV-179: the card's first line (kind and status) must land below the sticky app bar.
+      await expect.poll(() => page.locator(target.hash).evaluate((card) =>
+        card.getBoundingClientRect().top - (document.querySelector(".appbar")?.getBoundingClientRect().bottom ?? 0)), clickDeadline)
+        .toBeGreaterThanOrEqual(0);
     });
   }
 
