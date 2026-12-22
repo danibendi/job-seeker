@@ -16,7 +16,15 @@ async function seed() {
       const [demo] = await tx`select 1 from activity_log where type = 'demo_seeded' and payload @> '{"synthetic":true}'`;
       if (!demo) throw new Error("The fictional demo must be loaded first.");
 
-      const [parent] = await tx`select id from agent_tasks where kind = 'search' and payload @> '{"demo":true}'`;
+      const [parent] = await tx`select id, created_at from agent_tasks where kind = 'search' and payload @> '{"demo":true}'`;
+      // Older tasks render below the parent search, so a jump to it can scroll it to the top
+      // of the screen instead of stopping at the end of the page (DEV-179).
+      for (let hour = 1; hour <= 5; hour++) {
+        await tx`insert into agent_tasks (kind, executor, status, dedupe_key, attempt_count, completed_at, created_at, updated_at, result)
+          values ('question', 'api', 'succeeded', ${`browser-navigation:older-${hour}`}, 1,
+            ${parent.created_at}::timestamptz - make_interval(hours => ${hour}), ${parent.created_at}::timestamptz - make_interval(hours => ${hour}),
+            ${parent.created_at}::timestamptz - make_interval(hours => ${hour}), ${sql.json({ summary: "Synthetic older task for the browser check." })})`;
+      }
       const [held] = await tx`insert into agent_tasks (kind, executor, status, dedupe_key, parent_task_id)
         values ('linkedin_evaluate', 'codex', 'queued', 'browser-navigation:held', ${parent.id}) returning id`;
       await tx`insert into agent_worker_pauses (worker_id, executor, reason, task_id)
