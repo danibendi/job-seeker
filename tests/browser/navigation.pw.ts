@@ -61,10 +61,18 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     await click(label, link, async () => {
       await expect(page).toHaveURL(`${taskPage}${target.hash}`, clickDeadline);
       await expect(page.locator(target.hash).getByText(taskTitle, { exact: true })).toBeVisible(clickDeadline);
-      // DEV-179: the card's first line (kind and status) must land below the sticky app bar.
-      await expect.poll(() => page.locator(target.hash).evaluate((card) =>
-        card.getBoundingClientRect().top - (document.querySelector(".appbar")?.getBoundingClientRect().bottom ?? 0)), clickDeadline)
-        .toBeGreaterThanOrEqual(0);
+      // DEV-179: the card's first line (kind and status) must land on screen, below the sticky app bar
+      // and above the phone tab bar.
+      await expect.poll(() => page.locator(target.hash).evaluate((card) => {
+        const bar = document.querySelector(".appbar");
+        if (!bar) throw new Error("The sticky app bar is missing.");
+        const tabbar = document.querySelector(".tabbar");
+        const visibleBottom = tabbar && getComputedStyle(tabbar).display !== "none" ? tabbar.getBoundingClientRect().top : innerHeight;
+        const top = card.getBoundingClientRect().top;
+        const barBottom = bar.getBoundingClientRect().bottom;
+        return top >= barBottom && top + 40 <= visibleBottom ? "on screen below the app bar"
+          : `card top ${Math.round(top)} px, app bar bottom ${Math.round(barBottom)} px, visible bottom ${Math.round(visibleBottom)} px`;
+      }), { timeout: 5_000 }).toBe("on screen below the app bar");
     });
   }
 
