@@ -59,7 +59,7 @@ import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
 import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
 import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
-import { historyClock, timeAfter } from "@/lib/history-clock";
+import { historyClock } from "@/lib/history-clock";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -340,7 +340,7 @@ export async function undoLastJobMove(form: FormData) {
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
     // Undoing Bring back would archive the role without its Closed reason, hiding it everywhere.
     if (latest.fromStatus === "archived") throw new Error("This move cannot be undone; move the role instead");
-    const now = timeAfter(latest.createdAt, new Date());
+    const now = await historyClock(tx, jobId);
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
     // Undoing a posting check's move is a Bring back: the check never moves the role again.
