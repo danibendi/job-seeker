@@ -156,7 +156,8 @@ npm run setup -- \
 
 Split the generated values into the files expected by the renderer. The setup
 file uses dotenv escaping and is not safe to source as shell. This Node command
-uses the repository's own parser and never prints a value:
+uses the repository's own parser, reads only the file (not variables exported in
+your shell), and never prints a value:
 
 ```sh
 node --input-type=module <<'NODE'
@@ -164,7 +165,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnvFile } from "./scripts/lib/env-file.mjs";
 const directory = "/protected/job-seeker/secrets";
-const values = parseEnvFile(await readFile(join(directory, "bootstrap.env"), "utf8"));
+const values = parseEnvFile(await readFile(join(directory, "bootstrap.env"), "utf8"), { env: {} });
 for (const [name, file] of [
   ["AUTH_PASSWORD_HASH", "auth-password-hash"],
   ["SESSION_SECRET", "session-secret"],

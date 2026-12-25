@@ -58,10 +58,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const interruptedRequests = new Set(data.interruptedRequestIds);
   const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now) }));
   // Refresh quickly only while work moves. Pending role checks with no worker to
-  // take them do not move, and frequent refreshes can cancel clicks.
+  // take them do not move.
   const moving = data.workMoving;
   // A pause or offline flip changes only when someone acts, so it refreshes
-  // slowly: frequent refreshes can cancel clicks.
+  // slowly.
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
   const hasAssistant = assistantStatus.state !== "none";
   const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
