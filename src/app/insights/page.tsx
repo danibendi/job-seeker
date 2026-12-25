@@ -29,7 +29,7 @@ export default async function InsightsPage() {
         <div className="stack" style={{ gap: 8 }}>{weeks.map((row) => <div key={row.weekStart} style={{ display: "grid", gridTemplateColumns: "56px minmax(0,1fr) 44px", gap: 10, alignItems: "center" }}>
           <span className="small muted num">{formatShortDate(row.weekStart, "UTC")}</span>
           <span className="bar" style={{ position: "relative", height: 8 }}><i className={row.target !== null && row.actual >= row.target ? "good" : ""} style={{ width: `${(row.actual / maxWeek) * 100}%` }} />{row.target !== null && <i style={{ position: "absolute", top: -3, bottom: -3, left: `calc(${(row.target / maxWeek) * 100}% - 1px)`, width: 2, background: "var(--ink)", borderRadius: 1, height: "auto" }} />}</span>
-          <span className="small num" style={{ textAlign: "right", fontWeight: 700 }}>{row.actual}{row.target !== null && <span className="faint" style={{ fontWeight: 500 }}>/{row.target}</span>}</span>
+          <span className="small num" style={{ textAlign: "right", fontWeight: 700 }}>{row.actual}<span className="faint" style={{ fontWeight: 500 }}>/{row.target ?? "–"}</span></span>
         </div>)}</div>
       </section>}
 
