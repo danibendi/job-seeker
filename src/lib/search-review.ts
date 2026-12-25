@@ -4,6 +4,7 @@ import {
   DEFAULT_RADIUS_KM,
   LIMITS,
   WORK_MODES,
+  cutText,
   normalizeLocations,
   normalizeRemote,
   normalizeRemoteSearchLocations,
@@ -321,7 +322,7 @@ function withDistances(raw: unknown, current: readonly OfficeLocation[]): unknow
     const given = place.radiusKm;
     if (given != null && given !== "" && Number.isFinite(Number(given))) return item;
     // The same place as normalizeLocations will store: it cuts a city name at 80 characters.
-    const city = String(place.city ?? "").trim().slice(0, 80).trim().toLowerCase();
+    const city = cutText(String(place.city ?? "").trim(), 80).trim().toLowerCase();
     const country = String(place.country ?? "").trim().toUpperCase();
     const listed = current.find((existing) => existing.city.toLowerCase() === city && existing.country === country);
     return { ...place, radiusKm: listed?.radiusKm ?? DEFAULT_RADIUS_KM };

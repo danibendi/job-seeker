@@ -160,6 +160,8 @@ try {
  check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'A different summary'}})).status===409,'changed review completion replay rejected');
  await db`insert into search_settings(id) values('owner') on conflict do nothing`;
  const [settingsBefore]=await db`select minimum_fit_score,updated_at from search_settings where id='owner'`;
+ // A proposal equal to the stored value is dropped as unchanged, so propose a score the settings do not already hold.
+ const proposedScore=settingsBefore.minimum_fit_score===75?70:75;
  await db`update search_reviews set status='proposal_pending',answers=${JSON.stringify({answers:[{questionId:'q1',selected:['First option'],note:''}],anythingElse:''})}::jsonb where id=${review.id}`;
  const draftTask=await reviewTask('proposal');
  const draft=(await claim(['search_review'])).data;
@@ -167,13 +169,13 @@ try {
  const draftContext=await reviewMcp('get_task_context',{},draft);
  const fingerprint=draftContext.request?.settingsFingerprint;
  check(/^[a-f0-9]{64}$/.test(fingerprint??'')&&draftContext.request?.answers?.answers?.length===1,'proposal context carries the answers and a settings fingerprint');
- check((await reviewMcp('submit_search_review_proposal',{settings_fingerprint:'0'.repeat(64),changes:[{field:'minimumFitScore',value:75,reason:'Synthetic reason.'}]},draft)).error,'proposal drafted from older settings is refused');
+ check((await reviewMcp('submit_search_review_proposal',{settings_fingerprint:'0'.repeat(64),changes:[{field:'minimumFitScore',value:proposedScore,reason:'Synthetic reason.'}]},draft)).error,'proposal drafted from older settings is refused');
  check((await reviewMcp('submit_search_review_proposal',{settings_fingerprint:fingerprint,changes:[{field:'remoteCountries',value:['Not a code'],reason:'Synthetic invalid change.'}]},draft)).error,'invalid proposed value rejected by the settings rules');
- const saved=await reviewMcp('submit_search_review_proposal',{settings_fingerprint:fingerprint,changes:[{field:'minimumFitScore',value:75,reason:'Synthetic reason.'}]},draft);
+ const saved=await reviewMcp('submit_search_review_proposal',{settings_fingerprint:fingerprint,changes:[{field:'minimumFitScore',value:proposedScore,reason:'Synthetic reason.'}]},draft);
  check(saved.change_count===1,'review proposal saved through task capability');
  const [settingsAfter]=await db`select minimum_fit_score,updated_at from search_settings where id='owner'`;
  const [stored]=await db`select status,based_on_hash,changes from search_reviews where id=${review.id}`;
- check(stored.status==='proposal'&&/^[a-f0-9]{64}$/.test(stored.based_on_hash)&&stored.changes[0].proposed===75&&settingsAfter.minimum_fit_score===settingsBefore.minimum_fit_score&&String(settingsAfter.updated_at)===String(settingsBefore.updated_at),'proposal records its basis and leaves settings unchanged');
+ check(stored.status==='proposal'&&/^[a-f0-9]{64}$/.test(stored.based_on_hash)&&stored.changes[0].proposed===proposedScore&&settingsAfter.minimum_fit_score===settingsBefore.minimum_fit_score&&String(settingsAfter.updated_at)===String(settingsBefore.updated_at),'proposal records its basis and leaves settings unchanged');
  await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${draftTask.id}`;
  const recovered=(await claim(['search_review'])).data;
  const recoveredContext=await reviewMcp('get_task_context',{},recovered);
