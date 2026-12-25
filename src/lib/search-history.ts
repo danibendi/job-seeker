@@ -1,5 +1,6 @@
 import { isPartialSearchResult } from "./agent-tasks";
 import { isInterruptedTask } from "./assistant-status";
+import { linkedinContinuesLater } from "./linkedin-continuation";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
 
 /** How many searches Activity → Searches lists at first and adds per "Show more". */
@@ -52,8 +53,7 @@ export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts
       return { kind: "checking", tone: "brand", label: `Checking roles · ${evaluations.total - evaluations.active} of ${evaluations.total}` };
     }
     if (isPartialSearchResult(task.result)) {
-      const continuation = task.result?.linkedin_continuation;
-      const continues = Boolean(continuation && typeof continuation === "object" && (continuation as Record<string, unknown>).resume === true);
+      const continues = linkedinContinuesLater(task.result);
       return { kind: "partly", tone: "warn", label: continues ? "Partly done · continues next search" : "Partly done" };
     }
     // Some checks failed or were cancelled: say how many of the roles were actually checked.

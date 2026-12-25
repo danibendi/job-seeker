@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkedinContinuation } from "../src/lib/linkedin-continuation";
+import { linkedinContinuation, linkedinContinuesLater } from "../src/lib/linkedin-continuation";
 
 const example = () => ({
   currentPolicyHash: "current", payload: { browserSpendUsd: 0.05 },
@@ -7,10 +7,15 @@ const example = () => ({
   coverage: { phase: "bootstrap_30d", complete: false, backfill: { plan_hash: "plan", policy_hash: "current" }, gaps: [{ kind: "run_stopped", reason: "time_budget" }] },
 });
 describe("durable collection continuation", () => {
-  it("continues a verified budget stop and carries provider cost", () => {
+  it("leaves a verified budget stop to the next reading and carries provider cost", () => {
+    // One task is one reading: what it left is never read by a follow-up task.
     const decision = linkedinContinuation(example());
-    expect(decision).toMatchObject({ resume: true, phase: "bootstrap_30d", browserBudgetUsd: 1 });
+    expect(decision).toMatchObject({ resume: false, reason: "next_sitting", phase: "bootstrap_30d", browserBudgetUsd: 2 });
     expect(decision?.browserSpendUsd).toBeCloseTo(0.143);
+    expect(linkedinContinuesLater({ linkedin_continuation: decision })).toBe(true);
+    expect(linkedinContinuesLater({ linkedin_continuation: { resume: true, reason: "continue" } })).toBe(true);
+    expect(linkedinContinuesLater({ linkedin_continuation: { resume: false, reason: "source_gap" } })).toBe(false);
+    expect(linkedinContinuesLater(null)).toBe(false);
   });
   it("stops after completion, policy change, uncertain cleanup, or a source gap", () => {
     for (const mutate of [
@@ -22,19 +27,26 @@ describe("durable collection continuation", () => {
     ]) {
       const value = example(); mutate(value);
       expect(linkedinContinuation(value)?.resume).toBe(false);
+      expect(linkedinContinuation(value)?.reason).not.toBe("next_sitting");
     }
   });
-  it("continues accessible work while retaining a source cap in another lane", () => {
+  it("keeps accessible work for the next reading while retaining a source cap in another lane", () => {
     const value = example();
     value.coverage.gaps.push({kind: "lane_stopped", reason: "source_cap"});
-    expect(linkedinContinuation(value)?.resume).toBe(true);
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "next_sitting" });
     value.result.collection = {page_receipts: 0, detail_acknowledgements: 0};
-    expect(linkedinContinuation(value)?.resume).toBe(false);
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "no_resumable_progress" });
   });
   it("uses the daily cash ceiling and refuses unconfirmed cost", () => {
     const value = example();
     value.coverage = { ...value.coverage, phase: "daily_1d", fresh: value.coverage.backfill } as typeof value.coverage;
+    // A search queued with the earlier ceiling keeps the figure stored with it.
+    (value.payload as Record<string, unknown>).browserBudgetsUsd = { daily_1d: 0.10 };
     expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_budget", browserBudgetUsd: 0.10 });
+    delete (value.payload as Record<string, unknown>).browserBudgetsUsd;
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "next_sitting", browserBudgetUsd: 2 });
+    value.payload.browserSpendUsd = 1.95;
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_budget", browserBudgetUsd: 2 });
     value.result.browser_usage.proxyCost = "";
     expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_usage_unconfirmed" });
   });

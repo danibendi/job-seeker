@@ -1,5 +1,11 @@
-/** Cash ceilings are checked between browser sessions; provider usage can lag. */
-export const DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD = { bootstrap_30d: 1, daily_1d: 0.10 } as const;
+/**
+ * Cash ceilings for one search task, checked before a task that already used a
+ * hosted browser is given another; provider usage can lag. A task is now one
+ * sitting, read as whole pages over a home connection, which costs more per
+ * page than the old blocked-media reads. How much is read in a day is bounded
+ * by the sitting and day ceilings in linkedin-pacing.ts, not by this figure.
+ */
+export const DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD = { bootstrap_30d: 2, daily_1d: 2 } as const;
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -9,6 +15,16 @@ function dollars(value: unknown): number | null {
   if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value)) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/**
+ * Whether a finished search left LinkedIn work that is read later: by the next
+ * reading (`next_sitting`), or, on records from before readings were paced, by
+ * a follow-up task (`resume`).
+ */
+export function linkedinContinuesLater(result: Record<string, unknown> | null | undefined) {
+  const continuation = record(result?.linkedin_continuation);
+  return continuation.resume === true || continuation.reason === "next_sitting";
 }
 
 export function linkedinContinuation(input: {
@@ -45,5 +61,7 @@ export function linkedinContinuation(input: {
   const advanced = Number(counts.page_receipts ?? 0) > 0 || Number(counts.detail_acknowledgements ?? 0) > 0
     || Number(counts.terminal_gap_receipts ?? 0) > 0;
   if (!budgetStop || !advanced || collection.resume_required !== true) return { ...base, resume: false, reason: "no_resumable_progress" };
-  return { ...base, resume: true, reason: "continue" };
+  // What is left is not read by a follow-up task: one task is one sitting, and
+  // the app decides when LinkedIn is read again (src/lib/linkedin-pacing.ts).
+  return { ...base, resume: false, reason: "next_sitting" };
 }

@@ -68,8 +68,7 @@
     "browserUseApiKeyFile": "/run/secrets/job-seeker/browser-use-api-key",
     "profileId": "replace-after-interactive-login",
     "expectedAccountName": "Synthetic Example",
-    "proxyCountry": "direct",
-    "blockMedia": true,
+    "proxyCountry": "replace-with-the-users-two-letter-country-code",
     "nodeExecutable": "/usr/bin/node"
   }
 }

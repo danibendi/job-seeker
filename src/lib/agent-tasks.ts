@@ -22,6 +22,7 @@ import {
 import { settingsFromRow } from "@/lib/data";
 import {
   getDueScheduleOccurrence,
+  scheduleRunsOnDay,
   isFreshTerminalLinkedInDecision,
   OPT_IN_AGENT_TASK_KINDS,
   isSupersededAgentTaskCheckpoint,
@@ -41,12 +42,15 @@ import {
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
-import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
+import { LINKEDIN_EARLY_LOOK_MODE, linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
-import { linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkipReason } from "@/lib/linkedin-connection-state";
+import { linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkip, type LinkedinSkipDetail } from "@/lib/linkedin-connection-state";
+import { linkedinPacingSettings, paceFromTask, type LinkedinPace, type ReadPurpose } from "@/lib/linkedin-pacing";
+import { clearPlannedLinkedinRead, closeLinkedinSession, decideLinkedinRead, linkedinSessionFor, lockLinkedinReading, openLinkedinSession, plannedLinkedinReadTime, readPacingInput } from "@/lib/linkedin-pacing-store";
+import { linkedinSkippedLabel } from "@/lib/linkedin-search-labels";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import {
   queueAnswerNotification,
@@ -57,7 +61,7 @@ import {
 } from "@/lib/notifications";
 import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
-import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
+import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
@@ -96,6 +100,10 @@ export type SearchTaskInput = {
   scheduledFor?: Date;
   payload?: AgentTaskPayload;
   executor?: AgentTaskExecutor;
+  /** The sources this search reads, when not all the configured ones. */
+  sources?: string[];
+  /** Not claimable before this time (never sooner than the posting re-check hold). */
+  availableAt?: Date;
 };
 
 const ACTIVE_TASK_STATUSES = ["queued", "running", "waiting_for_user"] as const;
@@ -237,9 +245,11 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
       getWorkspace(store),
     ]);
     assertSearchSourcesConfigured(execution.searchSources);
+    const sources = input.sources ?? execution.searchSources;
+    assertSearchSourcesConfigured(sources);
     const search = settingsFromRow(settingsRow);
     const executor = input.executor ?? execution.searchExecutor;
-    assertSearchExecutorSources(executor, execution.searchSources);
+    assertSearchExecutorSources(executor, sources);
     const scopeKey = input.scopeKey ?? searchScopeKey(search, execution.searchSources);
     await store.execute(sql`select pg_advisory_xact_lock(hashtext(${`owner:agent-search:${scopeKey}`}))`);
 
@@ -260,7 +270,7 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
       purpose: input.purpose,
       scopeKey,
       searchSettings: search as unknown as Record<string, unknown>,
-      sources: execution.searchSources,
+      sources,
       budgets: {
         maxPages: execution.maxPages,
         maxDetailFetches: execution.maxDetailFetches,
@@ -268,14 +278,14 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
       },
       execution: {
         executor,
-        sources: execution.searchSources,
+        sources,
         maxPages: execution.maxPages,
         maxDetailFetches: execution.maxDetailFetches,
         maxDurationSeconds: execution.maxDurationSeconds,
       },
     };
     // The due Watchlist sites are frozen with the search, so a retry checks the same sites.
-    const watchlist = execution.searchSources.includes(WATCHLIST_SOURCE) ? { watchlist: await freezeDueWatchlistSites(store) } : {};
+    const watchlist = sources.includes(WATCHLIST_SOURCE) ? { watchlist: await freezeDueWatchlistSites(store) } : {};
     const payload = { ...(input.payload ?? {}), ...snapshot, ...watchlist,
       browserBudgetsUsd: { ...DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD }, browserSpendUsd: 0 };
     const [request] = await store.insert(requests).values({
@@ -290,14 +300,14 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
       dedupeKey: input.dedupeKey ?? `${input.purpose}:${randomUUID()}`,
       payload,
       scheduledFor: input.scheduledFor,
-      availableAt: new Date(Date.now() + SEARCH_POSTING_CHECK_HOLD_MS),
+      availableAt: new Date(Math.max(Date.now() + SEARCH_POSTING_CHECK_HOLD_MS, input.availableAt?.getTime() ?? 0)),
     });
     await emitTaskEvent(
       store,
       input.purpose === "search_now" ? "owner" : "system",
       "search_requested",
       { request_id: request.id, task_id: enqueued.task.id, purpose: input.purpose, scope_key: scopeKey },
-      input.purpose === "search_now" ? "Queued a job search." : "Queued the scheduled job search.",
+      input.purpose === "search_now" ? "Queued a job search." : input.payload?.linkedinSitting === true ? "Queued a LinkedIn reading." : "Queued the scheduled job search.",
     );
     return { ...enqueued, request, coalesced: false };
   });
@@ -410,7 +420,10 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     lte(agentTasks.leaseExpiresAt, now),
   )).for("update", { skipLocked: true });
   for (const task of expired) {
-    const failed = task.attemptCount >= task.maxAttempts;
+    // A LinkedIn reading that broke off is not started again by itself: it
+    // counted as that sitting, and the app decides when LinkedIn is read next.
+    const failed = task.attemptCount >= task.maxAttempts || await linkedinOnlySitting(tx, task);
+    if (task.kind === "search") await closeLinkedinSession(tx, task, { checkpoint: task.checkpoint, fallbackStop: "lease_expired" }, now);
     await tx.update(agentTasks).set({
       status: failed ? "failed" : "queued",
       claimedBy: null,
@@ -496,38 +509,90 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
   return null;
 }
 
+/** A planned reading is the daily one the app starts itself; Search now is the owner's own act. */
+function readPurpose(payload: Record<string, unknown>): ReadPurpose {
+  return payload.purpose === "search_now" ? "search_now" : "planned";
+}
+
+/** A search that reads LinkedIn and nothing else, with a sitting recorded for its current attempt. */
+async function linkedinOnlySitting(tx: AgentTaskTransaction, task: typeof agentTasks.$inferSelect) {
+  if (task.kind !== "search" || !Array.isArray(task.payload.sources) || task.payload.sources.length !== 1 || task.payload.sources[0] !== "linkedin") return false;
+  return (await linkedinSessionFor(tx, task)) !== null;
+}
+
+type SourcelessSearch = { reason: LinkedinSkip; detail: LinkedinSkipDetail | null; timeZone: string };
+type AdmittedSearch = { payload: Record<string, unknown>; noSource: SourcelessSearch | null; sitting: { purpose: ReadPurpose; pace: LinkedinPace } | null };
+
 /**
- * Searches use LinkedIn only while the owner's account is connected. A search
- * claimed while LinkedIn is not connected runs its other sources and opens no
- * hosted browser; one with no other source is cancelled.
+ * Searches use LinkedIn only while the owner's account is connected, and only
+ * as much and as often as the reading rules allow (src/lib/linkedin-pacing.ts).
+ * A search claimed while LinkedIn may not be read runs its other sources and
+ * opens no hosted browser; one with no other source is cancelled. A search that
+ * may read LinkedIn is told how much in `linkedinPace`.
  */
-function admitSearchSources(candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, connection: Awaited<ReturnType<typeof readLinkedinConnection>>) {
-  if (candidate.kind !== "search") return { payload, noSource: null };
+async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date): Promise<AdmittedSearch> {
+  if (candidate.kind !== "search") return { payload, noSource: null, sitting: null };
   // Start from the sources the search asked for, so a retry after the owner
   // reconnects reads LinkedIn again.
   const requested = requestedSearchSources(payload);
-  if (!requested.includes("linkedin")) return { payload, noSource: null };
+  if (!requested.includes("linkedin")) return { payload, noSource: null, sitting: null };
+  // One read of the connection decides the sources, the reading rules and the budget check.
+  const connection = await readLinkedinConnection(store);
   const admission = linkedinSearchAdmission(requested, connection);
-  const { linkedinSkipped: _skipped, linkedinAccount: _account, ...rest } = payload;
-  void _skipped; void _account;
+  const { linkedinSkipped: _skipped, linkedinSkippedDetail: _detail, linkedinAccount: _account, linkedinPace: _pace, ...rest } = payload;
+  void _skipped; void _detail; void _account; void _pace;
+  let skipped: LinkedinSkip | null = admission.skipped;
+  let detail: LinkedinSkipDetail | null = null;
+  let sitting: AdmittedSearch["sitting"] = null;
+  let timeZone = DEFAULT_TIME_ZONE;
+  if (!skipped && connection) {
+    await lockLinkedinReading(store);
+    const purpose = readPurpose(payload);
+    const { decision, input } = await decideLinkedinRead(store, connection, purpose, now);
+    timeZone = input.timeZone;
+    if (decision.allowed) sitting = { purpose, pace: decision.pace };
+    else {
+      skipped = decision.reason;
+      detail = decision.reason === "resting" ? { until: decision.until, cause: decision.cause }
+        : decision.reason === "read_recently" ? { hours: decision.hours } : null;
+    }
+  }
+  const sources = skipped ? requested.filter((source) => source !== "linkedin") : admission.sources;
   const execution = rest.execution && typeof rest.execution === "object" && !Array.isArray(rest.execution)
     ? rest.execution as Record<string, unknown> : null;
-  const base = { ...rest, requestedSources: requested, sources: admission.sources, ...(execution ? { execution: { ...execution, sources: admission.sources } } : {}) };
-  if (!admission.skipped) return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt } }, noSource: null };
-  return { payload: { ...base, linkedinSkipped: admission.skipped }, noSource: admission.sources.length ? null : admission.skipped };
+  const base = { ...rest, requestedSources: requested, sources, ...(execution ? { execution: { ...execution, sources } } : {}) };
+  if (!skipped && sitting) {
+    return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt }, linkedinPace: sitting.pace }, noSource: null, sitting };
+  }
+  const reason = skipped ?? "not_connected";
+  return {
+    payload: { ...base, linkedinSkipped: reason, ...(detail ? { linkedinSkippedDetail: detail } : {}) },
+    noSource: sources.length ? null : { reason, detail, timeZone },
+    sitting: null,
+  };
+}
+
+/** What the owner is told when a search is cancelled because LinkedIn was all it had to read. */
+function sourcelessMessage(skipped: SourcelessSearch) {
+  if (skipped.reason === "signed_out" || skipped.reason === "not_connected") return sourcelessSearchMessage(skipped.reason);
+  return linkedinSkippedLabel(skipped.reason, skipped.detail, skipped.timeZone) ?? "LinkedIn skipped.";
 }
 
 /**
  * A search left with no source once LinkedIn is skipped is cancelled with that
  * reason; it opens no browser. Its payload keeps the reason and the sources it
- * asked for, so Activity says why and a retry reads LinkedIn once it is connected.
+ * asked for, so Activity says why and a retry reads LinkedIn once it may. A
+ * reading the app planned itself asks nothing of the owner, so its request is
+ * closed rather than shown as failed.
  */
-async function cancelSourcelessSearch(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, skipped: LinkedinSkipReason, now: Date) {
-  const message = sourcelessSearchMessage(skipped);
-  await store.update(agentTasks).set({ status: "cancelled", payload: sourcelessSearchPayload(candidate.payload, skipped), lastError: message, completedAt: now, updatedAt: now })
+async function cancelSourcelessSearch(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, skipped: SourcelessSearch, now: Date) {
+  const message = sourcelessMessage(skipped);
+  await store.update(agentTasks).set({ status: "cancelled", payload: sourcelessSearchPayload(candidate.payload, skipped.reason, skipped.detail), lastError: message, completedAt: now, updatedAt: now })
     .where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued")));
-  if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, candidate.requestId));
-  await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${skipped}` }, message);
+  if (candidate.requestId && candidate.payload.linkedinSitting === true) {
+    await store.update(requests).set({ status: "dismissed", errorMd: message, updatedAt: now }).where(eq(requests.id, candidate.requestId));
+  } else if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, candidate.requestId));
+  await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${skipped.reason}` }, message);
 }
 
 type ClaimInput = {
@@ -642,6 +707,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
     if (pause) return { claim: null, pause };
     let candidate: typeof agentTasks.$inferSelect | undefined;
     let retainedBrowserUsage: ReturnType<typeof retainLinkedinBrowserAttempts>;
+    let sitting: AdmittedSearch["sitting"] = null;
     // Isolate an unsafe search retry without starving unrelated runnable work.
     while (true) {
       [candidate] = await store.select().from(agentTasks).where(and(
@@ -669,9 +735,8 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         await holdForAccounting(error);
         continue;
       }
-      // One read of the connection decides both the sources and the budget check.
-      const admitted = admitSearchSources(candidate, retainedBrowserUsage.payload,
-        candidate.kind === "search" ? await readLinkedinConnection(store) : null);
+      const admitted = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now);
+      sitting = admitted.sitting;
       if (admitted.noSource) {
         await cancelSourcelessSearch(store, candidate, admitted.noSource, now);
         continue;
@@ -687,7 +752,10 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
       retainedBrowserUsage = { ...retainedBrowserUsage, payload: admitted.payload };
       break;
     }
-    return { claim: await claimTask(store, candidate, input, leaseSeconds, retainedBrowserUsage), pause: null };
+    const claim = await claimTask(store, candidate, input, leaseSeconds, retainedBrowserUsage);
+    // The sitting is on the record from the moment the worker holds the task.
+    if (claim && sitting) await openLinkedinSession(store, claim.task, sitting.purpose, sitting.pace, now);
+    return { claim, pause: null };
   });
 }
 
@@ -717,6 +785,9 @@ export async function updateAgentTaskProgress(taskId: string, grant: AgentTaskGr
     const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({ checkpoint: mergedCheckpoint, updatedAt: now }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
+    // A search with other sources reports its LinkedIn stage's record here, before
+    // the public stage starts: the sitting ends now, not when the whole search does.
+    if (updated.kind === "search" && paceFromTask(null, checkpoint)) await closeLinkedinSession(store, updated, { checkpoint, fallbackStop: "not_reported" }, now);
     return publicTask(updated);
   });
 }
@@ -815,22 +886,8 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       if (coverage) {
         const policy = await lockEffectiveSearchPolicy(store);
         const continuation = linkedinContinuation({ result, coverage, payload: current.payload, currentPolicyHash: policy.policyHash });
-        if (continuation) {
-          storedResult = { ...storedResult, linkedin_continuation: continuation };
-          if (continuation.resume) {
-            // The completion and its one continuation are committed together.
-            // Keep the frozen scope/frontier; public discovery already ran in
-            // the first chunk and must not repeat for every detail backlog.
-            const execution = current.payload.execution && typeof current.payload.execution === "object"
-              ? current.payload.execution as Record<string, unknown> : {};
-            await enqueueAgentTaskInTransaction(store, {
-              kind: "search", executor: current.executor, parentTaskId: current.id, requestId: current.requestId,
-              dedupeKey: `linkedin-resume:${current.id}`,
-              payload: { ...current.payload, sources: ["linkedin"], requestedSources: ["linkedin"], execution: { ...execution, sources: ["linkedin"] },
-                browserSpendUsd: continuation.browserSpendUsd, continuationOf: current.id },
-            });
-          }
-        }
+        // What a sitting left unread waits for the next one; no follow-up task is queued.
+        if (continuation) storedResult = { ...storedResult, linkedin_continuation: continuation };
       }
     }
     const resultHash = stableJsonHash(storedResult);
@@ -844,6 +901,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
+    if (updated.kind === "search") await closeLinkedinSession(store, updated, { result, checkpoint: updated.checkpoint, fallbackStop: "not_reported" }, now);
     const continuing = (storedResult.linkedin_continuation as { resume?: boolean } | undefined)?.resume === true;
     if (updated.requestId && tailoring) {
       // save_cv_tailoring already published the outcome to the request; leave its timestamps alone.
@@ -958,8 +1016,9 @@ async function linkedinFailureRecovery(
     mode: linkedinSearchRuns.mode,
   }).from(linkedinSearchRuns).where(eq(linkedinSearchRuns.taskId, current.id)).for("update");
   if (!runs.length || runs.some((run) => run.policyHash !== policy.policyHash
-    || (run.track === "backfill" ? run.mode !== "bootstrap_30d" : run.mode !== "daily_1d"))) return null;
-  const activePhase = runs.some((run) => run.track === "fresh") ? "daily_1d" : "bootstrap_30d";
+    || (run.track === "backfill" ? run.mode !== "bootstrap_30d" : run.mode !== "daily_1d" && run.mode !== LINKEDIN_EARLY_LOOK_MODE))) return null;
+  // An early look for new roles during the first pass leaves the task in the first pass.
+  const activePhase = runs.some((run) => run.track === "fresh" && run.mode === "daily_1d") ? "daily_1d" : "bootstrap_30d";
   const activeTrack = activePhase === "daily_1d" ? "fresh" : "backfill";
   const collection = jsonRecord(checkpoint.linkedin_collection);
   const stops = Array.isArray(collection.stops) ? collection.stops.map(jsonRecord) : [];
@@ -1030,6 +1089,15 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
         if (recovery.extended) maxAttempts = Math.max(maxAttempts, current.attemptCount + 1);
       }
     }
+    // A LinkedIn reading that broke off is not started again by itself: it
+    // counted as that sitting, and the app decides when LinkedIn is read next.
+    // A search with other sources is tried again, and its next claim leaves
+    // LinkedIn out unless the reading rules allow another sitting.
+    if (retry && await linkedinOnlySitting(store, current)) {
+      retry = false;
+      maxAttempts = current.maxAttempts;
+    }
+    if (current.kind === "search") await closeLinkedinSession(store, current, { checkpoint, fallbackStop: "not_reported" }, now);
     const [updated] = await store.update(agentTasks).set({
       status: retry ? "queued" : "failed",
       payload,
@@ -1085,6 +1153,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     await endSigninForTask(store, updated, "failed", now);
+    if (updated.kind === "search") await closeLinkedinSession(store, updated, { checkpoint: mergedCheckpoint, fallbackStop: "not_reported" }, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", "agent_task_waiting_for_user", { task_id: updated.id, kind: updated.kind }, `${updated.kind.replaceAll("_", " ")} task needs input.`);
     if (options.pauseWorker) {
@@ -1189,13 +1258,15 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
 
 export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
-    const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt })
+    const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt, attemptCount: agentTasks.attemptCount, checkpoint: agentTasks.checkpoint })
       .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1).for("update");
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
     await finishWatchlistForTask(store, updated, now);
     await endSigninForTask(store, updated, "cancelled", now);
     if (before) await cancelSigninCleanup(store, before, now);
+    // A reading the owner cancels still counted: its worker may have opened pages.
+    if (before?.kind === "search" && before.status === "running") await closeLinkedinSession(store, before, { checkpoint: before.checkpoint, fallbackStop: "cancelled" }, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);
@@ -1289,14 +1360,86 @@ export async function runScheduledSearchTick(now = new Date(), tx?: AgentTaskTra
       return { due: true, created: false, coalesced: false, occurrenceKey: occurrence.occurrenceKey, task: task ? publicTask(task) : undefined };
     }
 
+    // LinkedIn is not read at the scheduled time: it has its own start, at a
+    // different time each day (runLinkedinReadTick). The scope key still names
+    // every configured source, so a Search now joins this search as before.
+    const execution = await readExecutionSettings(store);
+    const sources = execution.searchSources.filter((source) => source !== "linkedin");
+    if (execution.searchSources.length && !sources.length) {
+      return { due: true, created: false, coalesced: false, occurrenceKey: occurrence.occurrenceKey };
+    }
     const queued = await enqueueSearchTask({
       purpose: "scheduled_search",
       scheduledFor: now,
       dedupeKey: occurrence.occurrenceKey,
       payload: { scheduleOccurrence: occurrence },
+      sources,
     }, store);
     await store.insert(agentScheduleOccurrences).values({ occurrenceKey: occurrence.occurrenceKey, localDate: occurrence.localDate, taskId: queued.task.id });
     await emitTaskEvent(store, "system", "scheduled_search_occurrence", { occurrence_key: occurrence.occurrenceKey, task_id: queued.task.id, coalesced: queued.coalesced, scheduled_local_time: occurrence.scheduledLocalTime }, queued.coalesced ? "The scheduled search joined an active search." : "Recorded today’s scheduled search.");
     return { due: true, created: queued.created, coalesced: queued.coalesced, occurrenceKey: occurrence.occurrenceKey, task: queued.task };
+  });
+}
+
+/** A planned reading is queued this long before its drawn start, so the start is the drawn minute and not the scheduler's own. */
+const LINKEDIN_READ_QUEUE_AHEAD_MS = 20 * 60_000;
+
+export type LinkedinReadTick = { state: "off" | "not_connected" | "queued" | "planned"; created: boolean };
+
+/**
+ * Plans the day's LinkedIn reading, on each scheduler tick. LinkedIn is read
+ * on the days the owner's search schedule runs, but not at its time: each
+ * reading starts at a time drawn at random inside her waking hours, so no two
+ * days start alike. The drawn time is kept until it is used. Whether the
+ * reading may happen at all is decided again when a worker claims it.
+ * `random` returns a number from 0 up to 1.
+ */
+export async function runLinkedinReadTick(now = new Date(), random: () => number = Math.random, tx?: AgentTaskTransaction): Promise<LinkedinReadTick> {
+  return inTransaction(tx, async (store) => {
+    const [settingsRow] = await store.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1);
+    const execution = await readExecutionSettings(store);
+    const search = settingsFromRow(settingsRow);
+    if (!search.schedule.enabled || !execution.searchSources.includes("linkedin")) return { state: "off", created: false };
+    await lockLinkedinReading(store);
+    const connection = await readLinkedinConnection(store);
+    if (connection?.status !== "connected" || !connection.accountName) {
+      // Nothing is planned while she is signed out; the next sign-in draws a new start.
+      await clearPlannedLinkedinRead(store, now);
+      return { state: "not_connected", created: false };
+    }
+    const [waiting] = await store.select({ id: agentTasks.id }).from(agentTasks).where(and(
+      eq(agentTasks.kind, "search"),
+      inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]),
+      sql`${agentTasks.payload}->>'linkedinSitting' = 'true'`,
+    )).limit(1);
+    if (waiting) return { state: "queued", created: false };
+
+    const pacing = linkedinPacingSettings();
+    const input = await readPacingInput(store, connection, now);
+    const dayAllowed = (day: string) => scheduleRunsOnDay(search.schedule, day);
+    let slot = await plannedLinkedinReadTime(store, connection, input, { random, dayAllowed, settings: pacing });
+    if (slot.getTime() - now.getTime() > LINKEDIN_READ_QUEUE_AHEAD_MS) return { state: "planned", created: false };
+    // A start that came and went with no tick to use it (the scheduler was down) is drawn again.
+    const local = zonedDateParts(slot, input.timeZone);
+    const stale = now.getTime() - slot.getTime() > 2 * 60 * 60_000 || !dayAllowed(local.date);
+    if (stale) {
+      slot = await plannedLinkedinReadTime(store, connection, input, { random, dayAllowed, settings: pacing, redraw: true });
+      if (slot.getTime() - now.getTime() > LINKEDIN_READ_QUEUE_AHEAD_MS) return { state: "planned", created: false };
+    }
+    const fullScope = searchScopeKey(search, execution.searchSources);
+    const queued = await enqueueSearchTask({
+      purpose: "scheduled_search",
+      text: "Read new LinkedIn roles",
+      scheduledFor: slot,
+      availableAt: slot,
+      dedupeKey: `owner:linkedin-reading:${slot.toISOString()}`,
+      sources: ["linkedin"],
+      // Its own scope, so it never joins or blocks a search of the other sources;
+      // the LinkedIn scan plan stays the one a Search now uses.
+      scopeKey: `${fullScope}:linkedin`,
+      payload: { linkedinSitting: true, linkedinScopeKey: fullScope },
+    }, store);
+    await clearPlannedLinkedinRead(store, now);
+    return { state: "queued", created: queued.created };
   });
 }

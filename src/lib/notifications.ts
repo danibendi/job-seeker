@@ -163,7 +163,7 @@ type Device = typeof pushDevices.$inferSelect;
 /** Composes a waiting search summary, or reports that its roles are still being scored. */
 async function composeSearch(db: Database, message: Message, switches: NotificationSwitches, now: Date): Promise<ComposedNotification | null | "wait"> {
   if (!message.requestId) return null;
-  const chunks = await db.select({ id: agentTasks.id, status: agentTasks.status }).from(agentTasks)
+  const chunks = await db.select({ id: agentTasks.id, status: agentTasks.status, linkedinSitting: sql<boolean>`coalesce(${agentTasks.payload}->'linkedinSitting' = 'true'::jsonb, false)` }).from(agentTasks)
     .where(and(eq(agentTasks.requestId, message.requestId), eq(agentTasks.kind, "search")));
   if (!chunks.length) return null;
   const evaluations = await db.select({ id: agentTasks.id, status: agentTasks.status }).from(agentTasks)
@@ -174,7 +174,8 @@ async function composeSearch(db: Database, message: Message, switches: Notificat
   const found = await db.select({ id: jobs.id, title: jobs.title, company: companies.name, fitScore: jobs.fitScore })
     .from(activityLog).innerJoin(jobs, eq(activityLog.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id))
     .where(and(eq(activityLog.type, "job_discovered"), inArray(sql<string>`${activityLog.payload}->>'task_id'`, taskIds)));
-  return searchNotification(found, switches);
+  // A planned LinkedIn reading that found nothing new stays silent; with roles it notifies as any search does.
+  return searchNotification(found, switches, { quietWhenEmpty: chunks.every((chunk) => chunk.linkedinSitting) });
 }
 
 function payload(message: Pick<ComposedNotification, "title" | "body" | "url">, tag?: string) {

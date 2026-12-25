@@ -1,4 +1,4 @@
-import { runScheduledSearchTick } from "@/lib/agent-tasks";
+import { runLinkedinReadTick, runScheduledSearchTick } from "@/lib/agent-tasks";
 import { unauthorized } from "@/lib/api-auth";
 import { scheduleNotificationDispatch } from "@/lib/notifications";
 import { authenticateScheduler, workerError } from "@/lib/worker-auth";
@@ -13,7 +13,9 @@ export async function POST(request: Request) {
     if (!authenticateScheduler(request)) return unauthorized();
     const result = await runScheduledSearchTick();
     if (result.created && result.task) schedulePostingRecheck(result.task.id);
+    // LinkedIn has its own start, at a different time each day; only its state is reported.
+    const linkedin = await runLinkedinReadTick();
     scheduleNotificationDispatch();
-    return Response.json({ ...result, ...(result.task ? { task: publicAgentTask(result.task) } : {}) });
+    return Response.json({ ...result, ...(result.task ? { task: publicAgentTask(result.task) } : {}), linkedin });
   } catch (error) { return workerError(error); }
 }

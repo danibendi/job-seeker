@@ -12,6 +12,7 @@ from scripts.compass_worker import browser as browser_module
 from scripts.compass_worker.browser import CloudBrowser, CloudLifecycleUncertain, ConnectionRefused
 from scripts.compass_worker.client import TaskClaim
 from scripts.compass_worker.linkedin import LinkedInCollector
+from scripts.compass_worker.linkedin_pace import Pacer
 
 
 # What the provider reports for a session that went out as asked: a home-type
@@ -56,6 +57,14 @@ def provider(mode, proxy=MANAGED, log=None):
         def do_PATCH(self):
             events.append('stop_requested')
             self.reply({})
+
+        def do_DELETE(self):
+            # As the provider does: 204 and no body.
+            if mode == 'delete_fails':
+                self.reply({}, 500)
+                return
+            self.send_response(204)
+            self.end_headers()
 
         def do_GET(self):
             if self.path.endswith('/proxy'):
@@ -159,7 +168,14 @@ class BrowserLifecycleTests(unittest.TestCase):
             def __exit__(self, *_args):
                 pass
 
-        collector = LinkedInCollector('https://unit.invalid', browser_factory=lambda **_args: UncertainBrowser(), mcp_factory=lambda *_args: Mcp())
+        # The wait before the first page is counted on a clock of its own, never waited.
+        waited = SimpleNamespace(now=0.0)
+
+        def sleep(seconds):
+            waited.now += seconds
+
+        collector = LinkedInCollector('https://unit.invalid', browser_factory=lambda **_args: UncertainBrowser(), mcp_factory=lambda *_args: Mcp(),
+                                      pacer_factory=lambda allowance: Pacer(allowance, sleep=sleep, clock=lambda: waited.now))
         claim = TaskClaim({'id': 'task-123', 'attemptCount': 1, 'payload': {}}, 'synthetic-task-token', '2026-09-13T00:00:00Z', 30)
         with patch.dict(os.environ, {'COMPASS_LINKEDIN_EXPECTED_NAME': 'Synthetic Account'}):
             result = collector.run(claim, SimpleNamespace(cancelled=False))

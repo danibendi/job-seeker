@@ -30,11 +30,19 @@ import { stableJsonHash } from "@/lib/agent-task-contract";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { markLinkedinSignedOut } from "@/lib/linkedin-connection-store";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinCatchUpLookbackSeconds } from "@/lib/linkedin-connection-state";
+import { linkedinFirstPassSeconds } from "@/lib/linkedin-pacing";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 type Task = typeof agentTasks.$inferSelect;
 type Run = typeof linkedinSearchRuns.$inferSelect;
+
+/**
+ * A look for new roles taken while the first pass is still unfinished. The
+ * first pass now takes several sittings, so each one first reads what was
+ * posted since it began; the task stays in the first pass.
+ */
+export const LINKEDIN_EARLY_LOOK_MODE = "early_look";
 
 async function currentPolicyHash(tx: Tx) {
   return (await lockEffectiveSearchPolicy(tx)).policyHash;
@@ -45,7 +53,9 @@ function requireLinkedinSearchTask(task: Task) {
     throw new WorkerHttpError("LinkedIn scan coverage is not available for this task", 403);
   }
   if (typeof task.payload.candidateId !== "string" || !task.payload.candidateId) throw new WorkerHttpError("LinkedIn scan task has an invalid candidate", 403);
-  const scopeKey = task.payload.scopeKey;
+  // A planned LinkedIn reading has a scope key of its own for queueing; its scan
+  // plan and first pass are the ones a Search now of all sources uses.
+  const scopeKey = task.payload.linkedinScopeKey ?? task.payload.scopeKey;
   if (typeof scopeKey !== "string" || !scopeKey || scopeKey.length > 240) throw new WorkerHttpError("Search task has no valid scope key");
   return scopeKey;
 }
@@ -80,12 +90,17 @@ function laneWatermark(run: Run, lookbackSeconds: number | null) {
   return new Date(run.scanStartedAt.getTime() - Math.max(0, lookbackSeconds) * 1_000);
 }
 
+// LinkedIn's job numbers grow over time, so the longest and then the highest
+// number is the newest posting. Unread roles are handed out newest first: when
+// more wait than a reading can take, the recent ones are read and the old ones wait.
+const newestJobFirst = [desc(sql`length(${linkedinSearchDetails.linkedinJobId})`), desc(linkedinSearchDetails.linkedinJobId)] as const;
+
 async function renderState(run: Run, tx: Tx) {
   const compatible = and(eq(linkedinSearchRuns.scopeKey, run.scopeKey), eq(linkedinSearchRuns.planHash, run.planHash));
   const [lanes, pendingRows, backlogRows, [backlogCounts], [trackBacklogCounts], [trackUnavailableCounts], [detailCounts], currentPageRows, touchRows] = await Promise.all([
     tx.select().from(linkedinSearchLanes).where(eq(linkedinSearchLanes.runId, run.id)),
-    tx.select({ jobId: linkedinSearchDetails.linkedinJobId }).from(linkedinSearchDetails).where(and(eq(linkedinSearchDetails.runId, run.id), eq(linkedinSearchDetails.status, "pending"))).orderBy(asc(linkedinSearchDetails.linkedinJobId)).limit(LINKEDIN_SCAN_MAX_PENDING_DETAILS_RETURNED + 1),
-    tx.select({ jobId: linkedinSearchDetails.linkedinJobId }).from(linkedinSearchDetails).innerJoin(linkedinSearchRuns, eq(linkedinSearchDetails.runId, linkedinSearchRuns.id)).where(and(compatible, ne(linkedinSearchRuns.id, run.id), eq(linkedinSearchDetails.status, "pending"))).groupBy(linkedinSearchDetails.linkedinJobId).orderBy(asc(linkedinSearchDetails.linkedinJobId)).limit(LINKEDIN_SCAN_MAX_PENDING_DETAILS_RETURNED + 1),
+    tx.select({ jobId: linkedinSearchDetails.linkedinJobId }).from(linkedinSearchDetails).where(and(eq(linkedinSearchDetails.runId, run.id), eq(linkedinSearchDetails.status, "pending"))).orderBy(...newestJobFirst).limit(LINKEDIN_SCAN_MAX_PENDING_DETAILS_RETURNED + 1),
+    tx.select({ jobId: linkedinSearchDetails.linkedinJobId }).from(linkedinSearchDetails).innerJoin(linkedinSearchRuns, eq(linkedinSearchDetails.runId, linkedinSearchRuns.id)).where(and(compatible, ne(linkedinSearchRuns.id, run.id), eq(linkedinSearchDetails.status, "pending"))).groupBy(linkedinSearchDetails.linkedinJobId).orderBy(...newestJobFirst).limit(LINKEDIN_SCAN_MAX_PENDING_DETAILS_RETURNED + 1),
     tx.select({ pending: sql<number>`count(distinct ${linkedinSearchDetails.linkedinJobId})::int` }).from(linkedinSearchDetails).innerJoin(linkedinSearchRuns, eq(linkedinSearchDetails.runId, linkedinSearchRuns.id)).where(and(compatible, ne(linkedinSearchRuns.id, run.id), eq(linkedinSearchDetails.status, "pending"))),
     tx.select({ pending: sql<number>`count(distinct ${linkedinSearchDetails.linkedinJobId})::int` }).from(linkedinSearchDetails).innerJoin(linkedinSearchRuns, eq(linkedinSearchDetails.runId, linkedinSearchRuns.id)).where(and(compatible, ne(linkedinSearchRuns.id, run.id), eq(linkedinSearchRuns.track, run.track), eq(linkedinSearchDetails.status, "pending"))),
     tx.select({ unavailable: sql<number>`count(distinct ${linkedinSearchDetails.linkedinJobId})::int` }).from(linkedinSearchDetails).innerJoin(linkedinSearchRuns, eq(linkedinSearchDetails.runId, linkedinSearchRuns.id)).where(and(compatible, eq(linkedinSearchRuns.track, run.track), eq(linkedinSearchDetails.status, "unavailable"))),
@@ -247,12 +262,40 @@ async function lastFinishedReadStart(run: Run, tx: Tx) {
   return finished?.scanStartedAt ?? null;
 }
 
+/**
+ * Whether a read still has result pages to open: a lane that is neither read
+ * to its end nor closed for good (the provider's cap, or a page that could not
+ * be verified, which the next listing's wider look-back covers again).
+ */
+async function listingUnfinished(run: Run, tx: Tx) {
+  const [lane] = await tx.select({ id: linkedinSearchLanes.id }).from(linkedinSearchLanes).where(and(
+    eq(linkedinSearchLanes.runId, run.id),
+    eq(linkedinSearchLanes.exhausted, false),
+    sql`coalesce(${linkedinSearchLanes.stopReason}, '') not in ('source_cap', 'pagination_unverified')`,
+  )).limit(1);
+  return Boolean(lane);
+}
+
+/** When the first pass of this plan began. Every later run of it keeps that start. */
+async function firstPassStart(run: Run, tx: Tx) {
+  const [first] = await tx.select({ scanStartedAt: linkedinSearchRuns.scanStartedAt }).from(linkedinSearchRuns).where(and(
+    eq(linkedinSearchRuns.scopeKey, run.scopeKey),
+    eq(linkedinSearchRuns.planHash, run.planHash),
+    eq(linkedinSearchRuns.track, "backfill"),
+  )).orderBy(asc(linkedinSearchRuns.scanStartedAt)).limit(1);
+  return first?.scanStartedAt ?? null;
+}
+
 async function createFreshLanes(run: Run, normalizedPlan: ReturnType<typeof normalizedLinkedinScanPlan>, tx: Tx) {
   const prior = await priorCompatibleRun(run, tx);
-  // An interrupted read resumes its frontier. After a sign-out, finished lanes
-  // would miss the days signed out, so every lane starts again and catches up.
-  if (prior && !(await runIsSettled(prior, tx)) && !(await stoppedBySignOut(prior, tx))) return copyRunFrontier(run, prior, normalizedPlan, tx);
-  const lookbackSeconds = linkedinCatchUpLookbackSeconds(run.scanStartedAt, await lastFinishedReadStart(run, tx));
+  // A listing that was broken off resumes where it stopped. A finished one is
+  // never copied, even with roles still unread (they wait in the backlog): a
+  // reading opens few job pages, so waiting for the backlog to empty would keep
+  // new roles from ever being listed. After a sign-out, finished lanes would
+  // miss the days signed out, so every lane starts again and catches up.
+  if (prior && (await listingUnfinished(prior, tx)) && !(await stoppedBySignOut(prior, tx))) return copyRunFrontier(run, prior, normalizedPlan, tx);
+  // With no finished read yet, new roles are those posted since the first pass began.
+  const lookbackSeconds = linkedinCatchUpLookbackSeconds(run.scanStartedAt, (await lastFinishedReadStart(run, tx)) ?? (await firstPassStart(run, tx)));
   await tx.insert(linkedinSearchLanes).values(normalizedPlan.lanes.map((lane) => ({ runId: run.id, ...lane, lookbackSeconds })));
   if (lookbackSeconds === run.lookbackSeconds) return run;
   const [updated] = await tx.update(linkedinSearchRuns).set({ lookbackSeconds }).where(eq(linkedinSearchRuns.id, run.id)).returning();
@@ -262,7 +305,9 @@ async function createFreshLanes(run: Run, normalizedPlan: ReturnType<typeof norm
 async function createBackfillLanes(run: Run, normalizedPlan: ReturnType<typeof normalizedLinkedinScanPlan>, tx: Tx) {
   const prior = await priorCompatibleRun(run, tx);
   if (prior) return copyRunFrontier(run, prior, normalizedPlan, tx);
-  await tx.insert(linkedinSearchLanes).values(normalizedPlan.lanes.map((lane) => ({ runId: run.id, ...lane, lookbackSeconds: LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS })));
+  // How far back the first pass looks is an installation setting (30 days unless
+  // set lower). A first pass already begun keeps the length it started with.
+  await tx.insert(linkedinSearchLanes).values(normalizedPlan.lanes.map((lane) => ({ runId: run.id, ...lane, lookbackSeconds: run.lookbackSeconds ?? LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS })));
   return run;
 }
 
@@ -279,13 +324,16 @@ export async function getOrCreateLinkedinScanState(task: Task, input: LinkedinSc
   }
   const sibling = await tx.select({ planHash: linkedinSearchRuns.planHash }).from(linkedinSearchRuns).where(eq(linkedinSearchRuns.taskId, task.id)).limit(1);
   if (sibling[0] && sibling[0].planHash !== planHash) throw new WorkerHttpError("Fresh and backfill tracks must share one frozen LinkedIn scan plan");
+  let freshMode = "daily_1d";
   if (input.track === "fresh") {
     const [bootstrap] = await tx.select().from(linkedinSearchRuns).where(and(
       eq(linkedinSearchRuns.scopeKey, scopeKey),
       eq(linkedinSearchRuns.planHash, planHash),
       eq(linkedinSearchRuns.track, "backfill"),
     )).orderBy(desc(linkedinSearchRuns.createdAt)).limit(1);
-    if (!bootstrap || !(await runIsSettled(bootstrap, tx))) throw new WorkerHttpError("Settle the compatible 30-day LinkedIn bootstrap before starting a daily scan", 409);
+    if (!bootstrap) throw new WorkerHttpError("Start the compatible first LinkedIn pass before looking for new roles", 409);
+    // While the first pass is unfinished this is an early look for new roles, not the daily read.
+    if (!(await runIsSettled(bootstrap, tx))) freshMode = LINKEDIN_EARLY_LOOK_MODE;
   }
 
   const taskStartedAt = task.startedAt ?? new Date();
@@ -295,9 +343,9 @@ export async function getOrCreateLinkedinScanState(task: Task, input: LinkedinSc
     scopeKey,
     planHash,
     policyHash,
-    mode: input.track === "fresh" ? "daily_1d" : "bootstrap_30d",
+    mode: input.track === "fresh" ? freshMode : "bootstrap_30d",
     scanStartedAt: taskStartedAt,
-    lookbackSeconds: input.track === "fresh" ? LINKEDIN_DAILY_LOOKBACK_SECONDS : LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS,
+    lookbackSeconds: input.track === "fresh" ? LINKEDIN_DAILY_LOOKBACK_SECONDS : Math.min(LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS, linkedinFirstPassSeconds()),
   }).returning();
   const run = input.track === "fresh"
     ? await createFreshLanes(inserted, normalizedPlan, tx)
@@ -383,11 +431,12 @@ export async function recordLinkedinScanDetails(task: Task, input: LinkedinScanD
     inArray(linkedinSnapshots.linkedinJobId, input.job_ids),
     isNotNull(linkedinSnapshots.snapshotEvidence),
   ));
-  const nowMs = Date.now();
   const persisted = new Set(snapshots.filter((snapshot) => {
     if (!hasFullSnapshot(snapshot)) return false;
     const currentTaskEvidence = acceptedThisTask.has(snapshot.jobId) && snapshot.collectorRunKey.startsWith(`task:${task.id}:`);
-    const rejectedNeedsRefresh = snapshot.state === "rejected" && (snapshot.evaluatedPolicyHash !== run.policyHash || !snapshot.completedAt || nowMs - snapshot.completedAt.getTime() > 7 * 86_400_000);
+    // A role turned down under the current settings is not opened again. Only a
+    // change of settings (a new policy) makes it worth reading once more.
+    const rejectedNeedsRefresh = snapshot.state === "rejected" && (snapshot.evaluatedPolicyHash !== run.policyHash || !snapshot.completedAt);
     const alreadyCurrent = !["discovered_compact", "failed_transient"].includes(snapshot.state) && !rejectedNeedsRefresh;
     return currentTaskEvidence || alreadyCurrent;
   }).map((snapshot) => snapshot.jobId));
@@ -455,14 +504,16 @@ export async function linkedinCoverageForTaskCompletion(task: Task, tx: Tx) {
   }
   const states = new Map<string, Awaited<ReturnType<typeof renderState>>>();
   for (const run of runs) states.set(run.track, await renderState(await refreshRunCompletion(run.id, tx), tx));
+  // A task that began in the first pass stays in it, even if it also took an early look for new roles.
+  const dailyRead = runs.some((run) => run.track === "fresh" && run.mode === "daily_1d");
   const fresh = states.get("fresh") ?? null;
   const backfill = states.get("backfill") ?? null;
   const freshObservationComplete = fresh?.collection_complete === true;
   const freshDetailsComplete = fresh?.details_complete === true;
   const historicalBackfillComplete = backfill?.complete === true;
   const historicalBackfillSettled = backfill?.settled === true;
-  const phase = fresh ? "daily_1d" : "bootstrap_30d";
-  const phaseSettled = (fresh ?? backfill)?.settled === true;
+  const phase = dailyRead ? "daily_1d" : "bootstrap_30d";
+  const phaseSettled = (dailyRead ? fresh : backfill)?.settled === true;
   const gaps = [
     ...(fresh ? fresh.gaps.map((gap) => ({ track: "fresh", ...gap })) : []),
     ...(!backfill ? [{ track: "backfill", kind: "scan_not_started" }] : backfill.gaps.map((gap) => ({ track: "backfill", ...gap }))),

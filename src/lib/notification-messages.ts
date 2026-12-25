@@ -79,8 +79,11 @@ function roleLabel(role: FoundRole) {
 /**
  * The single message a finished search sends: its high-fit roles when that
  * switch is on and any exist, otherwise the summary when that switch is on.
+ * `quietWhenEmpty` is for a planned LinkedIn reading: LinkedIn is read in
+ * several short sittings a day, so one that found no new role sends nothing.
  */
-export function searchNotification(found: readonly FoundRole[], switches: Pick<NotificationSwitches, "highFitJobs" | "dailySummary" | "minimumFitScore">): ComposedNotification | null {
+export function searchNotification(found: readonly FoundRole[], switches: Pick<NotificationSwitches, "highFitJobs" | "dailySummary" | "minimumFitScore">, options: { quietWhenEmpty?: boolean } = {}): ComposedNotification | null {
+  if (options.quietWhenEmpty && !found.length) return null;
   const roles = [...new Map(found.map((role) => [role.id, role])).values()]
     .sort((left, right) => (right.fitScore ?? -1) - (left.fitScore ?? -1));
   const highFit = roles.filter((role) => role.fitScore !== null && role.fitScore >= switches.minimumFitScore);

@@ -93,7 +93,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const Icon = OUTCOME_ICONS[search.outcome.kind];
         const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
         // What the search read on LinkedIn, or why it left LinkedIn out, in the app's own words.
-        const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search)].filter((note): note is string => Boolean(note));
+        const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search, timeZone)].filter((note): note is string => Boolean(note));
         return <div className="run-row srow" key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
           <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}>{note}</span>)}</span>

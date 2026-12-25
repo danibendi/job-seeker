@@ -654,8 +654,50 @@ export const linkedinConnection = pgTable("linkedin_connection", {
   // Latest time a hosted browser from the last session can still be running.
   // No new session starts before it, unless the worker confirmed the stop.
   signinCleanupUntil: timestamp("signin_cleanup_until", { withTimezone: true }),
+  // No LinkedIn reading before this time, and why: "check" (LinkedIn asked for
+  // a check or showed another account), "signed_out" or "refused".
+  restUntil: timestamp("rest_until", { withTimezone: true }),
+  restCause: varchar("rest_cause", { length: 20 }),
+  // When the next planned reading may start: a time drawn at random inside the
+  // owner's waking hours. Null until the scheduler tick draws one.
+  nextReadAt: timestamp("next_read_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * One row per LinkedIn reading ("sitting"): what it was allowed, what it did
+ * and why it stopped. Numbers only: no page content, no address, no account.
+ * The day's allowance, the rest after trouble and the next reading are all
+ * decided from these rows.
+ */
+export const linkedinReadSessions = pgTable("linkedin_read_sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  taskId: uuid("task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+  attempt: integer("attempt").notNull().default(1),
+  // "planned" (the daily reading) or "search_now".
+  purpose: varchar("purpose", { length: 20 }).notNull().default("planned"),
+  // The owner's calendar day the reading started on.
+  localDate: date("local_date").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+  allowedResultPages: integer("allowed_result_pages").notNull(),
+  allowedJobPages: integer("allowed_job_pages").notNull(),
+  allowedSeconds: integer("allowed_seconds").notNull(),
+  // Null until the worker reports; a reading that never reports counts as its whole allowance.
+  resultPages: integer("result_pages"),
+  jobPages: integer("job_pages"),
+  seconds: integer("seconds"),
+  stopReason: varchar("stop_reason", { length: 40 }),
+  trouble: varchar("trouble", { length: 30 }),
+  leftJobPages: integer("left_job_pages"),
+  leftSearches: integer("left_searches"),
+  connectionCountry: varchar("connection_country", { length: 2 }),
+  record: jsonb("record").$type<Record<string, unknown>>(),
+}, (table) => [
+  index("linkedin_read_sessions_day_idx").on(table.localDate),
+  index("linkedin_read_sessions_started_idx").on(table.startedAt),
+  uniqueIndex("linkedin_read_sessions_task_attempt_idx").on(table.taskId, table.attempt),
+]);
 
 export const agentScheduleOccurrences = pgTable("agent_schedule_occurrences", {
   occurrenceKey: varchar("occurrence_key", { length: 240 }).primaryKey(),

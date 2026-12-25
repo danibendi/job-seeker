@@ -201,6 +201,60 @@ class ConfiguredBrowserTest(unittest.TestCase):
         self.assertEqual(calls, [('POST', '/profiles')])
 
 
+class ConnectionCheckTest(unittest.TestCase):
+    """The operator's --check-connection: a hosted browser for a moment, no page, a throwaway profile."""
+
+    def check(self, mode='normal', proxy=MANAGED):
+        log = []
+        with provider(mode, proxy=proxy, log=log):
+            # The stand-in provider's own address, so nothing here reaches a real one.
+            environment = {'BROWSER_USE_API_KEY': KEY, 'COMPASS_LINKEDIN_PROXY_COUNTRY': 'zz',
+                           'COMPASS_LINKEDIN_PROFILE_ID': PROFILE, 'COMPASS_BROWSER_USE_API_URL': browser_module.API}
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(browser_module.subprocess, 'Popen', transport()) as popen:
+                report = browser_module.check_connection()
+        popen.assert_not_called()
+        return report, log
+
+    def test_it_reports_a_home_connection_and_removes_its_throwaway_profile(self):
+        report, log = self.check()
+        self.assertEqual({key: report[key] for key in ('homeConnection', 'countryMatches', 'stopConfirmed', 'profileRemoved')},
+                         {'homeConnection': True, 'countryMatches': True, 'stopConfirmed': True, 'profileRemoved': True})
+        self.assertIsInstance(report['startSeconds'], float)
+        # Its own profile, never the one that holds the sign-in; the provider answers the delete with no body.
+        self.assertEqual(log[0], ('POST', '/api/v4/profiles'))
+        self.assertEqual(log[-1], ('DELETE', '/api/v4/profiles/session-123'))
+        self.assertNotIn(PROFILE, json.dumps(log))
+        self.assertNotIn(ADDRESS, json.dumps(report))
+        self.assertNotIn('zz', json.dumps(report))
+
+    def test_it_says_so_when_the_connection_is_not_the_one_asked_for(self):
+        for name, proxy, expected in (
+            ('another country', {**MANAGED, 'country': 'yy'}, {'homeConnection': True, 'countryMatches': False}),
+            ('a data-centre connection', {**MANAGED, 'mode': 'direct'}, {'homeConnection': False, 'countryMatches': True}),
+            ('no report', 500, {'homeConnection': False, 'countryMatches': False}),
+        ):
+            with self.subTest(report=name):
+                report, log = self.check(proxy=proxy)
+                self.assertEqual({key: report[key] for key in expected}, expected)
+                self.assertTrue(report['stopConfirmed'])
+                self.assertEqual(log[-1][0], 'DELETE')
+
+    def test_a_profile_that_could_not_be_removed_does_not_cost_the_report(self):
+        report, _log = self.check(mode='delete_fails')
+        self.assertTrue(report['homeConnection'] and report['countryMatches'])
+        self.assertFalse(report['profileRemoved'])
+
+    def test_without_a_country_nothing_is_asked_of_the_provider(self):
+        log = []
+        with provider('normal', log=log):
+            environment = {'BROWSER_USE_API_KEY': KEY, 'COMPASS_BROWSER_USE_API_URL': browser_module.API}
+            with patch.dict(os.environ, environment, clear=True), self.assertRaises(ConnectionRefused) as refused:
+                browser_module.check_connection()
+        self.assertTrue(refused.exception.setting)
+        self.assertEqual(log, [])
+
+
 class RefusalMessageTest(unittest.TestCase):
     def test_no_refusal_names_an_address_the_key_or_the_profile(self):
         messages = []

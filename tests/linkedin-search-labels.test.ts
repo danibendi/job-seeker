@@ -25,6 +25,31 @@ describe("LinkedIn lines on a search", () => {
     expect(linkedinSkippedLabel("worker text that must not be shown")).toBeNull();
   });
 
+  it("says in one line why the reading rules left LinkedIn out", () => {
+    expect(linkedinSkippedLabel("daily_done")).toBe("LinkedIn skipped: today's reading is done.");
+    expect(linkedinSkippedLabel("resting", { until: "2026-12-28T09:30:00Z", cause: "check" }, "UTC")).toBe("LinkedIn skipped: resting until 28 Dec after LinkedIn asked for a check.");
+    expect(linkedinSkippedLabel("resting", { until: "2026-12-28T09:30:00Z", cause: "refused" }, "UTC")).toBe("LinkedIn skipped: resting until 28 Dec after LinkedIn refused a page.");
+    expect(linkedinSkippedLabel("resting", { until: "2026-12-28T09:30:00Z", cause: "signed_out" }, "UTC")).toBe("LinkedIn skipped: resting until 28 Dec after LinkedIn signed you out.");
+    // The date is the owner's own: late evening in UTC is already the 29th further east.
+    expect(linkedinSkippedLabel("resting", { until: "2026-12-28T23:30:00Z", cause: "check" }, "Asia/Tokyo")).toBe("LinkedIn skipped: resting until 29 Dec after LinkedIn asked for a check.");
+    expect(linkedinSkippedLabel("busy")).toBe("LinkedIn skipped: a LinkedIn reading is already running.");
+    expect(linkedinSkippedLabel("outside_hours")).toBe("LinkedIn skipped: outside its reading hours.");
+    expect(linkedinSkippedLabel("read_recently", { hours: 3 })).toBe("LinkedIn skipped: it was read less than 3 hours ago.");
+    expect(linkedinSkippedLabel("read_recently", { hours: 1 })).toBe("LinkedIn skipped: it was read less than an hour ago.");
+    // A detail that is missing or is not what the app wrote never reaches the page.
+    expect(linkedinSkippedLabel("read_recently", { hours: "<b>soon</b>" })).toBe("LinkedIn skipped: it was read a short while ago.");
+    expect(linkedinSkippedLabel("resting")).toBe("LinkedIn skipped: resting after LinkedIn asked for a check.");
+    expect(linkedinSkippedLabel("resting", { until: "not a date", cause: "worker text" })).toBe("LinkedIn skipped: resting after LinkedIn asked for a check.");
+    expect(linkedinSkippedNote({ status: "cancelled", linkedinSkipped: "resting", linkedinSkippedDetail: { until: "2026-12-28T09:30:00Z", cause: "check" } }, "UTC")).toBe("LinkedIn skipped: resting until 28 Dec after LinkedIn asked for a check.");
+    expect(linkedinSkippedNote({ status: "queued", linkedinSkipped: "daily_done" })).toBeNull();
+  });
+
+  it("names the length the first pass began with", () => {
+    expect(linkedinReadLabel({ linkedin_coverage: { phase: "bootstrap_30d", backfill: { lookback_seconds_at_start: 14 * 86_400 } } }, "UTC")).toBe("LinkedIn initial search: past 14 days.");
+    expect(linkedinReadLabel({ linkedin_coverage: { phase: "bootstrap_30d", backfill: { lookback_seconds_at_start: 30 * 86_400 } } }, "UTC")).toBe("LinkedIn initial search: past 30 days.");
+    expect(linkedinReadLabel({ linkedin_coverage: { phase: "bootstrap_30d", backfill: { lookback_seconds_at_start: "soon" } } }, "UTC")).toBe("LinkedIn initial search: past 30 days.");
+  });
+
   it("shows the reason on a search that ran or was cancelled, not on one queued again", () => {
     // Activity's search list: a LinkedIn-only search cancelled at its claim says why in both states.
     expect(linkedinSkippedNote({ status: "cancelled", linkedinSkipped: "signed_out" })).toBe("LinkedIn skipped: signed out. Sign in again in Settings → Search.");

@@ -147,6 +147,9 @@ class CloudBrowser:
                 if allocating:
                     raise CloudLifecycleUncertain("Cloud browser allocation response exceeded its size limit; inspect the provider before retrying")
                 raise BrowserError("Browser Use response exceeded its size limit")
+            # The provider answers a delete with an empty body.
+            if method == "DELETE" and not raw.strip():
+                return None
             return json.loads(raw)
         except HTTPError as error:
             error.close()
@@ -634,7 +637,8 @@ def check_connection():
     cloud.require_country()
     cloud.profile_name, cloud.profile_id = "Job Seeker connection check", None
     profile_id = cloud.create_profile()
-    report = {"homeConnection": False, "countryMatches": False, "startSeconds": None, "stopConfirmed": True}
+    report = {"homeConnection": False, "countryMatches": False, "startSeconds": None, "stopConfirmed": True,
+              "profileRemoved": True}
     try:
         try:
             cloud.start(verify=False)
@@ -652,7 +656,11 @@ def check_connection():
             except CloudLifecycleUncertain:
                 report["stopConfirmed"] = False
     finally:
-        cloud.request("DELETE", "/profiles/" + profile_id)
+        # A leftover throwaway profile holds nothing; it must not cost the report.
+        try:
+            cloud.request("DELETE", "/profiles/" + profile_id)
+        except BrowserError:
+            report["profileRemoved"] = False
     return report
 
 

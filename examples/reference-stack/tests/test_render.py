@@ -167,6 +167,34 @@ class ReferenceStackRendererTest(unittest.TestCase):
             self.assertEqual(lines[1]["shutdown"]["modelCalls"], 0)
             self.assertTrue(lines[1]["shutdown"]["emptyQueueFixture"])
 
+    def test_linkedin_needs_the_users_country_and_never_blocks_media(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config_path = self.synthetic_configuration(root)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            browser_key = root / "secrets" / "browser-use-api-key"
+            browser_key.write_text("synthetic-browser-key\n", encoding="utf-8")
+            os.chmod(browser_key, 0o600)
+            config["linkedin"].update({"enabled": True, "browserUseApiKeyFile": str(browser_key), "blockMedia": True})
+            output = root / "generated"
+            # No default and no direct connection: an enabled stack without the country is refused.
+            for country in ("replace-with-the-users-two-letter-country-code", "direct", "ZZ", "zzz"):
+                config["linkedin"]["proxyCountry"] = country
+                config_path.write_text(json.dumps(config), encoding="utf-8")
+                refused = self.run_renderer("--config", str(config_path), "--write", "--output", str(output))
+                self.assertNotEqual(refused.returncode, 0, country)
+                self.assertIn("two-letter code of the user's own country", refused.stderr)
+                self.assertFalse(output.exists())
+            config["linkedin"]["proxyCountry"] = "zz"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            rendered = self.run_renderer("--config", str(config_path), "--write", "--output", str(output))
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            worker = (output / "worker.env").read_text(encoding="utf-8")
+            self.assertIn("COMPASS_LINKEDIN_PROXY_COUNTRY=zz", worker.replace("'", ""))
+            # Pages are loaded whole: the old media-blocking switch is accepted, reported and not rendered.
+            self.assertNotIn("BLOCK_MEDIA", worker)
+            self.assertTrue(any("blockMedia is no longer used" in warning for warning in json.loads(rendered.stdout)["warnings"]))
+
     def test_write_rejects_permissive_secret_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

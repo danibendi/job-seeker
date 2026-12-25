@@ -11,6 +11,7 @@ import {
   normalizedAccountName,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
+import { closePlannedReadingsAnsweredBySignIn, markSessionSignedOut, restAfterLinkedinSignIn } from "@/lib/linkedin-pacing-store";
 import { queueLinkedinSignedOutNotification } from "@/lib/notifications";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { WorkerHttpError } from "@/lib/worker-auth";
@@ -144,10 +145,18 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
       await tx.update(linkedinConnection).set({ signinCleanupUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
       return { status: row.status, outcome: "expired" };
     }
+    // Signing in again after LinkedIn signed her out, asked for a check or showed
+    // another account starts a rest before anything is read; reading then comes
+    // back slowly. A longer rest already running is kept.
+    const rest = await restAfterLinkedinSignIn(tx, row.connectedAt, now);
+    const running = row.restUntil && row.restUntil > now ? { until: row.restUntil, cause: row.restCause } : null;
+    const kept = rest && (!running || rest.until > running.until) ? rest : running;
     await tx.update(linkedinConnection).set({
       status: "connected", accountName, connectedAt: now, signedOutAt: null,
-      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, signinCleanupUntil: null, updatedAt: now,
+      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, signinCleanupUntil: null,
+      restUntil: kept?.until ?? null, restCause: kept?.cause ?? null, nextReadAt: null, updatedAt: now,
     }).where(eq(linkedinConnection.id, WORKSPACE_ID));
+    await closePlannedReadingsAnsweredBySignIn(tx, now);
     const payload = { task_id: task.id, previous_status: row.status };
     await tx.insert(eventsOutbox).values({ type: "linkedin_connected", payload });
     await tx.insert(activityLog).values({ actor: "system", type: "linkedin_connected", payload, message: `Connected LinkedIn as ${accountName}.` });
@@ -176,6 +185,9 @@ export async function markLinkedinSignedOut(tx: Tx, taskId: string, connectedAt:
     : isNull(linkedinConnection.connectedAt);
   const [updated] = await tx.update(linkedinConnection).set({ status: "signed_out", signedOutAt: now, updatedAt: now })
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "connected"), sameConnection)).returning({ id: linkedinConnection.id });
+  // The reading that met it is marked whichever connection it belonged to: the
+  // rest after the next sign-in is counted from these marks.
+  await markSessionSignedOut(tx, taskId);
   if (!updated) return false;
   const payload = { task_id: taskId, signed_out_at: now.toISOString() };
   // An outside notifier can deliver this event; Home's Needs you works without one.

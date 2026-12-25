@@ -547,12 +547,14 @@ class LinkedInCollector:
 
             backoff = None
             if active() and (max_pages > 0 or max_details > 0):
-                cleanup_confirmed = False
-                # Whole pages, as a person's browser loads them: media is never blocked.
-                browser = self.browser_factory(control=control, minutes=min(60, math.ceil(max_seconds / 60) + 4),
-                                               block_media=False)
                 sitting["pacer"] = self.pacer_factory(sitting["allowance"])
                 sitting["guard"] = ResponseGuard()
+                # Before any browser exists, so the wait costs nothing and holds no session open.
+                sitting["pacer"].before_first_page(control, seconds_left())
+                cleanup_confirmed = False
+                # Whole pages, as a person's browser loads them: media is never blocked.
+                browser = self.browser_factory(control=control, minutes=min(60, math.ceil(max(1, seconds_left()) / 60) + 4),
+                                               block_media=False)
 
                 @contextmanager
                 def owned_browser():

@@ -85,7 +85,9 @@ export const linkedinScanDetailsSchema = z.object({
 // authentication_required means LinkedIn signed the account out (or showed another
 // account); it marks the connection Signed out. A worker that cannot plan its scan
 // (no target roles, no place) records configuration_required instead.
-export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget"] as const;
+// source_backoff means LinkedIn refused a page, answered slowly or with errors:
+// the worker stopped reading at once and nothing more is read that day.
+export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget", "source_backoff"] as const;
 export const linkedinScanStopSchema = z.object({
   track: linkedinScanTrackSchema.default("backfill"),
   plan_hash: z.string().length(64),

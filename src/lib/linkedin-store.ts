@@ -22,8 +22,11 @@ export async function lookupLinkedinJobs(jobIds: string[], tx: Tx) {
     const row = byId.get(id);
     if (!row) return { jobId: id, known: false, shouldFetch: true, reason: "new" };
     const policyChanged = row.evaluatedPolicyHash !== policyHash;
-    const stale = !row.completedAt || Date.now() - row.completedAt.getTime() > 7 * 86_400_000;
-    const shouldFetch = row.state === "discovered_compact" || row.state === "failed_transient" || (row.state === "rejected" && (policyChanged || stale));
+    // A role turned down under the current settings is not opened again; only a
+    // change of settings makes it worth another read. Every page opened is one
+    // more automated request on the owner's account.
+    const unfinished = !row.completedAt;
+    const shouldFetch = row.state === "discovered_compact" || row.state === "failed_transient" || (row.state === "rejected" && (policyChanged || unfinished));
     return { jobId: id, known: true, state: row.state, firstObservedAt: row.firstObservedAt, lastObservedAt: row.lastObservedAt, promotedJobId: row.promotedJobId, shouldFetch, reason: shouldFetch ? (policyChanged ? "policy_changed" : "missing_or_stale_evidence") : "already_processed_or_pending" };
   }) };
 }
@@ -58,7 +61,7 @@ export async function ingestLinkedinBatch(batch: LinkedinIngestBatch, tx: Tx, pa
     const evidenceHash = item.snapshot ? stableJsonHash({ snapshot: item.snapshot, title: item.title, company: item.company, location: item.location, workMode: item.workMode ?? null }) : null;
     const protectedState = existing && LINKEDIN_DECISION_PROTECTED_STATES.includes(existing.state as (typeof LINKEDIN_DECISION_PROTECTED_STATES)[number]);
     const canRefresh = !existing || !protectedState;
-    const becomingReady = item.funnelState === "snapshot_ready" && canRefresh && (!existing || existing.state !== "rejected" || existing.evidenceHash !== evidenceHash || existing.evaluatedPolicyHash !== policyHash || !existing.completedAt || Date.now() - existing.completedAt.getTime() > 7 * 86_400_000);
+    const becomingReady = item.funnelState === "snapshot_ready" && canRefresh && (!existing || existing.state !== "rejected" || existing.evidenceHash !== evidenceHash || existing.evaluatedPolicyHash !== policyHash || !existing.completedAt);
     const observedValues = {
       canonicalUrl, title: item.title, company: item.company, location: item.location, workModeText: item.workMode,
       searchLane: item.lane, resultRank: item.resultRank, collectorRunKey: item.collectorRunKey,
@@ -73,7 +76,7 @@ export async function ingestLinkedinBatch(batch: LinkedinIngestBatch, tx: Tx, pa
       : await tx.insert(linkedinSnapshots).values({ ...observedValues, candidateId: workspace.candidateId, linkedinJobId: item.jobId, firstObservedAt: new Date(item.firstObservedAt), state: item.funnelState }).returning();
     if (becomingReady) {
       if (parentTask && evaluationCount >= (budgets?.maxDetailFetches ?? 30)) throw new WorkerHttpError("Task detail budget exceeded");
-      // A fresh evaluation cycle uses the observation time only when the same evidence aged out.
+      // The same evidence under the same settings is scored again only when its last scoring never finished.
       const cycle = existing?.evidenceHash === evidenceHash && existing?.evaluatedPolicyHash === policyHash ? `:${observedAt.toISOString().slice(0, 10)}` : "";
       const queued = await enqueueLinkedInEvaluationTask({ snapshotId: snapshot.id, parentTaskId: parentTask?.id, dedupeKey: `linkedin:${snapshot.id}:${stableJsonHash({ evidenceHash, policyHash, cycle })}`, payload: { candidateId: workspace.candidateId, admissionMode: "full_ingestion", effectivePolicy, policyHash, evidenceHash } }, tx);
       if (queued.created) evaluationCount++;

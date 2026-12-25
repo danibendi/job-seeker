@@ -125,6 +125,7 @@ async function loadAssistantStatus(
   const readExecution = () => store.select({
     searchExecutor: agentExecutionSettings.searchExecutor,
     evaluationExecutor: agentExecutionSettings.evaluationExecutor,
+    searchSources: agentExecutionSettings.searchSources,
   }).from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1).then((rows) => rows[0]);
   const readContacts = () => options.workerContacts
     ? Promise.resolve(options.workerContacts)
@@ -213,6 +214,8 @@ async function loadAssistantStatus(
   const lastSuccessfulSearchAt = searchDates.sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
   const searchExecutor = supportedExecutor(executionRow?.searchExecutor);
   const evaluationExecutor = supportedExecutor(executionRow?.evaluationExecutor);
+  const configuredSources = executionRow?.searchSources ?? [];
+  const linkedinIsOnlySource = configuredSources.length > 0 && configuredSources.every((source) => source === "linkedin");
 
   const status = computeAssistantStatus({
     assistantLabel,
@@ -227,7 +230,9 @@ async function loadAssistantStatus(
     waitingRequests,
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
-    hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
+    // LinkedIn is read at its own time each day, not at the scheduled one. With
+    // LinkedIn as the only source the scheduled time queues nothing, which is not a missed search.
+    hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0 || linkedinIsOnlySource,
   });
 
   return { status, lastSuccessfulSearchAt };
@@ -469,8 +474,10 @@ export type SearchHistoryRow = {
   createdAt: Date;
   leaseExpiresAt: Date | null;
   result: Record<string, unknown> | null;
-  /** Why this search left LinkedIn out ("signed_out", "not_connected"), if it did. */
+  /** Why this search left LinkedIn out ("signed_out", "resting" and so on), if it did. */
   linkedinSkipped: string | null;
+  /** What that reason needs to be put in words: when a rest ends and why, or how long the gap is. */
+  linkedinSkippedDetail: Record<string, unknown> | null;
   evaluations: { total: number; active: number; succeeded: number };
   /** Why this search waits when its executor is paused or offline, else null. */
   waitReason: string | null;
@@ -494,7 +501,8 @@ export async function getActivityData(searchLimit: number) {
     db.transaction(async (tx) => {
       const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result,
         // Only the reason LinkedIn was left out; the rest of the payload stays with the operator.
-        linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'` })
+        linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'`,
+        linkedinSkippedDetail: sql<Record<string, unknown> | null>`${agentTasks.payload}->'linkedinSkippedDetail'` })
         .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);
       const shown = searchRows.slice(0, searchLimit);
       const shownIds = shown.map((row) => row.id);

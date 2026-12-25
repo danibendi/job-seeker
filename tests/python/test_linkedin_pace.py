@@ -134,6 +134,53 @@ class PacerTest(unittest.TestCase):
                 subject.between_pages(control, 1800)
         self.assertTrue(all(wait <= 1.0 for wait in clock.waits))
 
+    def test_a_sitting_waits_a_little_before_it_opens_anything(self) -> None:
+        waits = []
+        for seed in range(40):
+            subject, clock = pacer(seed=seed)
+            subject.before_first_page(None, 1800)
+            self.assertEqual(subject.start_wait, subject.record()["startWaitSeconds"])
+            self.assertTrue(0 <= subject.start_wait <= 45)
+            self.assertAlmostEqual(clock.now, subject.start_wait, delta=1.0)
+            waits.append(subject.start_wait)
+        # A different wait from one sitting to the next, across the whole range.
+        self.assertGreater(len(set(waits)), 30)
+        self.assertLess(min(waits), 10)
+        self.assertGreater(max(waits), 35)
+
+    def test_the_wait_before_the_first_page_leaves_the_later_gaps_alone(self) -> None:
+        waited, _ = pacer(seed=5)
+        direct, _ = pacer(seed=5)
+        waited.before_first_page(None, 1800)
+        for subject in (waited, direct):
+            for _ in range(30):
+                subject.between_pages(None, 1800)
+        self.assertEqual((waited.gaps, waited.long_pauses), (direct.gaps, direct.long_pauses))
+
+    def test_a_short_sitting_or_one_with_little_time_left_starts_at_once(self) -> None:
+        short, short_clock = pacer(SittingAllowance(seconds=540))
+        short.before_first_page(None, 540)
+        late, late_clock = pacer()
+        late.before_first_page(None, 290)
+        for subject, clock in ((short, short_clock), (late, late_clock)):
+            self.assertIsNone(subject.start_wait)
+            self.assertIsNone(subject.record()["startWaitSeconds"])
+            self.assertEqual(clock.waits, [])
+
+    def test_a_lost_lease_ends_the_wait_before_the_first_page(self) -> None:
+        control = Cancellable()
+        subject, clock = pacer(seed=1)
+        original = clock.sleep
+
+        def sleep(seconds):
+            original(seconds)
+            control.cancelled = True
+
+        subject.sleep = sleep
+        with self.assertRaisesRegex(BrowserError, "lease lost"):
+            subject.before_first_page(control, 1800)
+        self.assertLessEqual(clock.now, 1.0)
+
     def test_the_same_seed_gives_the_same_sitting(self) -> None:
         first, _ = pacer(seed=11)
         second, _ = pacer(seed=11)

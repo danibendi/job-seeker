@@ -159,7 +159,14 @@ export function requestedSearchSources(payload: Record<string, unknown>) {
   return Array.isArray(raw) ? raw.filter((source): source is string => typeof source === "string") : [];
 }
 
+/** Why a search left LinkedIn out because of the connection. */
 export type LinkedinSkipReason = "signed_out" | "not_connected";
+/** Why a search left LinkedIn out because of how much, and when, LinkedIn is read (src/lib/linkedin-pacing.ts). */
+export const LINKEDIN_PACING_SKIPS = ["daily_done", "resting", "read_recently", "busy", "outside_hours"] as const;
+export type LinkedinPacingSkip = (typeof LINKEDIN_PACING_SKIPS)[number];
+export type LinkedinSkip = LinkedinSkipReason | LinkedinPacingSkip;
+/** What a pacing reason needs to be put in words: when a rest ends and why, or how long the gap is. */
+export type LinkedinSkipDetail = { until?: string; cause?: string; hours?: number };
 
 /** What the owner is told when a search is cancelled because LinkedIn was its only source and could not be read. */
 export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
@@ -174,10 +181,10 @@ export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
  * from. The account of an earlier connection is dropped; `sources` stays as it
  * was, because the search read nothing.
  */
-export function sourcelessSearchPayload(payload: Record<string, unknown>, skipped: LinkedinSkipReason) {
-  const { linkedinAccount: _account, ...kept } = payload;
-  void _account;
-  return { ...kept, requestedSources: requestedSearchSources(payload), linkedinSkipped: skipped };
+export function sourcelessSearchPayload(payload: Record<string, unknown>, skipped: LinkedinSkip, detail: LinkedinSkipDetail | null = null) {
+  const { linkedinAccount: _account, linkedinPace: _pace, linkedinSkippedDetail: _detail, ...kept } = payload;
+  void _account; void _pace; void _detail;
+  return { ...kept, requestedSources: requestedSearchSources(payload), linkedinSkipped: skipped, ...(detail ? { linkedinSkippedDetail: detail } : {}) };
 }
 
 /**
@@ -187,8 +194,8 @@ export function sourcelessSearchPayload(payload: Record<string, unknown>, skippe
  * again. The sources the search asked for, and everything else, stay.
  */
 export function payloadForRetry(payload: Record<string, unknown>) {
-  const { linkedinSkipped: _skipped, ...kept } = payload;
-  void _skipped;
+  const { linkedinSkipped: _skipped, linkedinSkippedDetail: _detail, ...kept } = payload;
+  void _skipped; void _detail;
   return kept;
 }
 

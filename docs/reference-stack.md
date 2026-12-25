@@ -497,13 +497,30 @@ ticks make zero model calls.
 
 LinkedIn collection is off in the example. The integrated worker does not need
 `LINKEDIN_COLLECTOR_TOKEN`; that token belongs to a separate external collector
-endpoint. The reviewed optional path used a Browser Use persistent profile,
-direct connectivity, disabled recording, media blocking, and a unique expected
-account name.
+endpoint. The optional path uses a Browser Use persistent profile, a home-type
+connection in the user's own country, disabled recording, whole pages (nothing
+blocked) and a unique expected account name. LinkedIn's terms forbid automated
+reading; read [the browser connector](agents.md#browser-connector) for the
+reading rules, the stop rules and what they do not promise before enabling it.
 
-Store the Browser Use key in a mode-0600 file, set `linkedin.enabled` to `true`,
-and render a new output directory. Before enabling search, load the worker
-configuration and create the persistent profile:
+Store the Browser Use key in a mode-0600 file, set `linkedin.enabled` to `true`
+and `linkedin.proxyCountry` to the two-letter code of the user's own country,
+and render a new output directory. The renderer refuses an enabled LinkedIn
+component without that code, and `linkedin.blockMedia` is no longer used (an
+older configuration that still has it renders with a warning). Before enabling
+search, load the worker configuration, check the connection the provider gives,
+and create the persistent profile:
+
+```sh
+sudo -u job-seeker sh -c '
+  set -a
+  . /etc/job-seeker/worker.env
+  set +a
+  exec /opt/job-seeker/venv/bin/job-seeker-linkedin-login --check-connection
+'
+```
+
+Go on only when it prints `"homeConnection": true` and `"countryMatches": true`.
 
 ```sh
 sudo -u job-seeker sh -c '
@@ -523,8 +540,12 @@ overrides that saved name, so set it to the account you sign in with. The
 connector never imports or exports cookies, never solves CAPTCHAs, and turns login,
 identity, access, progress, and budget failures into explicit handoffs. A loopback
 CDP browser may be used through `COMPASS_LINKEDIN_CDP_URL`; non-loopback local CDP
-is rejected. Review the site's terms and the browser provider's cost/retention
-settings before enabling it.
+is rejected, and a loopback browser also needs
+`COMPASS_LINKEDIN_LOCAL_CONNECTION=home`, set only on a computer that is on the
+user's home connection. The reading ceilings, hours and rests are app settings
+(`COMPASS_LINKEDIN_*` in the app's environment, listed in the browser
+connector); the example leaves them at their defaults. Review the site's terms
+and the browser provider's cost/retention settings before enabling it.
 
 ## Verification record
 

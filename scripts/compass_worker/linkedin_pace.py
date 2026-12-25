@@ -38,6 +38,8 @@ SLOW_PAGE_LIMIT = 2
 SERVER_ERROR_LIMIT = 2
 # LinkedIn answers a refused or throttled request with one of these.
 REFUSAL_STATUSES = frozenset({403, 429, 999})
+# The longest wait before a sitting opens its browser.
+START_WAIT_SECONDS = 45.0
 RECORD_SCHEMA_VERSION = 1
 
 
@@ -113,6 +115,7 @@ class Pacer:
         self.gaps: list[float] = []
         self.long_pauses: list[float] = []
         self.skipped_long_pauses = 0
+        self.start_wait: float | None = None
         low, high = self.allowance.long_pauses
         # A short sitting takes no long break: there is not the time for one.
         self.long_pauses_left = self.rng.randint(low, high) if self.allowance.seconds >= 600 else 0
@@ -135,6 +138,23 @@ class Pacer:
                 return
             self.sleep(min(1.0, left))
 
+    def before_first_page(self, control, seconds_left: float) -> None:
+        """A wait of up to 45 seconds before the sitting opens anything.
+
+        The worker asks for work on a fixed beat, so without this every sitting
+        would begin at about the same second of a minute. A short sitting, or
+        one with little time left, starts at once.
+        """
+        # Drawn from a copy of the generator: the gaps that follow are the same with or without this wait.
+        draw = self.rng
+        if hasattr(self.rng, "getstate"):
+            draw = random.Random()
+            draw.setstate(self.rng.getstate())
+        wait = draw.uniform(0, START_WAIT_SECONDS)
+        if self.allowance.seconds >= 600 and wait + 300 <= seconds_left:
+            self.start_wait = round(wait, 1)
+            self._rest(wait, control)
+
     def between_pages(self, control, seconds_left: float) -> None:
         """Called after each page the sitting opens, before the next one."""
         self.actions += 1
@@ -156,6 +176,7 @@ class Pacer:
 
     def record(self) -> dict:
         return {
+            "startWaitSeconds": self.start_wait,
             "gaps": {"count": len(self.gaps), "totalSeconds": round(sum(self.gaps), 1),
                      "minSeconds": min(self.gaps, default=0), "maxSeconds": max(self.gaps, default=0)},
             "longPauses": {"count": len(self.long_pauses), "totalSeconds": round(sum(self.long_pauses), 1),
@@ -277,7 +298,7 @@ def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: i
         # What is still unread after this sitting: job pages, and searches with pages to go.
         "left": left if isinstance(left, dict) else None,
         "responses": guard.record() if guard else None,
-        **(pacer.record() if pacer else {"gaps": None, "longPauses": None}),
+        **(pacer.record() if pacer else {"startWaitSeconds": None, "gaps": None, "longPauses": None}),
         "onPage": pace if isinstance(pace, dict) else None,
         "connection": connection if isinstance(connection, dict) else None,
         "browser": environment if isinstance(environment, dict) else None,

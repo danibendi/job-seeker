@@ -10,6 +10,7 @@ import { isInterruptedTask } from "@/lib/assistant-status";
 import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
+import { linkedinContinuesLater } from "@/lib/linkedin-continuation";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -121,12 +122,14 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const message = typeof task.checkpoint.message === "string" ? task.checkpoint.message : null;
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
     const children = evaluationsByParent.get(task.id) ?? [];
-    const continuing = record(task.result?.linkedin_continuation)?.resume === true;
+    const continuing = linkedinContinuesLater(task.result);
     const readLabel = linkedinReadLabel(task.result, timeZone);
     // Not repeated when the error line below is the same reason (a search cancelled for having no other source).
     const skipped = task.payload.linkedinSkipped;
-    const cancelledForIt = (skipped === "signed_out" || skipped === "not_connected") && task.lastError === sourcelessSearchMessage(skipped);
-    const skippedLabel = task.kind === "search" && !cancelledForIt ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped }) : null;
+    const skippedNote = task.kind === "search" ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped, linkedinSkippedDetail: task.payload.linkedinSkippedDetail }, timeZone) : null;
+    const cancelledForIt = ((skipped === "signed_out" || skipped === "not_connected") && task.lastError === sourcelessSearchMessage(skipped))
+      || (skippedNote !== null && task.lastError === skippedNote);
+    const skippedLabel = cancelledForIt ? null : skippedNote;
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
     const runSummary = workerRunSummary(task);

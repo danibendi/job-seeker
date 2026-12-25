@@ -127,6 +127,17 @@ export type DueScheduleOccurrence = {
   scheduledLocalTime: string;
 };
 
+/** Whether the owner's search schedule runs on a calendar day (yyyy-mm-dd), whatever its time. */
+export function scheduleRunsOnDay(schedule: SearchSchedule, day: string) {
+  if (!schedule.enabled) return false;
+  const noon = new Date(`${day}T12:00:00Z`);
+  if (Number.isNaN(noon.getTime())) return false;
+  const weekday = (["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const)[noon.getUTCDay()];
+  return schedule.frequency === "daily"
+    || (schedule.frequency === "weekdays" && !["sat", "sun"].includes(weekday))
+    || ((schedule.frequency === "weekly" || schedule.frequency === "custom") && schedule.days.includes(weekday));
+}
+
 /**
  * Returns only today's due occurrence. A delayed tick never replays an older day.
  * On DST gaps, the first tick after the requested local wall time wins; on folds,

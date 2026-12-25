@@ -110,24 +110,101 @@ This check validates files and the staging/gateway invariants. It does not call 
 
 ## Browser connector
 
-LinkedIn is optional. The worker reads it with fixed code; no model navigates. Searches read new LinkedIn roles first, then public sites, and Codex or Hermes scores every new role with a full description as its own `linkedin_evaluate` task.
+LinkedIn is optional. The worker reads it with fixed code; no model navigates. Codex or Hermes scores every new role with a full description as its own `linkedin_evaluate` task.
 
-**Hosted browser.** Set `BROWSER_USE_API_KEY` and `COMPASS_LINKEDIN_PROFILE_ID` on the worker that runs searches. The profile holds the LinkedIn sign-in. Create one with:
+**What this is, and its risk.** The reader uses one person's own LinkedIn account, with her own sign-in, to read job listings for her own search. LinkedIn's terms forbid automated reading, and LinkedIn may restrict an account it finds automated. Nothing here removes that risk, and nothing here makes the reader undetectable. The rules below only keep the reading small, slow, spread out and quick to stop. Protecting the account comes before collecting more roles: when in doubt the reader reads less and stops sooner. Turn LinkedIn on only if the account's owner accepts this.
+
+**Hosted browser.** Set `BROWSER_USE_API_KEY`, `COMPASS_LINKEDIN_PROFILE_ID` and `COMPASS_LINKEDIN_PROXY_COUNTRY` on the worker that runs searches. The profile holds the LinkedIn sign-in. Create one with:
 
 ```bash
 BROWSER_USE_API_KEY=... python -m scripts.compass_worker.browser --create-profile
 ```
 
-Cloud API URL, profile name and user ID (for a new profile), proxy country, Node executable and media blocking are configurable. The default connection uses no proxy (`COMPASS_LINKEDIN_PROXY_COUNTRY=direct`). A loopback CDP browser (`COMPASS_LINKEDIN_CDP_URL`) can be used instead; it has no live view, so its operator signs in on that computer and **Connect LinkedIn** only records which account is signed in.
+Cloud API URL, profile name and user ID (for a new profile) and Node executable are configurable.
+
+**Connection.** The sign-in and every read go out through a home-type (residential) connection in the user's own country. `COMPASS_LINKEDIN_PROXY_COUNTRY` is that country's two-letter code. It has no default and there is no direct connection: without it the worker opens no browser, hands over no sign-in link and the search waits for the operator. After the browser starts, and before any LinkedIn page, the worker asks the provider what connection the browser got. Unless the provider confirms a home-type connection in that country, the worker stops the browser and that reading ends; no other connection is tried, and the next reading asks again. Before the browser stops, the worker asks once more and records whether the connection stayed the same. The address itself is never stored or logged; only the country and a keyed tag that cannot be turned back into an address.
+
+Check what the provider gives before the owner signs in:
+
+```bash
+BROWSER_USE_API_KEY=... COMPASS_LINKEDIN_PROXY_COUNTRY=xx python -m scripts.compass_worker.browser --check-connection
+```
+
+It starts a hosted browser on a throwaway profile, opens no page, and prints `homeConnection`, `countryMatches`, `startSeconds`, `stopConfirmed` and `profileRemoved`. Both of the first two must be `true`. It costs a fraction of a cent.
+
+A loopback CDP browser (`COMPASS_LINKEDIN_CDP_URL`) can be used instead. It uses that computer's own connection, which the worker cannot check, so it also needs `COMPASS_LINKEDIN_LOCAL_CONNECTION=home`: set it only on a computer that is on the user's home connection, never on a server. It has no live view, so its operator signs in on that computer and **Connect LinkedIn** only records which account is signed in.
 
 **Signing in.** The owner connects LinkedIn from **Settings → Search**. The LinkedIn card appears there while LinkedIn is a search source, and shows Not connected, Connected or Signed out. **Connect LinkedIn** queues a `linkedin_signin` task for the search executor. A worker with a LinkedIn browser that runs searches adds that kind to its claims automatically, also to an explicit kind list, and the app hands it the sign-in before any other queued work, even while the worker is paused for its model provider. The worker opens LinkedIn's sign-in page in the hosted browser with resizing allowed, and the card offers **Open LinkedIn sign-in**: the provider's live view with `fit=1`, so the page fits the phone. When LinkedIn shows exactly one signed-in account, the worker stops the browser (the profile saves the sign-in when the browser stops) and the app stores that account name as the one every search must see. The card then shows "Connected as" that name. `COMPASS_LINKEDIN_EXPECTED_NAME` on the worker still overrides the stored name.
+
+The sign-in browser uses the same profile and the same connection rule as every read: without the country setting, or when the provider does not confirm a home-type connection in that country, no link is handed over.
 
 The window is 30 minutes from when the link is ready. Without a sign-in the worker stops the browser and the card offers **Try again**; nothing is saved, and a sign-in first seen after the window counts as none. Two sign-in browsers never share the profile. Before it starts one, the worker stops any sign-in browser still running on that profile and waits for the provider to confirm it, for example one left by a worker that crashed. The app also waits: until the worker reports that the last one stopped, **Connect LinkedIn** waits for the provider's own time limit to have closed it (three minutes after a Cancel, while the worker is running). If the provider cannot confirm a stop, the link disappears at once and the same wait applies. For a test, set `COMPASS_LINKEDIN_SIGNIN_MINUTES` (1–30) on the **app**. **Sign in again** on a connected card switches account: if the browser opens already signed in, the worker waits for a different account until the window closes.
 
 The live view link is a credential: anyone holding it can use that browser while it is open. It is shown only on the owner's Settings card, never in owner MCP, Activity, the Timeline, logs or notifications, and it is erased when the session ends. `COMPASS_OPEN_ACCESS` shows every page without a login, so use it only on a private network.
 
-**Signed out.** When a search finds LinkedIn signed out, asking for a check, or showing a different account, the collector records an `authentication_required` stop. The app marks the connection Signed out, Home shows **Sign in to LinkedIn again** under Needs you, and an outbox event (`linkedin_signed_out`) is available to a phone notifier. That search still finishes its public stage, with a LinkedIn gap. The assistant is told the gap is not a reason to wait; any wait it does report stays with the owner. Later searches skip LinkedIn when they are claimed and open no hosted browser; a search retried after the owner signs in again reads LinkedIn again. A search with no other source is cancelled with that reason. A search that was admitted before a reconnect cannot sign out the new connection.
+**How it reads.** The reader opens LinkedIn's job search and job pages and nothing else. It loads whole pages, as a browser does: nothing is blocked, and no header or script is added to a page. It moves and scrolls with real pointer and wheel input, waits an uneven couple of seconds between pages (sometimes several), takes one to three longer breaks of one to four minutes in a full reading, and starts each reading up to 45 seconds after it is handed the work. All timing comes from a random source that tests replace, so the tests are exact and never wait. It applies no fingerprint changes beyond the hosted browser's own defaults.
 
-**Catching up.** The daily LinkedIn read looks back to the start of the last finished read of the same plan (every lane read to its end), at least one day and at most 30 days; with no finished read in the last 30 days it looks back 30 days. After a sign-out every lane starts again with that window, and Activity names the days covered, for example "LinkedIn search: past 6 days, since 26 Nov."
+**One reading at a time, a little a day.** LinkedIn is read in *readings*: one browser session with a ceiling on result pages, job pages and time. The app hands the worker the ceiling for each reading in `linkedinPace`; the worker never exceeds 15 result pages, 30 job pages or 45 minutes whatever it is sent. Only one reading runs at a time, and the app counts every reading against the day's ceilings, in the owner's timezone. A reading that never reported back counts as its whole allowance.
 
-No cookie import/export or access-control bypass is implemented. LinkedIn may restrict accounts it finds automated; reads stay at one bounded scan a day. September's measured cost was about $0.22 for the first 30-day pass and $0.03–0.05 a day after that.
+- **The planned reading.** On the days the search schedule runs, the app starts one LinkedIn reading itself, at a time drawn at random inside the owner's waking hours, different every day. It is a search of its own with LinkedIn as its only source ("Read new LinkedIn roles"); the scheduled search at the configured time reads the other sources and no longer reads LinkedIn. A second planned reading follows the same day, after the gap, only if the first left work unread. A planned reading starts and ends inside the waking hours.
+- **Search now.** A search the owner starts reads LinkedIn at once when the rules allow, at any hour. It counts against the same ceilings and never runs alongside another reading. When the rules do not allow it, the search reads its other sources and Activity says why LinkedIn was skipped, for example "LinkedIn skipped: today's reading is done." or "LinkedIn skipped: resting until 28 Dec after LinkedIn asked for a check."
+- **Coming back slowly.** For the first days after any sign-in or rest, there is one half-size reading a day.
+- **The first pass.** A new search plan is read back over the first-pass length (30 days unless set lower). It is spread over as many days as it needs: each reading takes what its ceiling allows, newest roles first, and the next reading carries on. Once the first pass has begun, every reading starts with a short look for roles posted since the last one, so new roles are not held up by the catch-up. Activity shows a reading that stopped at its ceiling as "Partly done · continues next search". No follow-up task is queued.
+
+These are installation settings on the **app**. A missing, unreadable or out-of-range value keeps the default.
+
+| Setting | Default | Accepts | What it limits |
+|---|---|---|---|
+| `COMPASS_LINKEDIN_SITTING_RESULT_PAGES` | 10 | 1–15 | Search result pages in one reading |
+| `COMPASS_LINKEDIN_SITTING_JOB_PAGES` | 20 | 1–30 | Job pages opened in one reading |
+| `COMPASS_LINKEDIN_SITTING_MINUTES` | 30 | 5–45 | Length of one reading |
+| `COMPASS_LINKEDIN_DAILY_SITTINGS` | 2 | 1–4 | Readings in one day |
+| `COMPASS_LINKEDIN_DAILY_RESULT_PAGES` | 20 | 1–60 | Result pages in one day |
+| `COMPASS_LINKEDIN_DAILY_JOB_PAGES` | 40 | 1–120 | Job pages in one day |
+| `COMPASS_LINKEDIN_DAILY_MINUTES` | 60 | 5–180 | Reading time in one day |
+| `COMPASS_LINKEDIN_SITTING_GAP_HOURS` | 3 | 1–12 | Least time between two readings |
+| `COMPASS_LINKEDIN_READ_WINDOW` | `08:00-20:00` | `HH:MM-HH:MM`, at least an hour | Waking hours for planned readings, in the owner's timezone |
+| `COMPASS_LINKEDIN_RAMP_DAYS` | 3 | 0–14 | Days of one half-size reading after a sign-in or rest |
+| `COMPASS_LINKEDIN_REST_DAYS_AFTER_CHECK` | `3,7,14` | one to five numbers, each 0–60 | Rest after the first, second and third check within 30 days |
+| `COMPASS_LINKEDIN_REST_DAYS_AFTER_SIGN_OUT` | 1 | 0–30 | Rest after a plain sign-out |
+| `COMPASS_LINKEDIN_REST_DAYS_AFTER_REFUSAL` | 2 | 0–30 | Rest after LinkedIn refuses a page |
+| `COMPASS_LINKEDIN_FIRST_PASS_DAYS` | 30 | 1–30 | How far back the first pass looks |
+
+The defaults are deliberately low: a person looking for work opens a few dozen job pages a day, in one or two visits, during the day. The ranges stop a setting from turning the reader into bulk collection; raise a ceiling only with a reason, and expect the risk to rise with it.
+
+**When it stops.** The reader stops at the first sign of trouble and never retries the page:
+
+- *A check.* A checkpoint, challenge, captcha, "unusual activity" page, a forced sign-in, a sign-out or a different account ends the reading at once. Nothing is solved or retried. The app marks the connection Signed out, Home shows **Sign in to LinkedIn again** under Needs you, and an outbox event (`linkedin_signed_out`) is available to a phone notifier. Nothing more is read until the owner signs in again herself: later searches skip LinkedIn when they are claimed and open no hosted browser. Her sign-in then starts a rest before any reading: 3 days after a check, 7 after a second within 30 days, 14 after a third; 1 day after a plain sign-out.
+- *A refusal.* A page LinkedIn refuses (HTTP 403, 429 or 999, or a refused request on the page) ends the reading at once and starts a 2-day rest. The owner stays signed in.
+- *Slow or failing.* A second slow page (over 12 seconds, or one that never finishes loading) or a second server error ends the reading. Nothing more is read that day.
+- *Its ceiling.* A reading that reaches its result pages, job pages or time stops there.
+
+After a rest, reading comes back slowly, as after a sign-in. A stopped reading keeps what it read; roles already saved stay.
+
+A search with other sources still finishes them when LinkedIn stops, with a LinkedIn gap. The assistant is told the gap is not a reason to wait; any wait it does report stays with the owner. A search left with no source is cancelled with the reason and opens no browser; a planned reading that turns out not to be allowed is closed quietly. A planned reading that stopped for a check is closed when the owner signs in again; the next one is planned after the rest. A planned reading that breaks for another reason fails once, with the usual failed-search notice, and is not retried: the next planned reading carries on. A search that was admitted before a reconnect cannot sign out the new connection.
+
+**Notifications.** There is no new kind of notification. A planned reading that found roles notifies as any search does. One that found no new roles sends nothing.
+
+**What is recorded.** Each reading leaves one row (`linkedin_read_sessions`) and a `pace` record in its result: result pages and job pages opened, how many jobs came from lists and how many by address, its length, its allowance, a summary of the waits (count, total, shortest and longest; the long breaks; the start wait), how LinkedIn answered (pages, slow, refused, errors), the connection's country and whether it stayed the same, the hosted browser's timezone, languages and window size, how long the browser took to start, why it stopped and what was left unread. The app keeps only those numbers and drops anything else a worker sends: no page content, no address and no account name.
+
+**Catching up.** A reading for new roles looks back to the start of the last finished read of the same plan (every lane read to its end), at least one day and at most 30 days; with no finished read in the last 30 days it looks back to when the first pass began, again at most 30 days. After a sign-out every lane starts again with that window, and Activity names the days covered, for example "LinkedIn search: past 6 days, since 26 Nov." A role the owner's rules turned down is read again only when the rules change, and those re-reads come out of the same daily allowance.
+
+**Limits.**
+
+- LinkedIn's terms forbid automated reading. These measures reduce how unusual the reading looks and how much is exposed if LinkedIn objects; they do not make it undetectable and they do not remove the risk of a restricted account.
+- English only. The reader knows LinkedIn's English page labels. An account whose LinkedIn language is not English reads as signed out, which ends in the safe stop above and never in a retry. Set the account's LinkedIn language to English before connecting.
+- One account, one profile, one connection country. There is no second account, no rotating of identities or addresses, no captcha solving and no retry after a check.
+- The provider chooses the address inside the country; the worker checks the country and the connection type, not the city. It takes the provider's word for both and does not check the address independently.
+- The connection and the pace live in the worker; the ceilings, the hours and the rests live in the app. A worker from before this change still reads from its old connection at its old pace, whatever the app sends, so for this change update the **worker first**: it works with the earlier app (it falls back to the per-reading defaults above when it is sent no allowance), and the app's daily ceilings arrive with the app. Do not leave an earlier worker reading LinkedIn for an updated app.
+- No cookie import/export or access-control bypass is implemented.
+
+**Cost.** Hosted browser time is about $0.06 an hour and home-type traffic about $5 a gigabyte at the provider's current prices, and whole pages use more traffic than the earlier reader, which blocked media. Each task has a browser spend ceiling of $2 (the earlier $1 for a first pass and $0.10 for a daily read were set for a direct connection with media blocked); a stored `browserBudgetsUsd` on a task still applies. Each reading's real cost is recorded with it. September's measured $0.22 for a first pass and $0.03–0.05 a day no longer apply. LinkedIn's own page weight has not been measured this way. As a guide, five whole public pages on other sites used 18.5 MB (9 cents) through the home-type connection on 25 December 2026, with media-rich pages at 2–9 MB each; at that weight a full reading of 30 pages would cost roughly $0.30–1.40 and a small daily read a few tens of cents.
+
+**Switching it on.**
+
+1. Set `COMPASS_LINKEDIN_PROXY_COUNTRY` on the worker and update the worker. Then update and migrate the app, with any ceilings you want lower.
+2. If the account was connected before this change, its saved sign-in came from another connection: have the owner sign in again (**Sign in again** on the card) so the session starts on the home connection.
+3. Run `--check-connection`; go on only when `homeConnection` and `countryMatches` are both `true`.
+4. Set the account's LinkedIn language to English.
+5. The owner signs in from **Settings → Search → Connect LinkedIn**.
+6. The first days are half-size readings; the first pass then fills in over the following days.

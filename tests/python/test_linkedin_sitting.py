@@ -249,7 +249,10 @@ class AllowanceTest(Sitting):
         self.assertEqual(len(pacer.gaps) + len(pacer.long_pauses), len(browser.commands) - 1)
         self.assertGreater(len(set(pacer.gaps)), len(pacer.gaps) // 2)
         self.assertTrue(all(0.6 <= gap <= 9.0 for gap in pacer.gaps))
-        self.assertAlmostEqual(ticker.now, sum(pacer.gaps) + sum(pacer.long_pauses), delta=1.0)
+        # The sitting waited before it opened anything, and that wait is on the record too.
+        self.assertTrue(0 <= pacer.start_wait <= 45)
+        self.assertEqual(result.result["pace"]["startWaitSeconds"], pacer.start_wait)
+        self.assertAlmostEqual(ticker.now, pacer.start_wait + sum(pacer.gaps) + sum(pacer.long_pauses), delta=1.0)
         self.assertEqual(result.result["pace"]["gaps"]["count"], len(pacer.gaps))
         self.assertEqual(result.result["pace"]["seconds"], round(ticker.now))
 
@@ -496,8 +499,8 @@ class RecordTest(Sitting):
         record = result.result["pace"]
         self.assertEqual(set(record), {
             "schemaVersion", "resultPages", "jobPages", "jobsFromList", "jobsByAddress", "seconds", "allowance",
-            "stopReason", "trouble", "left", "responses", "gaps", "longPauses", "onPage", "connection", "browser",
-            "startSeconds"})
+            "stopReason", "trouble", "left", "responses", "startWaitSeconds", "gaps", "longPauses", "onPage",
+            "connection", "browser", "startSeconds"})
         self.assertEqual((record["resultPages"], record["jobPages"], record["jobsFromList"]), (1, 3, 3))
         self.assertEqual(record["allowance"], {"resultPages": 10, "jobPages": 20, "seconds": 300})
         self.assertEqual(record["stopReason"], "finished")
