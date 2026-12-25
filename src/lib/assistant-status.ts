@@ -636,7 +636,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     const when = elapsedDue.localDate === todayLocalDate
       ? elapsedDue.time
       : `${elapsedDue.weekday} ${elapsedDue.time}`;
-    const meta = input.lastSuccessfulSearchAt
+    const meta = input.searchQueued ? "Search queued" : input.lastSuccessfulSearchAt
       ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
       : "No completed search yet";
     return {

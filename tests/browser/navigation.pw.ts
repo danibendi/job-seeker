@@ -280,6 +280,14 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   await click("Search now → waiting, with what for", page.getByRole("button", { name: "Search now", exact: true }), async () => {
     await expect(page.locator(".srow").first()).toContainText("Waiting · no assistant connected", clickDeadline);
   });
+  await openActivity("requests");
+  const waitingRequest = page.locator(".row", { hasText: "Draft a concise follow-up for Harbor & Finch" });
+  await click("Waiting request → its task", waitingRequest.getByRole("link", { name: "Draft a concise follow-up for Harbor & Finch", exact: true }), () => expect(page.locator("article[aria-current]").getByText("Waiting for user")).toBeInViewport(clickDeadline));
+  await openActivity("requests");
+  await click("Role on a waiting request", waitingRequest.getByRole("link", { name: "Service Design Lead", exact: true }), async () => {
+    await expect(page).toHaveURL(/\/jobs\//, clickDeadline);
+  });
+  await openActivity("searches");
   // The waiting search opens its task, where it can be cancelled.
   const queuedSearch = page.locator("article[aria-current]", { hasText: "Job search" }).filter({ hasText: "Queued" });
   await click("Waiting search → its task", page.locator(".srow").first(), () => expect(queuedSearch).toBeInViewport(clickDeadline));
@@ -287,7 +295,7 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     await expect(page.locator("article", { hasText: "Job search" }).filter({ hasText: "Queued" })).toHaveCount(0, clickDeadline);
   });
   await openActivity("timeline");
-  await expect(page.locator(".timeline-text", { hasText: "Cancelled a job search." }).first()).toBeVisible(clickDeadline);
+  await expect(page.locator(".timeline-text", { hasText: "Cancelled a job search." })).toHaveCount(hasTouch ? 2 : 1, clickDeadline);
   await openActivity("requests");
   const cancelledRow = page.locator(".row", { hasText: "Run a job search now" }).first();
   await expect(cancelledRow.getByText(/· Cancelled by you · Search/)).toBeVisible(clickDeadline);

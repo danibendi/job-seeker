@@ -56,6 +56,7 @@ describe("assistant status derivation", () => {
 
   it("names a queued search in place of the last one", () => {
     expect(computeAssistantStatus(baseInput({ searchQueued: true }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search queued · Next Fri 09:00" });
+    expect(computeAssistantStatus(baseInput({ searchQueued: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
   });
 
   it("reports working for searching, answering a question, and scoring a role", () => {

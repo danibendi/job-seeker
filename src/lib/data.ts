@@ -163,9 +163,8 @@ async function loadAssistantStatus(
     .where(and(inArray(automationRuns.workflow, ["daily_search", "search"]), eq(automationRuns.status, "succeeded")))
     .orderBy(sql`coalesce(${automationRuns.completedAt}, ${automationRuns.startedAt}) desc nulls last`)
     .limit(1);
-  // The card uses it only when nothing is running, so a search still marked running was left behind.
   const readQueuedSearch = () => store.select({ id: agentTasks.id }).from(agentTasks)
-    .where(and(eq(agentTasks.kind, "search"), inArray(agentTasks.status, ["queued", "running"]))).limit(1);
+    .where(and(eq(agentTasks.kind, "search"), eq(agentTasks.status, "queued"))).limit(1);
   const readElapsedOccurrence = () => elapsedDue
     ? store.select({ key: agentScheduleOccurrences.occurrenceKey })
       .from(agentScheduleOccurrences)
@@ -236,7 +235,7 @@ async function loadAssistantStatus(
     workerPauses,
     runningTasks,
     waitingRequests,
-    searchQueued: queuedSearch.length > 0,
+    searchQueued: queuedSearch.length > 0 || runningTasks.some((task) => task.kind === "search" && isInterruptedTask(task, now)),
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
     hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
@@ -557,7 +556,8 @@ export async function getActivityData(searchLimit: number) {
       const workerContacts = await tx.select().from(agentWorkerContacts);
       // One queued task per executor is enough to tell whether that executor's work can move.
       const queuedTasks = await tx.selectDistinctOn([agentTasks.executor], waitingTaskColumns).from(agentTasks).where(eq(agentTasks.status, "queued")).orderBy(agentTasks.executor);
-      const requestIds = requestRows.map((row) => row.request.id);
+      // A request can be answered while its task still runs; only an unfinished one waits for its task.
+      const requestIds = requestRows.filter((row) => row.request.status === "open" || row.request.status === "in_progress").map((row) => row.request.id);
       const requestTasks = requestIds.length
         ? await tx.select(waitingTaskColumns).from(agentTasks).where(and(inArray(agentTasks.requestId, requestIds), inArray(agentTasks.status, ["queued", "running", "waiting_for_user"])))
         : [];
@@ -619,12 +619,12 @@ export async function getOperatorData() {
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(agentWorkerPauses.pausedAt);
       const workerContacts = await tx.select().from(agentWorkerContacts);
       // Every task running (including interrupted), waiting for the owner, queued
-      // for a request (Activity links to it), or held by a paused worker stays reachable when newer tasks push it out
+      // as a search or for a request (Activity links to it), or held by a paused worker stays reachable when newer tasks push it out
       // of the recent window.
       const listedTaskIds = tasks.map((task) => task.id);
       const pausedTaskIds = workerPauses.map((pause) => pause.taskId).filter((id): id is string => Boolean(id));
       tasks.push(...await tx.select().from(agentTasks).where(and(
-        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.status, "queued"), isNotNull(agentTasks.requestId)), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
+        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.status, "queued"), or(isNotNull(agentTasks.requestId), eq(agentTasks.kind, "search"))), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
         listedTaskIds.length ? notInArray(agentTasks.id, listedTaskIds) : undefined,
       )).orderBy(desc(agentTasks.updatedAt)));
       // After the out-of-window additions, so those tasks carry the dismissal too.
