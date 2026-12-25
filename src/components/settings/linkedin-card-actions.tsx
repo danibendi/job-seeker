@@ -18,8 +18,19 @@ const FOLLOW_UP_MS = [1_000, 3_000, 7_000];
 function useRefreshAfterAction() {
   const router = useRouter();
   const timers = useRef<number[]>([]);
-  useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      timers.current.forEach((timer) => window.clearTimeout(timer));
+      timers.current = [];
+    };
+  }, []);
   return useCallback(() => {
+    // The button can be gone before its action answers: the user left the page, or the card changed under it.
+    // Then nothing is refreshed; a card still waiting for a sign-in refreshes itself, and any other page is none of this button's business.
+    if (!mounted.current) return;
     router.refresh();
     timers.current.forEach((timer) => window.clearTimeout(timer));
     timers.current = FOLLOW_UP_MS.map((ms) => window.setTimeout(() => router.refresh(), ms));
