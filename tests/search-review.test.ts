@@ -53,6 +53,13 @@ describe("search review proposals", () => {
     expect(shown.kind === "list" && shown.chips.filter((chip) => chip.tone === "add").map((chip) => chip.text)).toContain("Bristol, United Kingdom · 30 km");
   });
 
+  it("keeps the current distance of a place whose proposed name is cut to the stored length", () => {
+    const stored = "A".repeat(80);
+    const current = reviewableSettings({ ...DEFAULT_SEARCH_SETTINGS, locations: [{ city: stored, country: "GB", radiusKm: 55 }], workModes: ["hybrid"] });
+    // The advisor may send up to 120 characters; the stored city is its first 80, so this names the same place and changes nothing.
+    expect(buildReviewChanges(current, [{ field: "locations", value: [{ city: `${stored}${"b".repeat(30)}`, country: "GB" }], reason: "No change to where you work." }])).toEqual([]);
+  });
+
   it("refuses values the Settings forms would drop or reject", () => {
     expect(() => normalizeReviewValue("targetRoles", Array.from({ length: LIMITS.roles + 1 }, (_, index) => `Role ${index}`))).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("remoteCountries", ["United Kingdom"])).toThrow(ReviewValidationError);

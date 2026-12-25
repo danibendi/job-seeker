@@ -234,7 +234,7 @@ export function normalizeReviewValue(field: ReviewField, raw: unknown): ReviewFi
     case "locations": {
       if (!Array.isArray(raw)) throw new ReviewValidationError(`${label} must be a list`);
       const locations = normalizeLocations(raw);
-      if (locations.length !== raw.length) throw new ReviewValidationError(`${label} needs a city and a two-letter country code for each place, with its distance in km, without duplicates, at most ${LIMITS.locations}`);
+      if (locations.length !== raw.length) throw new ReviewValidationError(`${label} needs a city and a two-letter country code for each place, without duplicates, at most ${LIMITS.locations}`);
       return locations;
     }
     case "remoteSearchLocations": {
@@ -320,7 +320,8 @@ function withDistances(raw: unknown, current: readonly OfficeLocation[]): unknow
     const place = item as { city?: unknown; country?: unknown; radiusKm?: unknown };
     const given = place.radiusKm;
     if (given != null && given !== "" && Number.isFinite(Number(given))) return item;
-    const city = String(place.city ?? "").trim().toLowerCase();
+    // The same place as normalizeLocations will store: it cuts a city name at 80 characters.
+    const city = String(place.city ?? "").trim().slice(0, 80).trim().toLowerCase();
     const country = String(place.country ?? "").trim().toUpperCase();
     const listed = current.find((existing) => existing.city.toLowerCase() === city && existing.country === country);
     return { ...place, radiusKm: listed?.radiusKm ?? DEFAULT_RADIUS_KM };
