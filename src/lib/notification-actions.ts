@@ -39,7 +39,8 @@ export async function getPushDeviceState(endpoint: string): Promise<Result<{ reg
   return { ok: true, ...await deviceState(parsed.data) };
 }
 
-export async function registerPushDevice(input: { endpoint: string; p256dh: string; auth: string }): Promise<Result<{ scope: string; switchedOn: boolean }>> {
+/** `switchedOnAt` is when this registration stored the first device's four kinds as on (their row's `updated_at`), or null when it switched nothing on. */
+export async function registerPushDevice(input: { endpoint: string; p256dh: string; auth: string }): Promise<Result<{ scope: string; switchedOn: boolean; switchedOnAt: string | null }>> {
   if (!await signedIn()) return failure("Sign in again to turn on notifications.");
   if (!notificationsConfigured()) return failure("Notifications aren’t set up yet.");
   const parsed = subscriptionSchema.safeParse(input);
@@ -68,7 +69,7 @@ export async function registerPushDevice(input: { endpoint: string; p256dh: stri
   });
   (await cookies()).set(PUSH_DEVICE_COOKIE, outcome.id, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 400 * 24 * 60 * 60 });
   if (outcome.switchedOn) revalidatePath("/settings");
-  return { ok: true, scope: outcome.scope, switchedOn: outcome.switchedOn };
+  return { ok: true, scope: outcome.scope, switchedOn: outcome.switchedOn, switchedOnAt: outcome.switchedOn ? now.toISOString() : null };
 }
 
 export async function setPushDeviceScope(endpoint: string, scope: string): Promise<Result<{ scope: string }>> {
