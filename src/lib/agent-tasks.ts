@@ -727,7 +727,8 @@ function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint 
   return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
-function requestResponse(result: AgentTaskResult) {
+/** What a finished task answered, in the text its request shows as the answer. */
+export function requestResponse(result: AgentTaskResult) {
   for (const key of ["responseMd", "summaryMd", "response", "summary"] as const) {
     if (typeof result[key] === "string" && result[key].trim()) return result[key];
   }

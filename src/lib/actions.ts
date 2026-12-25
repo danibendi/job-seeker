@@ -54,14 +54,15 @@ import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
 import { applySearchReviewInTransaction, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
-import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers } from "@/lib/search-review";
+import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers, storableOwnerText } from "@/lib/search-review";
+import { runReviewAction, type ReviewActionResult } from "@/lib/search-review-action";
 import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, storedQuestions } from "@/lib/search-review-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
 import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
 import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
 import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
-import { historyClock, timeAfter } from "@/lib/history-clock";
+import { historyClock } from "@/lib/history-clock";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -317,7 +318,7 @@ export async function undoLastJobMove(form: FormData) {
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
     // Undoing Bring back would archive the role without its Closed reason, hiding it everywhere.
     if (latest.fromStatus === "archived") throw new Error("This move cannot be undone; move the role instead");
-    const now = timeAfter(latest.createdAt, new Date());
+    const now = await historyClock(tx, jobId);
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
     // Undoing a posting check's move is a Bring back: the check never moves the role again.
@@ -1026,19 +1027,22 @@ export async function updateAgency(form: FormData) {
   revalidatePath("/agencies");
 }
 
-export async function addWatchlistSource(form: FormData) {
+/** Returns the new site's id and type so the Watchlist can show its row (DEV-132). */
+export async function addWatchlistSource(form: FormData): Promise<{ id: string; kind: (typeof WATCHLIST_KINDS)[number] }> {
   await requireAgentControlSession();
   const label = required(form, "label").slice(0, 240);
   const url = httpUrl(required(form, "url"), "Link");
   const kind = required(form, "kind") as (typeof WATCHLIST_KINDS)[number];
   const cadence = required(form, "cadence") as (typeof WATCHLIST_CADENCES)[number];
   if (!WATCHLIST_KINDS.includes(kind) || !WATCHLIST_CADENCES.includes(cadence) || !url) throw new Error("Invalid source");
-  await getDb().transaction(async (tx) => {
+  const id = await getDb().transaction(async (tx) => {
     const [created] = await tx.insert(watchlistItems).values({ label, url, kind, cadence }).onConflictDoNothing({ target: watchlistItems.url }).returning({ id: watchlistItems.id });
     if (!created) throw new Error("That link is already watched");
     await emitOwnerEvent(tx, "watchlist_added", { watchlist_id: created.id, label, url, kind, cadence }, `Started watching ${label}.`);
+    return created.id;
   });
   revalidatePath("/watchlist");
+  return { id, kind };
 }
 
 export async function updateWatchlistSource(form: FormData) {
@@ -1102,7 +1106,7 @@ export async function linkCvOriginal(form: FormData) {
 // Search review (DEV-127). The assistant asks and proposes; only these signed-in
 // actions change settings, through persistSettings like any hand edit.
 
-export type SearchReviewActionResult = { ok: true; href?: string; message?: string } | { ok: false; error: string };
+export type SearchReviewActionResult = ReviewActionResult;
 
 function reviewHref(id: string) {
   return `/search-review/${id}`;
@@ -1111,15 +1115,6 @@ function reviewHref(id: string) {
 function revalidateReview(id?: string) {
   revalidatePath("/"); revalidatePath("/settings"); revalidatePath("/activity");
   if (id) revalidatePath(reviewHref(id));
-}
-
-async function reviewAction(work: () => Promise<SearchReviewActionResult>): Promise<SearchReviewActionResult> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof ReviewValidationError) return { ok: false, error: error.message };
-    throw error;
-  }
 }
 
 /** Serializes owner actions on one review before any row lock (task tools never take it). */
@@ -1136,8 +1131,8 @@ async function lockReviewTasks(tx: Tx, id: string) {
 
 export async function startSearchReview(form: FormData): Promise<SearchReviewActionResult> {
   await requireAgentControlSession();
-  const note = form.get("note")?.toString().trim().slice(0, REVIEW_LIMITS.note) || null;
-  return reviewAction(async () => {
+  const note = storableOwnerText(form.get("note")?.toString() ?? "", REVIEW_LIMITS.note) || null;
+  return runReviewAction("start", async () => {
     const id = await getDb().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:search-review'))`);
       const active = await getActiveSearchReview(tx);
@@ -1163,7 +1158,7 @@ export async function startSearchReview(form: FormData): Promise<SearchReviewAct
 export async function answerSearchReview(form: FormData): Promise<SearchReviewActionResult> {
   await requireAgentControlSession();
   const id = required(form, "reviewId");
-  return reviewAction(async () => {
+  return runReviewAction("answer", async () => {
     await getDb().transaction(async (tx) => {
       await lockReviewActions(tx, id);
       const review = await lockReview(tx, id);
@@ -1198,7 +1193,7 @@ export async function applySearchReview(form: FormData): Promise<SearchReviewAct
   await requireAgentControlSession();
   const id = required(form, "reviewId");
   const acceptedIds = form.getAll("accept").map(String);
-  return reviewAction(async () => {
+  return runReviewAction("apply", async () => {
     const outcome = await getDb().transaction((tx) => applySearchReviewInTransaction(tx, id, acceptedIds));
     revalidateSettings(); revalidateReview(id);
     return { ok: true, message: outcome };
@@ -1208,7 +1203,7 @@ export async function applySearchReview(form: FormData): Promise<SearchReviewAct
 export async function undoSearchReview(form: FormData): Promise<SearchReviewActionResult> {
   await requireAgentControlSession();
   const id = required(form, "reviewId");
-  return reviewAction(async () => {
+  return runReviewAction("undo", async () => {
     await getDb().transaction((tx) => undoSearchReviewInTransaction(tx, id));
     revalidateSettings(); revalidateReview(id);
     return { ok: true, href: "/settings?tab=search&review=undone" };
@@ -1218,7 +1213,7 @@ export async function undoSearchReview(form: FormData): Promise<SearchReviewActi
 export async function retrySearchReview(form: FormData): Promise<SearchReviewActionResult> {
   await requireAgentControlSession();
   const id = required(form, "reviewId");
-  return reviewAction(async () => {
+  return runReviewAction("retry", async () => {
     await getDb().transaction(async (tx) => {
       // Task rows before the review row: the same order as the assistant's task tools.
       await lockReviewActions(tx, id);
@@ -1239,7 +1234,7 @@ export async function retrySearchReview(form: FormData): Promise<SearchReviewAct
 export async function dismissSearchReview(form: FormData): Promise<SearchReviewActionResult> {
   await requireAgentControlSession();
   const id = required(form, "reviewId");
-  return reviewAction(async () => {
+  return runReviewAction("dismiss", async () => {
     await getDb().transaction(async (tx) => {
       // After any Send answers has committed its proposal task; task rows before the review row.
       await lockReviewActions(tx, id);

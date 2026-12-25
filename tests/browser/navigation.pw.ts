@@ -220,6 +220,12 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     }
   });
 
+  // A finished search shows what it found, as its request does.
+  await openActivity("searches");
+  const found = page.getByText("Reviewed 12 fictional sources and surfaced 4 demo roles.");
+  await expect(found).toBeHidden();
+  await click("Answer on a finished search", page.locator(".srow").filter({ has: found }).getByText("Answer", { exact: true }), () => expect(found).toBeVisible(clickDeadline));
+
   // DEV-192: a refused Search now gives its reason in the page, not inside the sticky app bar.
   await page.goto("/operator?tab=setup");
   await page.waitForLoadState("networkidle");
@@ -246,19 +252,11 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     await expect(page.getByRole("group", { name: "Sources" })).toBeVisible(clickDeadline);
   });
 
-  // In a card, the reason gets the full line under the buttons, which stay together.
+  // Activity is the one place with Search now.
   await page.goto("/settings?tab=schedule");
   await page.waitForLoadState("networkidle");
-  await click("Search now in Settings → reason under the buttons", page.getByRole("button", { name: "Search now", exact: true }), async () => {
-    const foot = page.locator(".settings-foot", { has: page.getByRole("button", { name: "Search now", exact: true }) });
-    await expect(foot.getByRole("alert")).toHaveText("Enable at least one search source in Operator → Setup first", clickDeadline);
-    expect(await foot.evaluate((row) => {
-      const box = row.getBoundingClientRect();
-      const reason = row.querySelector("[role=alert]")!.getBoundingClientRect();
-      const others = [...row.children].filter((child) => !child.matches("[role=alert]")).map((child) => child.getBoundingClientRect().bottom);
-      return { below: reason.top >= Math.max(...others), last: Math.abs(reason.bottom - box.bottom) < 1, full: Math.abs(reason.width - box.width) < 1 };
-    })).toEqual({ below: true, last: true, full: true });
-  });
+  await expect(page.getByRole("heading", { name: "Search schedule", exact: true })).toBeVisible(clickDeadline);
+  await expect(page.getByRole("button", { name: "Search now", exact: true })).toHaveCount(0);
 
   // DEV-263 and DEV-264: from the refusal, switch a source on, go back, search, see what it waits for, and cancel it.
   await openActivity("searches");

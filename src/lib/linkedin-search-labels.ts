@@ -1,3 +1,4 @@
+import { LINKEDIN_PLACE } from "./executor-options";
 import { formatShortDate } from "./format";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinLookbackDays } from "./linkedin-connection-state";
 
@@ -27,7 +28,7 @@ export function linkedinReadLabel(result: Record<string, unknown> | null | undef
 
 /** Why a search left LinkedIn out, from the reason the app recorded when a worker claimed the search. */
 export function linkedinSkippedLabel(linkedinSkipped: unknown) {
-  if (linkedinSkipped === "signed_out") return "LinkedIn skipped: signed out. Sign in again in Settings → Search.";
+  if (linkedinSkipped === "signed_out") return `LinkedIn skipped: signed out. Sign in again in ${LINKEDIN_PLACE}.`;
   if (linkedinSkipped === "not_connected") return "LinkedIn skipped: not connected.";
   return null;
 }

@@ -102,9 +102,12 @@ export function daysAgo(value: Date | string | null | undefined, now = new Date(
   return months === 1 ? "1 month ago" : `${months} months ago`;
 }
 
+/** Names a stored code would otherwise show the way it is typed: `linkedin_signin_started` reads "LinkedIn sign-in started", `cv_tailoring` reads "CV tailoring". */
+const PROPER_WORDS: [RegExp, string][] = [[/\bcv\b/g, "CV"], [/\blinkedin\b/g, "LinkedIn"], [/\bsignin\b/g, "sign-in"]];
+
 export function humanize(value: string | null | undefined) {
   if (!value) return "";
-  const text = value.replaceAll("_", " ");
+  const text = PROPER_WORDS.reduce((words, [code, name]) => words.replace(code, name), value.replaceAll("_", " "));
   return text[0].toUpperCase() + text.slice(1);
 }
 

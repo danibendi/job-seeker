@@ -1,5 +1,6 @@
 // Pure rules for the owner's LinkedIn connection. The database code lives in
 // linkedin-connection.ts; everything here is deterministic and unit-tested.
+import { LINKEDIN_PLACE } from "./executor-options";
 
 export const LINKEDIN_CONNECTION_STATUSES = ["not_connected", "connected", "signed_out"] as const;
 export type LinkedinConnectionStatus = (typeof LINKEDIN_CONNECTION_STATUSES)[number];
@@ -164,8 +165,8 @@ export type LinkedinSkipReason = "signed_out" | "not_connected";
 /** What the owner is told when a search is cancelled because LinkedIn was its only source and could not be read. */
 export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
   return skipped === "signed_out"
-    ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
-    : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
+    ? `Skipped: LinkedIn signed you out. Sign in again in ${LINKEDIN_PLACE}.`
+    : `Skipped: LinkedIn is not connected. Connect it in ${LINKEDIN_PLACE}.`;
 }
 
 /**

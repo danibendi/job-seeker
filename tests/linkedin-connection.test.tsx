@@ -214,12 +214,13 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(html).toContain("LinkedIn sign-in");
     expect(html).not.toContain("Retry");
     const skipped = { ...base, id: "22222222-2222-4222-8222-222222222222", kind: "search", status: "succeeded", dedupeKey: "skipped", result: { summary: "Done." }, payload: { sources: ["public"], linkedinSkipped: "signed_out" } } as AgentTaskRecord;
-    expect(renderToStaticMarkup(<AgentTaskList tasks={[skipped]} timeZone="UTC" />)).toContain("LinkedIn skipped: signed out.");
+    const place = '<a class="link" href="/settings?tab=search#linkedin">Settings → Search</a>';
+    expect(renderToStaticMarkup(<AgentTaskList tasks={[skipped]} timeZone="UTC" />)).toContain(`LinkedIn skipped: signed out. Sign in again in ${place}.`);
     // A search cancelled for having no other source says why once, in its error line.
     for (const reason of ["signed_out", "not_connected"] as const) {
       const cancelled = { ...skipped, status: "cancelled", result: null, lastError: sourcelessSearchMessage(reason), payload: sourcelessSearchPayload({ sources: ["linkedin"] }, reason) } as AgentTaskRecord;
       const cancelledHtml = renderToStaticMarkup(<AgentTaskList tasks={[cancelled]} timeZone="UTC" />);
-      expect(cancelledHtml).toContain(sourcelessSearchMessage(reason));
+      expect(cancelledHtml).toContain(sourcelessSearchMessage(reason).replace("Settings → Search", place));
       expect(cancelledHtml).not.toContain("LinkedIn skipped:");
       expect(cancelledHtml).toContain("Retry");
       // Queued again by Retry: the next claim decides, so the old reason is not shown.

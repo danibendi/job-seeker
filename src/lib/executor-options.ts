@@ -75,8 +75,9 @@ export function searchExecutorSourcesRefusal(executor: string, sources: readonly
   return null;
 }
 
-/** Where search sources are switched on. Search now links these words to the screen. */
+/** Where search sources are switched on, and where LinkedIn is connected. Messages link these words to the screen (PlaceText). */
 export const SETUP_PLACE = "Operator → Setup";
+export const LINKEDIN_PLACE = "Settings → Search";
 
 /** Why a search cannot be queued, in words meant for the person who asked for it. */
 export class SearchRefusedError extends Error {}

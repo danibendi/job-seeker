@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AlertTriangle, Clock3, ListChecks } from "lucide-react";
 import { SaveForm } from "@/components/save-form";
 import { Markdown } from "@/components/markdown";
+import { PlaceText } from "@/components/place-text";
 import { Select } from "@/components/ui/input";
 import { controlAgentTask, resumeWorker } from "@/lib/actions";
 import { isSupersededAgentTaskCheckpoint } from "@/lib/agent-task-contract";
@@ -101,8 +102,9 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
 
 const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
 
-export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], interruptedTaskIds, seenTaskIds = [] }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[] }) {
+export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds, seenTaskIds = [], evaluatedRoles = {} }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[]; evaluatedRoles?: Readonly<Record<string, string>> }) {
   const dismissed = new Set(dismissedRequestIds);
+  const closedReviews = new Set(closedReviewTaskIds);
   const offered = selectableExecutors();
   const interruptedIds = interruptedTaskIds ? new Set(interruptedTaskIds) : null;
   // Group evaluation children once; the list can hold the whole owner-action backlog.
@@ -111,7 +113,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     if (child.kind !== "linkedin_evaluate" || !child.parentTaskId) continue;
     evaluationsByParent.set(child.parentTaskId, [...(evaluationsByParent.get(child.parentTaskId) ?? []), child]);
   }
-  return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
+  return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” in Activity or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
     // Only executors that can run this task: a search review runs on Codex only, the direct API runs only a public-only search.
     const choices = assignableExecutors(task, offered);
@@ -119,6 +121,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";
     const superseded = isSupersededAgentTaskCheckpoint(task.checkpoint, task.id) || replacedByTailoring;
     const requestDismissed = task.requestId !== null && dismissed.has(task.requestId);
+    // A search review that was dismissed or has moved on: the server refuses to retry its task.
+    const reviewClosed = closedReviews.has(task.id);
     const message = typeof task.checkpoint.message === "string" ? task.checkpoint.message : null;
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
     const children = evaluationsByParent.get(task.id) ?? [];
@@ -136,15 +140,16 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
       <div className="between"><strong>{taskTitle(task.kind)}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
+      {task.snapshotId && evaluatedRoles[task.snapshotId] && <p className="small">{evaluatedRoles[task.snapshotId]}</p>}
       {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
-      {skippedLabel && <p className="small">{skippedLabel}</p>}
+      {skippedLabel && <p className="small"><PlaceText text={skippedLabel} /></p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : seenTaskIds.includes(task.id) ? `The ${workerName(task.executor)} worker is connected but has not taken this task.` : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
       {requestDismissed && <p className="small muted">Request dismissed</p>}
       {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}
       {message && <p className="small">{message}</p>}
-      {task.lastError && <p className="error small">{task.lastError}</p>}
+      {task.lastError && <p className="error small"><PlaceText text={task.lastError} /></p>}
       {children.length > 0 && <div className="small">{evaluationsPending(children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length)} · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}
       {partial && <div className="notice warn small"><strong>{hasIncompleteLinkedinCoverage(task) ? "LinkedIn coverage is incomplete." : "Search coverage is incomplete."}</strong>{coverage.map((line) => <div key={line}>{line}</div>)}</div>}
       {summary && <Markdown className="reader small" content={summary} />}
@@ -154,7 +159,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
         {task.status === "queued" && choices.length === 1 && task.executor !== choices[0] && <SaveForm action={controlAgentTask} label={`Assign to ${EXECUTOR_SHORT[choices[0]]}`} pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><input type="hidden" name="executor" value={choices[0]} /></SaveForm>}
         {task.status === "queued" && choices.length > 1 && <SaveForm action={controlAgentTask} label="Assign" pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><label className="sr-only" htmlFor={`executor-${task.id}`}>Executor</label><Select className="field-sm" name="executor" id={`executor-${task.id}`} defaultValue={supportedExecutor(task.executor, choices) === "unassigned" ? choices[0] : supportedExecutor(task.executor, choices)}>{choices.map((executor) => <option value={executor} key={executor}>{EXECUTOR_SHORT[executor]}</option>)}</Select></SaveForm>}
         {active && <SaveForm action={controlAgentTask} label="Cancel" pendingLabel="Cancelling…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="cancel" /></SaveForm>}
-        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && task.kind !== "linkedin_signin" && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
+        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && !reviewClosed && task.kind !== "linkedin_signin" && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
       </div>
     </article>;
   })}</div>;

@@ -3,7 +3,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CircleCheck, CirclePause, LoaderCircle, MessageCircleWarning, RotateCcw, TriangleAlert, Undo2 } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
-import { SearchNow } from "@/components/search-now";
 import { TaskRefresh } from "@/components/task-refresh";
 import { ProposalForm } from "@/components/search-review/proposal-form";
 import { QuestionsForm } from "@/components/search-review/questions-form";
@@ -12,7 +11,7 @@ import { ReviewMessage } from "@/components/search-review/review-rows";
 import { StartReviewForm } from "@/components/search-review/start-review-form";
 import { dismissSearchReview, retrySearchReview, undoSearchReview } from "@/lib/actions";
 import { formatRelativeStartTime } from "@/lib/assistant-status";
-import { getAppTimeZone, isAssistantResumable, isSearchQueued } from "@/lib/data";
+import { getAppTimeZone, isAssistantResumable } from "@/lib/data";
 import { appliedLabel } from "@/lib/search-review";
 import { getSearchReviewView } from "@/lib/search-review-store";
 import { getWorkspace } from "@/lib/workspace";
@@ -26,15 +25,16 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
   const view = hasDatabase() ? await getSearchReviewView(id) : null;
   if (!view) notFound();
   // A paused assistant is resumed on Activity only while its status row offers Resume (a usage limit); otherwise in Operator.
-  const [workspace, timeZone, searchQueued, resumeInActivity] = await Promise.all([getWorkspace(), getAppTimeZone(), view.display === "applied" ? isSearchQueued() : Promise.resolve(false), view.display === "paused" && view.pausedAtUsageLimit ? isAssistantResumable() : Promise.resolve(false)]);
+  const [workspace, timeZone, resumeInActivity] = await Promise.all([getWorkspace(), getAppTimeZone(), view.display === "paused" && view.pausedAtUsageLimit ? isAssistantResumable() : Promise.resolve(false)]);
   const label = workspace.assistantLabel.trim() || "Assistant";
   const started = view.taskStartedAt ? `Started ${formatRelativeStartTime(view.taskStartedAt, new Date(), timeZone)} · usually under 2 minutes` : "Usually under 2 minutes";
   const answersKept = view.phase === "proposal" ? "Your answers are kept." : null;
-  const waiting = ["preparing_questions", "drafting", "paused"].includes(view.display);
+  const waiting = ["preparing_questions", "drafting", "paused", "interrupted"].includes(view.display);
+  const working = view.display === "preparing_questions" || view.display === "drafting";
 
   return <>
     <AppBar title="Search review" back="/settings?tab=search" />
-    <TaskRefresh active={waiting} intervalMs={waiting && view.display !== "paused" ? 5_000 : 30_000} />
+    <TaskRefresh active={waiting} intervalMs={working ? 5_000 : 30_000} />
     <div className="review-page">
       {view.display === "preparing_questions" && <ReviewMessage icon={<LoaderCircle aria-hidden />} tone="st-brand" spin title={`${label} is preparing questions`} meta={started}>
         <p className="small muted">You can leave this page. You’ll also find the questions on Home under Needs you.</p>
@@ -50,7 +50,7 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
 
       {view.display === "applied" && <ReviewMessage icon={<CircleCheck aria-hidden />} tone="st-good" title={appliedLabel(view.appliedCount)} meta={view.undoAvailable ? undefined : "Your settings changed since, so Undo is no longer available."}>
         <div className="cluster">
-          <SearchNow queued={searchQueued} />
+          <Link className="btn btn-secondary btn-sm" href="/activity">Open Activity</Link>
           {view.undoAvailable && <ReviewButtonForm action={undoSearchReview} reviewId={view.id} pendingLabel="Undoing…"><Undo2 aria-hidden />Undo</ReviewButtonForm>}
         </div>
       </ReviewMessage>}
@@ -71,6 +71,13 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
         <p className="small muted">{resumeInActivity ? `Resume ${label} in Activity. The review then carries on by itself.` : `When ${label} is back, resume it in Operator, then retry here.`}{answersKept ? ` ${answersKept}` : ""}</p>
         <div className="cluster" style={{ marginTop: 10 }}>
           {resumeInActivity ? <Link className="btn btn-secondary btn-sm" href="/activity">Open Activity</Link> : <Link className="btn btn-secondary btn-sm" href="/operator">Open Operator</Link>}
+          <ReviewButtonForm action={dismissSearchReview} reviewId={view.id}>Dismiss review</ReviewButtonForm>
+        </div>
+      </ReviewMessage>}
+
+      {view.display === "interrupted" && <ReviewMessage icon={<CirclePause aria-hidden />} tone="st-warn" title={`${label} stopped responding`} meta="The review waits until it is back.">
+        {answersKept && <p className="small muted">{answersKept}</p>}
+        <div className="cluster" style={{ marginTop: answersKept ? 10 : 0 }}>
           <ReviewButtonForm action={dismissSearchReview} reviewId={view.id}>Dismiss review</ReviewButtonForm>
         </div>
       </ReviewMessage>}
