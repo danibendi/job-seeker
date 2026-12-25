@@ -7,7 +7,7 @@ import { answerHref, revealAnswer, revealAnswerNextFrame } from '@/lib/answer-li
 
 // A tap on an answer's notification opens the role's page at that answer, opened (DEV-121).
 
-function page(href: string, entries: Record<string, { top: number; details?: { open: boolean } }>) {
+function page(href: string, entries: Record<string, { top: number; details?: { open: boolean }; hidden?: boolean }>) {
   const replaced: string[] = [];
   const scrolled: number[] = [];
   const win = {
@@ -19,7 +19,7 @@ function page(href: string, entries: Record<string, { top: number; details?: { o
   const doc = {
     getElementById: (id: string) => {
       const entry = entries[id];
-      return entry ? { getBoundingClientRect: () => ({ top: entry.top }), querySelector: () => entry.details ?? null } : null;
+      return entry ? { getBoundingClientRect: () => ({ top: entry.top }), querySelector: () => entry.details ?? null, set hidden(value: boolean) { entry.hidden = value; } } : null;
     },
     querySelector: (selector: string) => (selector === '.appbar' ? { getBoundingClientRect: () => ({ height: 60 }) } : null),
   };
@@ -76,6 +76,19 @@ describe('the address of an answer', () => {
     expect(details.open).toBe(true);
     callOff();
     expect(cancelled).toEqual([1]);
+  });
+
+  it('keeps a question older than the list shows on the page, hidden, and shows it when the address names it', () => {
+    const created = new Date('2026-01-02T10:00:00Z');
+    const requests = ['r1', 'r2', 'r3'].map((id) => ({ id, text: `Question ${id}`, status: 'answered' as const, responseMd: 'Yes.', errorMd: null, createdAt: created, answeredAt: created }));
+    const html = renderToStaticMarkup(<QaList requests={requests} limit={2} />);
+    expect(html).toContain('<div class="qa-item" id="answer-r2">');
+    expect(html).toContain('<div class="qa-item" id="answer-r3" hidden="">');
+    const entry = { top: 2400, details: { open: false }, hidden: true };
+    const { win, doc } = page('https://app.example/jobs/j1?answer=r3', { 'answer-r3': entry });
+    expect(revealAnswer(win, doc)).toBe(true);
+    expect(entry.hidden).toBe(false);
+    expect(entry.details.open).toBe(true);
   });
 
   it('gives every question on a role page the id its address points to, with answers closed', () => {
