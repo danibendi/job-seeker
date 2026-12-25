@@ -154,6 +154,28 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     });
   }
 
+  // DEV-220: the phone's proposed-changes button must not be on show before it works. Hold the
+  // page's scripts back, as a slow connection does, then let them through and tap once.
+  if (hasTouch) await test.step("Proposed changes opens with one tap on a slow page", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const scripts = "**/_next/static/**/*.js";
+    await page.route(scripts, async (route) => { await held; await route.continue(); });
+    try {
+      await page.goto("/cv?tailoring=00000006-0000-4000-8000-000000000001", { waitUntil: "commit" });
+      await expect(heading("CV for Northstar Loom Labs")).toBeVisible(clickDeadline);
+      const review = page.getByRole("button", { name: "Review 3 proposed changes", exact: true });
+      await expect(page.locator(".only-mobile .skeleton")).toBeVisible(clickDeadline);
+      await expect(review).toHaveCount(0);
+      release();
+      await review.tap(clickDeadline);
+      await expect(page.getByRole("dialog", { name: "Changes for Northstar Loom Labs" })).toBeVisible(clickDeadline);
+    } finally {
+      release();
+      await page.unroute(scripts);
+    }
+  });
+
   // Retry queues work. Keep it after the navigation checks so the Activity
   // refresh that can follow a queued task cannot rescue a stalled click.
   await openActivity("requests");
