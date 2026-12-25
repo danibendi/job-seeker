@@ -60,6 +60,7 @@ import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
 import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
 import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
+import { historyClock, timeAfter } from "@/lib/history-clock";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -148,7 +149,7 @@ export async function addFeedback(form: FormData): Promise<DecisionResult | null
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
     // Timed after the lock, so a posting opened while this waited is older than this decision.
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     // Only roles still to review: a stale view must not overwrite a move made elsewhere.
     if (current.triagedAt || current.status !== "sourced") return null;
     const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
@@ -196,7 +197,7 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionResult 
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
     // Timed after the lock, so a posting opened while this waited is older than this decision.
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
     // Each answer names the opening it answers, so an older tab cannot answer a newer opening.
     if (!prompt || prompt.openedAt.toISOString() !== openedAt) throw new Error("This question no longer applies");
@@ -281,7 +282,7 @@ export async function moveJob(form: FormData) {
   await getDb().transaction(async (tx) => {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     if (current.status === toStatus) {
       if (toStatus !== "sourced" || Boolean(current.triagedAt) === triaged) return;
       await tx.update(jobs).set({ triagedAt: triaged ? now : null }).where(eq(jobs.id, jobId));
@@ -292,7 +293,7 @@ export async function moveJob(form: FormData) {
     }
     if (!canTransitionJob(current.status, toStatus)) throw new Error(`Cannot move a job from ${current.status} to ${toStatus}. Available: ${availableJobTransitions(current.status).join(", ") || "none"}`);
     await tx.update(jobs).set({ status: toStatus, statusChangedAt: now, ...(toStatus === "sourced" ? { triagedAt: triaged ? now : null } : {}) }).where(eq(jobs.id, jobId));
-    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus, note, fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus, note, fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     const payload: Record<string, unknown> = { job_id: jobId, from_status: current.status, to_status: toStatus, note };
     if (toStatus === "sourced") payload.saved_for_later = triaged;
     if (toStatus === "applied") {
@@ -315,13 +316,13 @@ export async function undoLastJobMove(form: FormData) {
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
     // Undoing Bring back would archive the role without its Closed reason, hiding it everywhere.
     if (latest.fromStatus === "archived") throw new Error("This move cannot be undone; move the role instead");
-    const now = new Date();
+    const now = timeAfter(latest.createdAt, new Date());
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
     // Undoing a posting check's move is a Bring back: the check never moves the role again.
     const posting = current.postingMovedReason ? { postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now } : {};
     await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage, ...posting }).where(eq(jobs.id, jobId));
-    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: latest.fromStatus, note: "Undid the previous status move", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: latest.fromStatus, note: "Undid the previous status move", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: latest.fromStatus, undo: true }, `Undid the move to ${current.status}.`, jobId);
   });
   revalidatePath("/");
@@ -339,11 +340,11 @@ export async function bringBackJob(form: FormData) {
     if (!isPostingMoved(current)) throw new Error("This role was not moved by a posting check");
     const [move] = await tx.select().from(jobStatusHistory).where(and(eq(jobStatusHistory.jobId, jobId), eq(jobStatusHistory.toStatus, "archived"), eq(jobStatusHistory.actor, "system"))).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     const restored = move?.fromStatus === "to_apply" ? "to_apply" as const : "sourced" as const;
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     // As with undo: put it back in the bucket it came from (to review, or saved for later).
     const triage = move?.fromTriaged == null ? {} : { triagedAt: move.fromTriaged ? current.triagedAt ?? now : null };
     await tx.update(jobs).set({ status: restored, statusChangedAt: now, postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now, ...triage }).where(eq(jobs.id, jobId));
-    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: "archived", toStatus: restored, note: "Brought back", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: "archived", toStatus: restored, note: "Brought back", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     await emitOwnerEvent(tx, "job_brought_back", { job_id: jobId, to_status: restored, moved_reason: current.postingMovedReason }, "Brought this role back from Closed.", jobId);
   });
   revalidatePath("/");
@@ -686,13 +687,15 @@ export async function recordRejection(form: FormData) {
   await getDb().transaction(async (tx) => {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
+    // Timed with the role's row locked: a history entry dated by the transaction's start could sort before a move that finished first.
+    const now = await historyClock(tx, jobId);
     await tx.insert(rejections).values({ jobId, occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded }).onConflictDoUpdate({
       target: rejections.jobId,
-      set: { occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded, updatedAt: new Date() },
+      set: { occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded, updatedAt: now },
     });
     if (current.status !== "rejected") {
       await tx.update(jobs).set({ status: "rejected", statusChangedAt: occurredAt }).where(eq(jobs.id, jobId));
-      await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: "rejected", note: reasonDetail || "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+      await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: "rejected", note: reasonDetail || "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     }
     await emitOwnerEvent(tx, "rejection_recorded", { job_id: jobId, occurred_at: occurredAt.toISOString(), stage, reason_category: reasonCategory, reason_detail: reasonDetail, learning_md: learningMd, response_needed: responseNeeded }, "Recorded a rejection and its learning.", jobId);
   });
