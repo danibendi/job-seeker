@@ -157,7 +157,8 @@ npm run setup -- \
 
 Split the generated values into the files expected by the renderer. The setup
 file uses dotenv escaping and is not safe to source as shell. This Node command
-uses the repository's own parser and never prints a value:
+uses the repository's own parser, reads only the file (not variables exported in
+your shell), and never prints a value:
 
 ```sh
 node --input-type=module <<'NODE'
@@ -165,7 +166,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnvFile } from "./scripts/lib/env-file.mjs";
 const directory = "/protected/job-seeker/secrets";
-const values = parseEnvFile(await readFile(join(directory, "bootstrap.env"), "utf8"));
+const values = parseEnvFile(await readFile(join(directory, "bootstrap.env"), "utf8"), { env: {} });
 for (const [name, file] of [
   ["AUTH_PASSWORD_HASH", "auth-password-hash"],
   ["SESSION_SECRET", "session-secret"],
@@ -434,8 +435,9 @@ configuration only. They do not prove network authentication or a completed task
 
 ## 6. Exercise one real task, then enable the clock
 
-In **Settings → Schedule and execution**, set **Searches and questions** to
-**Hermes** and save it. Keep the recurring schedule disabled and leave discovery
+In **More → Operator → Setup**, set **Searches and questions** to
+**Hermes** and save it. Setup offers Hermes because the rendered app environment
+sets `COMPASS_SELECTABLE_EXECUTORS=hermes`; without it, only Codex is offered. Keep the recurring schedule disabled and leave discovery
 sources disabled for this first question. The fresh default is **Choose later —
 keep queued**; a Hermes worker cannot claim an unassigned question.
 

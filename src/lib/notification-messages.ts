@@ -31,7 +31,8 @@ export type ComposedNotification = { category: NotificationCategory; title: stri
 export type FoundRole = { id: string; title: string; company: string; fitScore: number | null };
 
 export const TEST_NOTIFICATION: ComposedNotification = { category: "test", title: "Notifications work", body: null, url: "/settings?tab=notifications" };
-const ACTIVITY_TASKS = "/activity?tab=tasks";
+/** Tasks, with Retry and the worker pauses, are on the Operator page. */
+const OPERATOR_TASKS = "/operator";
 
 function plural(count: number, one: string, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;
@@ -128,18 +129,24 @@ const WAITING_TITLES: Record<string, string> = { search: "A search needs you", q
 
 export function failedTaskNotification(kind: string, error: string): ComposedNotification {
   const reason = firstLine(error);
-  return { category: "problem", title: FAILED_TITLES[kind] ?? FAILED_TITLES.search, body: reason ? clip(reason, 160) : null, url: ACTIVITY_TASKS };
+  return { category: "problem", title: FAILED_TITLES[kind] ?? FAILED_TITLES.search, body: reason ? clip(reason, 160) : null, url: OPERATOR_TASKS };
 }
 
 export function waitingTaskNotification(kind: string, message: string, linkedinSignIn: boolean): ComposedNotification {
-  if (linkedinSignIn) return { category: "problem", title: "LinkedIn needs you to sign in again", body: "Sign in, then retry the search in Activity.", url: ACTIVITY_TASKS };
+  if (linkedinSignIn) return { category: "problem", title: "LinkedIn needs you to sign in again", body: "Sign in, then retry the search in Operator.", url: OPERATOR_TASKS };
   const reason = firstLine(message);
-  return { category: "problem", title: WAITING_TITLES[kind] ?? WAITING_TITLES.search, body: reason ? clip(reason, 160) : "Open Activity to continue it.", url: ACTIVITY_TASKS };
+  return { category: "problem", title: WAITING_TITLES[kind] ?? WAITING_TITLES.search, body: reason ? clip(reason, 160) : "Open Operator to continue it.", url: OPERATOR_TASKS };
 }
 
-export function pausedWorkerNotification(assistantLabel: string, reason: string): ComposedNotification {
+/**
+ * `resumeInActivity`: Activity's status row offers Resume for this pause. It does
+ * so only for a usage limit that holds the assistant; any other pause, and a
+ * usage limit on a worker whose work others still run, is resumed on the Operator page.
+ */
+export function pausedWorkerNotification(assistantLabel: string, reason: string, resumeInActivity: boolean): ComposedNotification {
   const why = reason === "usage_limit" ? "Usage limit reached." : reason === "login_required" ? "Its sign-in expired." : "It needs attention.";
-  return { category: "problem", title: clip(`${assistantLabel || "Assistant"} is paused`, 120), body: `${why} Resume it in Activity.`, url: ACTIVITY_TASKS };
+  const where = reason === "usage_limit" && resumeInActivity ? { name: "Activity", url: "/activity" } : { name: "Operator", url: OPERATOR_TASKS };
+  return { category: "problem", title: clip(`${assistantLabel || "Assistant"} is paused`, 120), body: `${why} Resume it in ${where.name}.`, url: where.url };
 }
 
 /**

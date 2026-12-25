@@ -162,6 +162,17 @@ export const feedback = pgTable("feedback", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index("feedback_job_idx").on(table.jobId)]);
 
+/**
+ * The owner's latest opening of a role's original posting, so Home can ask
+ * "Did you apply?". Kept off the role's timeline and the event outbox.
+ */
+export const jobPostingOpens = pgTable("job_posting_opens", {
+  jobId: uuid("job_id").primaryKey().references(() => jobs.id, { onDelete: "cascade" }),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+  /** When the owner answered the question; it asks again only after a later opening. */
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+});
+
 export const cvTailorings = pgTable("cv_tailorings", {
   id: uuid("id").primaryKey().defaultRandom(),
   jobId: uuid("job_id").notNull().references(() => jobs.id, { onDelete: "cascade" }),

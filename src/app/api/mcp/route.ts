@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -40,6 +40,10 @@ import { MAX_OWNER_MCP_BODY_BYTES, toolInputLimit } from "@/lib/mcp-limits";
 import { makeDedupeKey } from "@/lib/format";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { aggregateFeedbackReasons } from "@/lib/feedback-summary";
+import { countApplicationsByWeek, isoWeekStart } from "@/lib/data-extra";
+import { getAppTimeZone } from "@/lib/data";
+import { startOfWeek } from "@/lib/time";
+import { addDays, targetForWeek } from "@/lib/weekly-progress";
 import { availableJobTransitions, canTransitionJob } from "@/lib/job-workflow";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { loadEffectiveSearchPolicy } from "@/lib/search-settings-store";
@@ -273,7 +277,7 @@ const handler = createMcpHandler((server) => {
   }, async (input) => {
     const db = getDb();
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       if (!canTransitionJob(current.status, input.status)) {
         if (current.status === input.status) return;
@@ -451,7 +455,7 @@ const handler = createMcpHandler((server) => {
     inputSchema: z.object({ limit: z.number().int().min(1).max(100).default(20) }),
   }, async ({ limit }) => {
     const db = getDb();
-    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt)).limit(limit);
+    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt), asc(eventsOutbox.id)).limit(limit);
     if (!rows.length) return result({ events: [] });
     const claimedAt = new Date();
     await db.update(eventsOutbox).set({ claimedAt }).where(and(inArray(eventsOutbox.id, rows.map((row) => row.id)), isNull(eventsOutbox.ackedAt)));
@@ -576,7 +580,7 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_feedback_summary", {
     title: "Get feedback summary",
-    description: "Aggregate the owner's verdicts and reason taxonomy; repeated reasons are the search learning signal.",
+    description: "Aggregate the owner's verdicts and pass reasons, as shown in Insights. Managed searches do not read these reasons.",
     inputSchema: z.object({ since: z.string().optional() }),
   }, async (input) => {
     const since = optionalDate(input.since) ?? new Date(0);
@@ -631,7 +635,7 @@ const handler = createMcpHandler((server) => {
     const db = getDb();
     const occurredAt = new Date(input.occurred_at);
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       await tx.insert(rejections).values({ jobId: input.job_id, occurredAt, stage: input.stage, reasonCategory: input.reason_category, reasonDetail: input.reason_detail, learningMd: input.learning_md, responseNeeded: input.response_needed }).onConflictDoUpdate({
         target: rejections.jobId,
@@ -792,17 +796,20 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_metrics", {
     title: "Get metrics",
-    description: "Return funnel and target metrics for a week or the current week.",
-    inputSchema: z.object({ week: z.string().optional() }),
+    description: "Return applications, targets and feedback for a week (a yyyy-mm-dd date from 2000-01-01 to 2999-12-31, normalised to its Monday in the workspace time zone) or the current week, as Insights shows them, plus the funnel. funnel counts all jobs by their current status now; it is not historical for the requested week. applications_target is the applications goal in force (null when none or 0). target is the stored weekly target row in force, including conversationsTarget; its applicationsTarget may be 0, which means no applications goal.",
+    inputSchema: z.object({ week: z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2999-12-31", "Week must fall between 2000 and 2999.").optional() }),
   }, async (input) => {
-    const week = input.week ?? new Date(Date.now() - ((new Date().getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+    const timeZone = await getAppTimeZone();
+    const week = input.week ? startOfWeek(new Date(`${input.week}T12:00:00Z`), "UTC") : startOfWeek(new Date(), timeZone);
+    const end = addDays(week, 7);
     const db = getDb();
-    const [funnel, target, feedbackMix] = await Promise.all([
+    const [funnel, targets, applications, feedbackMix] = await Promise.all([
       db.select({ status: jobs.status, count: sql<number>`count(*)::int` }).from(jobs).groupBy(jobs.status),
-      db.select().from(weeklyTargets).where(eq(weeklyTargets.weekStart, week)).limit(1),
-      db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(gte(feedback.createdAt, new Date(`${week}T00:00:00Z`))).groupBy(feedback.verdict),
+      db.select({ id: weeklyTargets.id, weekStart: isoWeekStart, applicationsTarget: weeklyTargets.applicationsTarget, conversationsTarget: weeklyTargets.conversationsTarget }).from(weeklyTargets).where(lte(weeklyTargets.weekStart, week)).orderBy(desc(weeklyTargets.weekStart)).limit(1),
+      countApplicationsByWeek(db, week, end, timeZone),
+      db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(and(gte(feedback.createdAt, sql`(${week}::date::timestamp at time zone ${timeZone})`), lt(feedback.createdAt, sql`(${end}::date::timestamp at time zone ${timeZone})`))).groupBy(feedback.verdict),
     ]);
-    return result({ week, target: target[0] ?? null, funnel, feedback: feedbackMix });
+    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] ?? null, funnel, feedback: feedbackMix });
   });
 }, { serverInfo: { name: "jobhunt", version: "1.0.0" }, ...toolInputLimit });
 

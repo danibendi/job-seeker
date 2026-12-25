@@ -3,8 +3,6 @@ import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
 import { SaveForm } from "@/components/save-form";
 import { LocationsForm } from "@/components/settings/locations-form";
-import { ExecutionForm } from "@/components/settings/execution-form";
-import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { ScheduleForm } from "@/components/settings/schedule-form";
 import { TokenField } from "@/components/settings/token-field";
 import { NotificationsTab } from "@/components/settings/notifications-tab";
@@ -43,11 +41,11 @@ const NOTIFICATION_SWITCHES = [
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const requested = (await searchParams).tab;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
-  const [{ settings, preferences, target, timeZone }, searchQueued, execution] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false), tab === "schedule" ? getAgentExecutionSettings() : Promise.resolve(null)]);
+  const [{ settings, preferences, target, timeZone }, searchQueued] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false)]);
 
   return <>
     <AppBar title="Settings" back="/more" />
-    <div className="scroller settings-tabs" role="tablist" aria-label="Section">{TABS.map((option) => <Link key={option.id} role="tab" aria-selected={tab === option.id} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "general" ? "/settings" : `/settings?tab=${option.id}`}>{option.label}</Link>)}</div>
+    <nav className="scroller settings-tabs" aria-label="Section">{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "general" ? "/settings" : `/settings?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
     {tab === "general" && <SaveForm action={saveGeneralSettings} className="card card-pad settings-card">
       <h2>General</h2>
@@ -75,7 +73,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "locations" && <LocationsForm locations={settings.locations} workModes={settings.workModes} remote={settings.remote} />}
 
-    {tab === "schedule" && <div className="stack"><ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} searchQueued={searchQueued} />{execution && <ExecutionForm settings={execution} />}</div>}
+    {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} searchQueued={searchQueued} />}
 
     {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")}>
       <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
