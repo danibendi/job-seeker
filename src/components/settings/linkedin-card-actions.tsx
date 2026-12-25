@@ -37,6 +37,29 @@ function useRefreshAfterAction() {
   }, [router]);
 }
 
+/** Just after the last follow-up refresh: by then the card has changed, or it is not going to. */
+const HOLD_AFTER_SUCCESS_MS = FOLLOW_UP_MS[FOLLOW_UP_MS.length - 1] + 1_000;
+
+/**
+ * Pending state for a button whose action changes the card. The action answers in a few
+ * milliseconds but the card changes about a second later, and a button back on its own label in
+ * between made the tap look lost. So after a successful action the button stays pending until the
+ * card changes (and the button unmounts) or {@link HOLD_AFTER_SUCCESS_MS} pass; after an error it
+ * goes back at once.
+ */
+function usePendingUntilCardChanges() {
+  const [pending, setPending] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, []);
+  const holdAfterSuccess = useCallback(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => { timer.current = null; setPending(false); }, HOLD_AFTER_SUCCESS_MS);
+  }, []);
+  return { pending, setPending, holdAfterSuccess };
+}
+
 /**
  * Connect, Sign in again and Try again all start a new hosted sign-in. Pending is plain state, as in
  * Search now, not a transition: inside a transition the refresh was held back with the action and the
@@ -44,20 +67,21 @@ function useRefreshAfterAction() {
  */
 export function LinkedinStartButton({ label, className }: { label: string; className: string }) {
   const refresh = useRefreshAfterAction();
-  const [pending, setPending] = useState(false);
+  const { pending, setPending, holdAfterSuccess } = usePendingUntilCardChanges();
   const [error, setError] = useState("");
   return <>
     <Button type="button" className={className} disabled={pending} aria-disabled={pending} onClick={async () => {
       setError("");
       setPending(true);
+      let held = false;
       try {
         const result = await connectLinkedin();
         if (result.error) setError(result.error);
-        else refresh();
+        else { refresh(); holdAfterSuccess(); held = true; }
       } catch {
         setError("That did not start. Please retry.");
       } finally {
-        setPending(false);
+        if (!held) setPending(false);
       }
     }}>{pending ? "Starting…" : label}</Button>
     {error && <span role="status" className="status bad">{error}</span>}
@@ -66,19 +90,22 @@ export function LinkedinStartButton({ label, className }: { label: string; class
 
 export function LinkedinCancelButton({ taskId }: { taskId: string }) {
   const refresh = useRefreshAfterAction();
-  const [pending, setPending] = useState(false);
+  const { pending, setPending, holdAfterSuccess } = usePendingUntilCardChanges();
   const [error, setError] = useState("");
   return <>
     <Button type="button" className="btn-secondary" disabled={pending} aria-disabled={pending} onClick={async () => {
       setError("");
       setPending(true);
+      let held = false;
       try {
         await cancelLinkedinConnect(taskId);
         refresh();
+        holdAfterSuccess();
+        held = true;
       } catch {
         setError("That did not cancel. Please retry.");
       } finally {
-        setPending(false);
+        if (!held) setPending(false);
       }
     }}>{pending ? "Cancelling…" : "Cancel"}</Button>
     {error && <span role="status" className="status bad">{error}</span>}
