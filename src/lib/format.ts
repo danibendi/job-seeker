@@ -71,7 +71,7 @@ export function makeDedupeKey(company: string, title: string, location?: string 
 
 export function fitBand(score: number | null | undefined) {
   if (score == null) return "Awaiting analysis";
-  if (score >= 80) return "Apply now";
+  if (score >= 80) return "Strong fit";
   if (score >= 60) return "Worth a review";
   if (score >= 40) return "Possible with caveats";
   return "Low fit";
