@@ -5,7 +5,7 @@ import { getDb, hasDatabase } from "@/db";
 import { activityLog, agentTasks, eventsOutbox, jobs, jobStatusHistory, type PostingCheckResult, type PostingMoveReason } from "@/db/schema";
 import { getAppTimeZone } from "@/lib/data";
 import { checkPostingStillOpen } from "@/lib/public-source-fetch";
-import { POSTING_CHECK_CLAIM_MS, POSTING_CHECK_STATUSES, POSTING_NOT_SEEN_MOVE_DAYS, postingCheckDue, postingMoveReason, type PostingFields } from "@/lib/posting-status";
+import { POSTING_CHECK_CLAIM_MS, POSTING_CHECK_STATUSES, POSTING_NOT_SEEN_MOVE_DAYS, TRIMMED_CHARACTERS, postingCheckDue, postingMoveReason, type PostingFields } from "@/lib/posting-status";
 import { historyClock } from "@/lib/history-clock";
 
 /** Stay well inside a 60-second serverless limit: no new step starts after this, and each fetch stops at 10 s. */
@@ -41,7 +41,9 @@ type Options = {
   startedAt?: number;
 };
 
-const linkedinSql = sql`(lower(${jobs.source}) = 'linkedin' or ${jobs.url} ~* '^https?://([^/]*\\.)?linkedin\\.com([/:?#]|$)')`;
+/** A role's source as isLinkedinPosting and isOwnerAddedRole read it. A role the helpers exclude must not be selected here: it would keep a place in every run and never be checked. */
+const sourceSql = sql`lower(btrim(${jobs.source}, ${TRIMMED_CHARACTERS}))`;
+const linkedinSql = sql`(${sourceSql} = 'linkedin' or ${jobs.url} ~* '^https?://([^/]*\\.)?linkedin\\.com([/:?#]|$)')`;
 const checkedBeforeTodaySql = (timeZone: string, now: Date) => sql`(${jobs.postingCheckedAt} is null or (${jobs.postingCheckedAt} at time zone ${timeZone})::date < (${now.toISOString()}::timestamptz at time zone ${timeZone})::date)`;
 
 /**
@@ -167,7 +169,7 @@ export async function recheckSavedPostings(options: Options = {}): Promise<Posti
       .where(and(
         inArray(jobs.status, [...POSTING_CHECK_STATUSES]),
         sql`((not ${linkedinSql} and ${checkedBeforeTodaySql(timeZone, now)})
-          or (${jobs.postingBroughtBackAt} is null and lower(${jobs.source}) <> 'manual' and coalesce(${jobs.postingSeenOpenAt}, ${jobs.discoveredAt}) <= ${ageCutoff.toISOString()}::timestamptz))`,
+          or (${jobs.postingBroughtBackAt} is null and ${sourceSql} <> 'manual' and coalesce(${jobs.postingSeenOpenAt}, ${jobs.discoveredAt}) <= ${ageCutoff.toISOString()}::timestamptz))`,
       ))
       .orderBy(sql`${jobs.postingCheckedAt} asc nulls first`, asc(jobs.discoveredAt))
       .limit(MAX_ROLES_PER_RUN);
