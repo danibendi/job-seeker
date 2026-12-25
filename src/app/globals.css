@@ -657,6 +657,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .dtext .drop { background: var(--bad-soft); color: var(--bad-ink); }
 .dtext .drop s { text-decoration-thickness: 1px; }
 .dtext .add { background: var(--good-soft); color: var(--good-ink); }
+.dtext .keep { background: var(--neutral-soft); color: var(--ink); }
 .dtext .none { background: var(--neutral-soft); color: var(--neutral-ink); }
 .proposal .dec { margin-top: 10px; }
 .proposal .dec .btn svg { width: 15px; height: 15px; }
