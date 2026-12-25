@@ -1,5 +1,6 @@
 import { formatShortDate } from "./format";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinLookbackDays } from "./linkedin-connection-state";
+import { paceFromTask } from "./linkedin-pacing";
 
 // Every line the app shows about what a search read on LinkedIn, or why it
 // left LinkedIn out, is worded here and nowhere else.
@@ -50,6 +51,9 @@ export function linkedinSkippedLabel(linkedinSkipped: unknown, detail?: unknown,
   if (linkedinSkipped === "daily_done") return "LinkedIn skipped: today's reading is done.";
   if (linkedinSkipped === "busy") return "LinkedIn skipped: a LinkedIn reading is already running.";
   if (linkedinSkipped === "outside_hours") return "LinkedIn skipped: outside its reading hours.";
+  if (linkedinSkipped === "month_spent") return "LinkedIn skipped: this month's LinkedIn budget is used up.";
+  // A planned reading that waited past its day, or whose schedule or source was switched off meanwhile.
+  if (linkedinSkipped === "plan_changed") return "LinkedIn skipped: this reading is no longer planned.";
   const info = record(detail);
   if (linkedinSkipped === "read_recently") {
     const hours = typeof info?.hours === "number" && Number.isInteger(info.hours) && info.hours >= 1 && info.hours <= 24 ? info.hours : null;
@@ -73,4 +77,25 @@ export function linkedinSkippedLabel(linkedinSkipped: unknown, detail?: unknown,
  */
 export function linkedinSkippedNote(search: { status: string; linkedinSkipped: unknown; linkedinSkippedDetail?: unknown }, timeZone?: string) {
   return search.status === "queued" ? null : linkedinSkippedLabel(search.linkedinSkipped, search.linkedinSkippedDetail, timeZone);
+}
+
+function counted(count: number, one: string) {
+  return `${count} ${one}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * What one LinkedIn reading did and cost, for the operator's task list: pages
+ * opened, minutes, and the megabytes and US dollars the browser provider
+ * reported for it. Null for a task whose current attempt reported no reading.
+ */
+export function linkedinReadingLine(task: { result?: unknown; checkpoint?: unknown; attemptCount: number }) {
+  const reading = paceFromTask(task.result, task.checkpoint, task.attemptCount);
+  if (!reading || reading.resultPages === null || reading.jobPages === null) return null;
+  const parts = [counted(reading.resultPages, "result page"), counted(reading.jobPages, "job page")];
+  if (reading.seconds !== null) parts.push(reading.seconds < 60 ? "under 1 min" : `${Math.round(reading.seconds / 60)} min`);
+  if (reading.trafficMb !== null && reading.costUsd !== null) {
+    const dollars = reading.costUsd > 0 && reading.costUsd < 0.005 ? "under $0.01" : `$${reading.costUsd.toFixed(2)}`;
+    parts.push(`${Number(reading.trafficMb.toFixed(1))} MB`, dollars);
+  } else parts.push("size and cost not reported");
+  return `LinkedIn reading: ${parts.join(", ")}.`;
 }

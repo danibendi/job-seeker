@@ -16,7 +16,7 @@ import { retryRequest } from "@/lib/actions";
 import { getActivityData } from "@/lib/data";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -67,7 +67,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   // slowly.
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
   const hasAssistant = assistantStatus.state !== "none";
-  const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
+  // A LinkedIn reading the app planned itself never hides Search now.
+  const searchQueued = data.requests.some(({ request }) => ownerSearchInProgress(request));
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }

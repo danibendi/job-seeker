@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_EVALUATIONS, formatSearchWhen, searchListLength, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
+import { NO_EVALUATIONS, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
 
 const now = new Date("2026-11-29T15:00:00Z");
 const task = (overrides: Partial<SearchRowTask> = {}): SearchRowTask => ({
@@ -45,5 +45,17 @@ describe("Activity search rows", () => {
     expect(searchListLength("33")).toBe(40);
     expect(searchListLength("-5")).toBe(20);
     expect(searchListLength("100000")).toBe(500);
+  });
+
+  it("hides Search now for a search the owner waits for, never for a reading the app planned", () => {
+    expect(ownerSearchInProgress({ purpose: "search_now", status: "open", payload: {} })).toBe(true);
+    expect(ownerSearchInProgress({ purpose: "scheduled_search", status: "in_progress", payload: null })).toBe(true);
+    // The planned LinkedIn reading may wait hours for its drawn start.
+    expect(ownerSearchInProgress({ purpose: "scheduled_search", status: "open", payload: { linkedinSitting: true } })).toBe(false);
+    expect(ownerSearchInProgress({ purpose: "scheduled_search", status: "in_progress", payload: { linkedinSitting: true } })).toBe(false);
+    // Only the exact marker the app writes counts.
+    expect(ownerSearchInProgress({ purpose: "search_now", status: "open", payload: { linkedinSitting: "true" } })).toBe(true);
+    expect(ownerSearchInProgress({ purpose: "search_now", status: "answered", payload: {} })).toBe(false);
+    expect(ownerSearchInProgress({ purpose: "question", status: "open", payload: {} })).toBe(false);
   });
 });

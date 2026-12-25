@@ -56,7 +56,11 @@ export function linkedinContinuation(input: {
   // explicitly reports whether any accessible work remains.
   const blockers = new Set(["authentication_required", "configuration_required", "browser_unavailable"]);
   if (collection.provider_blocked === true || gaps.some((gap) => blockers.has(String(gap.reason)))) return { ...base, resume: false, reason: "source_gap" };
-  const budgetStop = gaps.some((gap) => ["page_budget", "detail_budget", "time_budget"].includes(String(gap.reason)));
+  // A reading can use up its allowance with nothing waiting to be named in a
+  // gap: its last permitted job page ended a result page, and further result
+  // pages are still unread. Its own record says which allowance ended it.
+  const allowanceStop = ["page_allowance", "job_allowance", "time_allowance"].includes(String(record(collection.pace).stopReason));
+  const budgetStop = allowanceStop || gaps.some((gap) => ["page_budget", "detail_budget", "time_budget"].includes(String(gap.reason)));
   const counts = record(collection.collection);
   const advanced = Number(counts.page_receipts ?? 0) > 0 || Number(counts.detail_acknowledgements ?? 0) > 0
     || Number(counts.terminal_gap_receipts ?? 0) > 0;

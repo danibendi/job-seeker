@@ -37,6 +37,25 @@ describe("durable collection continuation", () => {
     value.result.collection = {page_receipts: 0, detail_acknowledgements: 0};
     expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "no_resumable_progress" });
   });
+  it("leaves the rest to the next reading when the last permitted job page ended a result page", () => {
+    // Nothing is waiting to be named in a gap: no job page is pending, yet
+    // further result pages are unread. The reading's own record says why it stopped.
+    const value = example();
+    value.coverage.gaps = [];
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "no_resumable_progress" });
+    for (const stopReason of ["job_allowance", "page_allowance", "time_allowance"]) {
+      (value.result as Record<string, unknown>).pace = { schemaVersion: 1, attempt: 1, stopReason, left: { jobPages: 0, searches: 2 } };
+      expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "next_sitting" });
+      // The same record inside a search that also read other sources.
+      expect(linkedinContinuation({ ...value, result: { linkedin_collection: value.result, public_web: {} } })).toMatchObject({ reason: "next_sitting" });
+    }
+    // A reading that finished, or that left nothing it could resume, is not waiting for another.
+    (value.result as Record<string, unknown>).pace = { schemaVersion: 1, attempt: 1, stopReason: "finished" };
+    expect(linkedinContinuation(value)).toMatchObject({ reason: "no_resumable_progress" });
+    (value.result as Record<string, unknown>).pace = { schemaVersion: 1, attempt: 1, stopReason: "job_allowance" };
+    value.result.resume_required = false;
+    expect(linkedinContinuation(value)).toMatchObject({ reason: "no_resumable_progress" });
+  });
   it("uses the daily cash ceiling and refuses unconfirmed cost", () => {
     const value = example();
     value.coverage = { ...value.coverage, phase: "daily_1d", fresh: value.coverage.backfill } as typeof value.coverage;

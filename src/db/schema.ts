@@ -1,6 +1,7 @@
 import {
   boolean,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -692,6 +693,9 @@ export const linkedinReadSessions = pgTable("linkedin_read_sessions", {
   leftJobPages: integer("left_job_pages"),
   leftSearches: integer("left_searches"),
   connectionCountry: varchar("connection_country", { length: 2 }),
+  // What the browser provider reported for this reading's browser; null when it never arrived.
+  trafficMb: doublePrecision("traffic_mb"),
+  costUsd: doublePrecision("cost_usd"),
   record: jsonb("record").$type<Record<string, unknown>>(),
 }, (table) => [
   index("linkedin_read_sessions_day_idx").on(table.localDate),

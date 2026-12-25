@@ -22,9 +22,13 @@ CREATE TABLE IF NOT EXISTS "linkedin_read_sessions" (
 	"left_job_pages" integer,
 	"left_searches" integer,
 	"connection_country" varchar(2),
+	"traffic_mb" double precision,
+	"cost_usd" double precision,
 	"record" jsonb
 );
 --> statement-breakpoint
+ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "traffic_mb" double precision;--> statement-breakpoint
+ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "cost_usd" double precision;--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "rest_until" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "rest_cause" varchar(20);--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "next_read_at" timestamp with time zone;--> statement-breakpoint

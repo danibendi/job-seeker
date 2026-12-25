@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { linkedinReadLabel, linkedinSkippedLabel, linkedinSkippedNote } from "../src/lib/linkedin-search-labels";
+import { withStoredPace } from "../src/lib/linkedin-pacing";
+import { linkedinReadLabel, linkedinReadingLine, linkedinSkippedLabel, linkedinSkippedNote } from "../src/lib/linkedin-search-labels";
 
 describe("LinkedIn lines on a search", () => {
   it("names the days a LinkedIn read covered", () => {
@@ -42,6 +43,27 @@ describe("LinkedIn lines on a search", () => {
     expect(linkedinSkippedLabel("resting", { until: "not a date", cause: "worker text" })).toBe("LinkedIn skipped: resting after LinkedIn asked for a check.");
     expect(linkedinSkippedNote({ status: "cancelled", linkedinSkipped: "resting", linkedinSkippedDetail: { until: "2026-12-28T09:30:00Z", cause: "check" } }, "UTC")).toBe("LinkedIn skipped: resting until 28 Dec after LinkedIn asked for a check.");
     expect(linkedinSkippedNote({ status: "queued", linkedinSkipped: "daily_done" })).toBeNull();
+    expect(linkedinSkippedLabel("month_spent")).toBe("LinkedIn skipped: this month's LinkedIn budget is used up.");
+    expect(linkedinSkippedLabel("plan_changed")).toBe("LinkedIn skipped: this reading is no longer planned.");
+  });
+
+  it("tells the operator what one reading did and cost", () => {
+    const usage = { id: "00000000-0000-4000-8000-000000000001", status: "stopped", browserCost: "0.0140", proxyCost: "0.0491", proxyUsedMb: "9.8123" };
+    const pace = { schemaVersion: 1, resultPages: 5, jobPages: 10, seconds: 840, stopReason: "finished", trouble: null };
+    const stored = (collection: Record<string, unknown>, attempt: number) => withStoredPace({ linkedin_collection: collection }, attempt);
+    expect(linkedinReadingLine({ result: stored({ pace, browser_usage: usage }, 1), checkpoint: {}, attemptCount: 1 }))
+      .toBe("LinkedIn reading: 5 result pages, 10 job pages, 14 min, 9.8 MB, $0.06.");
+    expect(linkedinReadingLine({ result: stored({ pace: { ...pace, resultPages: 1, jobPages: 1, seconds: 41 }, browser_usage: { ...usage, browserCost: "0.001", proxyCost: "0.002", proxyUsedMb: "0.31" } }, 1), checkpoint: {}, attemptCount: 1 }))
+      .toBe("LinkedIn reading: 1 result page, 1 job page, under 1 min, 0.3 MB, under $0.01.");
+    // No browser was started: nothing was read and nothing spent.
+    expect(linkedinReadingLine({ result: stored({ pace: { ...pace, resultPages: 0, jobPages: 0, seconds: 3, stopReason: "configuration_required" }, browser_usage: {} }, 1), checkpoint: {}, attemptCount: 1 }))
+      .toBe("LinkedIn reading: 0 result pages, 0 job pages, under 1 min, 0 MB, $0.00.");
+    // The provider had not confirmed the browser stopped: the figures are not final, so none are shown.
+    expect(linkedinReadingLine({ result: null, checkpoint: withStoredPace({ linkedin_collection_result: { pace, browser_usage: { ...usage, status: "running" } } }, 2), attemptCount: 2 }))
+      .toBe("LinkedIn reading: 5 result pages, 10 job pages, 14 min, size and cost not reported.");
+    // Nothing for a task that read no LinkedIn, or whose current attempt has not reported.
+    expect(linkedinReadingLine({ result: { summary: "Public only" }, checkpoint: {}, attemptCount: 1 })).toBeNull();
+    expect(linkedinReadingLine({ result: null, checkpoint: withStoredPace({ linkedin_collection_result: { pace, browser_usage: usage } }, 1), attemptCount: 2 })).toBeNull();
   });
 
   it("names the length the first pass began with", () => {

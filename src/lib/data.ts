@@ -437,7 +437,10 @@ export async function getSettingsData() {
 
 export async function isSearchQueued() {
   if (!hasDatabase()) return false;
-  const [row] = await getDb().select({ id: requests.id }).from(requests).where(and(inArray(requests.purpose, ["search_now", "scheduled_search"]), inArray(requests.status, ["open", "in_progress"]))).limit(1);
+  // A reading of LinkedIn the app planned itself is not a search the owner is
+  // waiting for: it never hides Search now. Whether a Search now may read
+  // LinkedIn is decided when a worker claims it.
+  const [row] = await getDb().select({ id: requests.id }).from(requests).where(and(inArray(requests.purpose, ["search_now", "scheduled_search"]), inArray(requests.status, ["open", "in_progress"]), sql`${requests.payload}->'linkedinSitting' is distinct from 'true'::jsonb`)).limit(1);
   return Boolean(row);
 }
 

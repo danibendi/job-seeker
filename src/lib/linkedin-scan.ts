@@ -31,6 +31,7 @@ import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { markLinkedinSignedOut } from "@/lib/linkedin-connection-store";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinCatchUpLookbackSeconds } from "@/lib/linkedin-connection-state";
 import { linkedinFirstPassSeconds } from "@/lib/linkedin-pacing";
+import { markSessionTrouble } from "@/lib/linkedin-pacing-store";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
@@ -453,6 +454,12 @@ export async function recordLinkedinScanDetails(task: Task, input: LinkedinScanD
 export async function recordLinkedinScanStop(task: Task, input: LinkedinScanStop, tx: Tx) {
   const run = await requireRun(task, input.track, input.plan_hash, tx);
   const now = new Date();
+  // Trouble is put on the reading's record the moment the worker says it, so
+  // the rest that follows does not depend on anything it reports later. The
+  // reading is marked whichever connection it belonged to.
+  if (input.reason === "authentication_required" || input.reason === "source_backoff") {
+    await markSessionTrouble(tx, task, input.reason, input.trouble ?? null, now);
+  }
   // LinkedIn showed no signed-in account, a challenge or another account.
   if (input.reason === "authentication_required") {
     const account = task.payload.linkedinAccount && typeof task.payload.linkedinAccount === "object" && !Array.isArray(task.payload.linkedinAccount)

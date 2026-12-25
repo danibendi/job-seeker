@@ -29,6 +29,19 @@ export type SearchOutcome = {
 
 export const NO_EVALUATIONS: EvaluationCounts = { total: 0, active: 0, succeeded: 0 };
 
+/**
+ * Whether this request is a search the owner is waiting for, so Search now
+ * stays hidden until it ends. A LinkedIn reading the app planned itself is not
+ * one: it may wait hours for its drawn start, and whether a Search now may
+ * read LinkedIn is decided when a worker claims it. `isSearchQueued` in
+ * `data.ts` asks the database the same question.
+ */
+export function ownerSearchInProgress(request: { purpose: string; status: string; payload?: Record<string, unknown> | null }) {
+  return (request.purpose === "search_now" || request.purpose === "scheduled_search")
+    && (request.status === "open" || request.status === "in_progress")
+    && request.payload?.linkedinSitting !== true;
+}
+
 /** Parses the shown-row count from `?show=`, clamped to whole pages within the list bound. */
 export function searchListLength(value: string | undefined) {
   const requested = Number(value);

@@ -162,7 +162,7 @@ export function requestedSearchSources(payload: Record<string, unknown>) {
 /** Why a search left LinkedIn out because of the connection. */
 export type LinkedinSkipReason = "signed_out" | "not_connected";
 /** Why a search left LinkedIn out because of how much, and when, LinkedIn is read (src/lib/linkedin-pacing.ts). */
-export const LINKEDIN_PACING_SKIPS = ["daily_done", "resting", "read_recently", "busy", "outside_hours"] as const;
+export const LINKEDIN_PACING_SKIPS = ["daily_done", "resting", "read_recently", "busy", "outside_hours", "month_spent", "plan_changed"] as const;
 export type LinkedinPacingSkip = (typeof LINKEDIN_PACING_SKIPS)[number];
 export type LinkedinSkip = LinkedinSkipReason | LinkedinPacingSkip;
 /** What a pacing reason needs to be put in words: when a rest ends and why, or how long the gap is. */

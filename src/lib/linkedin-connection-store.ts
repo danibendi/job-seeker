@@ -11,7 +11,7 @@ import {
   normalizedAccountName,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
-import { closePlannedReadingsAnsweredBySignIn, markSessionSignedOut, restAfterLinkedinSignIn } from "@/lib/linkedin-pacing-store";
+import { closePlannedReadingsAnsweredBySignIn, restAfterLinkedinSignIn } from "@/lib/linkedin-pacing-store";
 import { queueLinkedinSignedOutNotification } from "@/lib/notifications";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { WorkerHttpError } from "@/lib/worker-auth";
@@ -185,9 +185,6 @@ export async function markLinkedinSignedOut(tx: Tx, taskId: string, connectedAt:
     : isNull(linkedinConnection.connectedAt);
   const [updated] = await tx.update(linkedinConnection).set({ status: "signed_out", signedOutAt: now, updatedAt: now })
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "connected"), sameConnection)).returning({ id: linkedinConnection.id });
-  // The reading that met it is marked whichever connection it belonged to: the
-  // rest after the next sign-in is counted from these marks.
-  await markSessionSignedOut(tx, taskId);
   if (!updated) return false;
   const payload = { task_id: taskId, signed_out_at: now.toISOString() };
   // An outside notifier can deliver this event; Home's Needs you works without one.

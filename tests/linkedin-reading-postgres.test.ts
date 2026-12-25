@@ -117,6 +117,45 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     return claimAt(time, worker.workerId, leaseSeconds);
   }
 
+  /**
+   * A planned reading as the planner queues it, for a start the planner itself
+   * would no longer queue: what a worker finds when the day changed after queueing.
+   */
+  async function queuedReading(slot: Date, queuedAt = new Date(slot.getTime() - 5 * 60_000)) {
+    vi.setSystemTime(queuedAt);
+    const scope = `synthetic-scope-${slot.toISOString()}`;
+    const queued = await tasks.enqueueSearchTask({
+      purpose: "scheduled_search", text: "Read new LinkedIn roles", scheduledFor: slot, availableAt: slot,
+      dedupeKey: `owner:linkedin-reading:${slot.toISOString()}`, sources: ["linkedin"],
+      scopeKey: `${scope}:linkedin`, payload: { linkedinSitting: true, linkedinScopeKey: scope },
+    });
+    expect(queued.created).toBe(true);
+    return queued.task;
+  }
+
+  const plannedTasks = async () => (await searches()).filter((task) => task.payload.linkedinSitting === true);
+
+  /** The owner asks to sign in again: a sign-in waits for a worker, as Settings queues it. */
+  async function queueSignin(now: Date) {
+    vi.setSystemTime(now);
+    const { task } = await tasks.enqueueAgentTask({ kind: "linkedin_signin", executor: "codex", dedupeKey: `synthetic-signin:${randomUUID()}`, maxAttempts: 1, payload: { windowSeconds: 1_800, mode: "switch" } });
+    await sql`update linkedin_connection set signin_task_id = ${task.id}, signin_outcome = null, signin_ended_at = null, signin_ready_at = null, signin_live_url = null,
+      signin_cleanup_until = null, signin_expires_at = ${new Date(now.getTime() + 1_800_000)} where id = 'owner'`;
+    return task;
+  }
+
+  /** A worker that can open sign-ins asks for one. */
+  async function signinWorker(now: Date, workerId = "signin-worker") {
+    vi.setSystemTime(now);
+    return tasks.claimAgentTask({ ...worker, workerId, kinds: ["linkedin_signin"], now, leaseSeconds: 2_400 });
+  }
+
+  /** A finished reading from an earlier day, with what its browser cost (null when the cost never arrived). */
+  async function earlier(dayText: string, costUsd: number | null) {
+    await sql`insert into linkedin_read_sessions (local_date, started_at, ended_at, purpose, allowed_result_pages, allowed_job_pages, allowed_seconds, result_pages, job_pages, seconds, stop_reason, cost_usd, traffic_mb, record)
+      values (${dayText}, ${`${dayText}T10:00:00Z`}, ${`${dayText}T10:20:00Z`}, 'planned', 10, 20, 1800, 5, 10, 1200, 'finished', ${costUsd}, ${costUsd === null ? null : 40}, ${sql.json({ schemaVersion: 1 })})`;
+  }
+
   /** The owner presses Search now; the search is claimed a little later. */
   async function searchNow(time: Date, workerId = worker.workerId) {
     vi.setSystemTime(time);
@@ -147,15 +186,20 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     await sql`update agent_tasks set status = 'succeeded', lease_expires_at = null where id = ${task.id}`;
   }
 
-  /** LinkedIn asks for a check during a reading: the worker records the stop and hands the task to the owner. */
-  async function meetCheck(claim: Claim, now: Date) {
+  /** The worker says, while it is still reading, that LinkedIn stopped it, and how. */
+  async function stop(claim: Claim, now: Date, reason: "authentication_required" | "source_backoff", trouble?: "challenge" | "different_account" | "signed_out" | "refused" | "slow" | "errors") {
     vi.setSystemTime(now);
     const row = await taskRow(claim.task.id);
     await db.getDb().transaction(async (tx) => {
       const { policyHash } = await linkedinStore.linkedinPolicy(tx);
       const state = await scan.getOrCreateLinkedinScanState(row, plan(policyHash), tx);
-      await scan.recordLinkedinScanStop(row, { track: "backfill", plan_hash: state.plan_hash, pending_detail_job_ids: [], reason: "authentication_required" }, tx);
+      await scan.recordLinkedinScanStop(row, { track: "backfill", plan_hash: state.plan_hash, pending_detail_job_ids: [], reason, ...(trouble ? { trouble } : {}) }, tx);
     });
+  }
+
+  /** LinkedIn asks for a check during a reading: the worker records the stop and hands the task to the owner. */
+  async function meetCheck(claim: Claim, now: Date) {
+    await stop(claim, now, "authentication_required");
     await tasks.waitAgentTaskForUser(claim.task.id, grant(claim), {
       message: "LinkedIn asked for a check.",
       linkedin_collection_result: { pace: pace({ resultPages: 2, jobPages: 3, seconds: 240, stopReason: "authentication_required", trouble: "challenge" }) },
@@ -319,20 +363,29 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   });
 
   it("never runs two readings at once, and holds the gap between readings", async () => {
+    // A planned reading is already queued for 09:10 when the owner presses Search now.
+    await sql`update linkedin_connection set next_read_at = ${at("09:10")} where id = 'owner'`;
+    vi.setSystemTime(at("08:55"));
+    expect(await tasks.runLinkedinReadTick(at("08:55"), () => 0)).toEqual({ state: "queued", created: true });
     const running = await searchNow(at("09:00"));
     expect(running.task.payload.sources).toEqual(["linkedin", "public"]);
     expect(running.task.payload.linkedinPace).toEqual(FULL);
     expect(await sessions()).toHaveLength(1);
 
-    // A planned reading that comes up while one is running is closed quietly: it asks nothing of the owner.
-    const blocked = await plannedReading(at("09:10"));
-    expect(blocked).toBeNull();
-    let [, planned] = await searches();
+    // The planned reading comes up while that one is running: it is closed quietly and asks nothing of the owner.
+    expect(await claimAt(at("09:10"))).toBeNull();
+    let [planned] = await plannedTasks();
     expect(planned).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: a LinkedIn reading is already running." });
     expect(planned.payload).toMatchObject({ linkedinSkipped: "busy", requestedSources: ["linkedin"] });
     expect(planned.payload.linkedinPace).toBeUndefined();
     expect((await sql`select status from requests where id = ${planned.request_id}`)[0].status).toBe("dismissed");
     expect(await sessions()).toHaveLength(1);
+
+    // While a reading runs the planner queues nothing; it looks at the same start again at its next tick.
+    await sql`update linkedin_connection set next_read_at = ${at("09:20")} where id = 'owner'`;
+    expect(await tasks.runLinkedinReadTick(at("09:15"), () => 0)).toEqual({ state: "planned", created: false });
+    expect((await connection()).next_read_at).toEqual(at("09:20"));
+    expect(await plannedTasks()).toHaveLength(1);
 
     // The LinkedIn part of a search with other sources ends when the worker reports it, before the search does.
     vi.setSystemTime(at("09:22"));
@@ -344,10 +397,15 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     rows = await sessions();
     expect(rows[0].ended_at).toEqual(at("09:22"));
 
-    // Less than three hours later nothing reads LinkedIn, planned or not.
-    const early = await plannedReading(at("11:00"));
-    expect(early).toBeNull();
-    [, , planned] = await searches();
+    // Less than three hours later nothing reads LinkedIn, planned or not. The
+    // planner queues no start inside the gap: it draws one after it.
+    expect(await tasks.runLinkedinReadTick(at("09:41"), () => 0)).toEqual({ state: "planned", created: false });
+    expect(((await connection()).next_read_at as Date).toISOString()).toBe(`${DAY}T12:22:00.000Z`);
+    expect(await plannedTasks()).toHaveLength(1);
+    // A reading queued before that gap began is refused when a worker takes it.
+    await queuedReading(at("11:00"));
+    expect(await claimAt(at("11:00"))).toBeNull();
+    [, planned] = await plannedTasks();
     expect(planned).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: it was read less than 3 hours ago." });
     expect(planned.payload).toMatchObject({ linkedinSkipped: "read_recently", linkedinSkippedDetail: { hours: 3 } });
     const again = await searchNow(at("11:30"));
@@ -356,9 +414,14 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   });
 
   it("keeps a planned reading inside waking hours", async () => {
-    // A start that slipped to the late evening is refused; a Search now is the owner's own act and may still read.
-    const late = await plannedReading(at("19:58"));
-    expect(late).toBeNull();
+    // The planner queues no start that could not end inside waking hours: it plans the next morning.
+    await sql`update linkedin_connection set next_read_at = ${at("19:58")} where id = 'owner'`;
+    expect(await tasks.runLinkedinReadTick(at("19:53"), () => 0)).toEqual({ state: "planned", created: false });
+    expect(((await connection()).next_read_at as Date).toISOString()).toBe(`${day(1)}T08:00:00.000Z`);
+    expect(await searches()).toHaveLength(0);
+    // A reading queued in time that reaches a worker in the late evening is refused.
+    await queuedReading(at("19:30"));
+    expect(await claimAt(at("19:58"))).toBeNull();
     const [planned] = await searches();
     expect(planned).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: outside its reading hours." });
     await sql`delete from agent_tasks where id = ${planned.id}`;
@@ -457,12 +520,18 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     expect(rows[0].ended_at).toEqual(at("10:07"));
     expect(await claimAt(at("10:08"))).toBeNull();
 
-    // With no numbers from the worker the reading counts as everything it was allowed.
+    // With no word from the worker, what the reading met is not known: it counts
+    // as everything it was allowed, and nothing more is read that day.
     const later = await searchNow(at("14:00"));
-    expect(later.task.payload.linkedinPace).toEqual({ maxResultPages: 10, maxJobPages: 20, maxSeconds: 1800 });
-    await finish(later, at("14:20"), pace({ resultPages: 10, jobPages: 20, seconds: 1200 }));
-    const third = await searchNow(at("18:00"));
-    expect(third.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    expect(later.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    expect(later.task.payload.linkedinPace).toBeUndefined();
+    await finish(later, at("14:05"), null);
+    expect(await tasks.runLinkedinReadTick(at("14:10"), () => 0)).toEqual({ state: "planned", created: false });
+    expect(((await connection()).next_read_at as Date).toISOString()).toBe(`${day(1)}T08:00:00.000Z`);
+    expect(await sessions()).toHaveLength(1);
+    // The next day starts afresh.
+    const tomorrow = await searchNow(at("09:00", 1));
+    expect(tomorrow.task.payload.linkedinPace).toEqual(FULL);
   });
 
   it("tries a search with other sources again, without reading LinkedIn a second time", async () => {
@@ -583,6 +652,415 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
       });
     } finally {
       delete process.env.COMPASS_LINKEDIN_FIRST_PASS_DAYS;
+    }
+  });
+
+  it("keeps the trouble a worker reported the moment it saw it, whatever it reports afterwards", async () => {
+    // LinkedIn asks for a check. The worker says so at once; then its browser
+    // does not confirm it stopped, and that failure is all its last report says.
+    const reading = await plannedReading(at("10:00")) as Claim;
+    await stop(reading, at("10:04"), "authentication_required", "challenge");
+    let rows = await sessions();
+    expect(rows[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", ended_at: null });
+    expect((await connection()).status).toBe("signed_out");
+    vi.setSystemTime(at("10:06"));
+    await tasks.failAgentTask(reading.task.id, grant(reading), "The hosted browser did not confirm it stopped.", {
+      retryable: true, now: at("10:06"),
+      checkpoint: { linkedin_collection_result: { pace: pace({ resultPages: 2, jobPages: 3, seconds: 300, stopReason: "browser_unavailable", trouble: null }) } },
+    });
+    rows = await sessions();
+    expect(rows[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", result_pages: 2, job_pages: 3 });
+    expect(rows[0].ended_at).toEqual(at("10:06"));
+    // Never tried again, and the rest after her next sign-in is the one for a check.
+    expect((await searches())[0]).toMatchObject({ status: "failed", attempt_count: 1 });
+    await signInAgain(at("12:00", 1));
+    const row = await connection();
+    expect(row.rest_cause).toBe("check");
+    expect(row.rest_until).toEqual(at("12:00", 4));
+  });
+
+  it("starts the rest the moment a refusal is reported, even if nothing else ever arrives", async () => {
+    const reading = await plannedReading(at("10:00"), 300) as Claim;
+    await stop(reading, at("10:02"), "source_backoff", "refused");
+    let row = await connection();
+    expect(row).toMatchObject({ status: "connected", rest_cause: "refused" });
+    expect(row.rest_until).toEqual(at("10:02", 2));
+    expect(row.next_read_at).toBeNull();
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused", ended_at: null });
+    // The worker is never heard from again: its lease runs out.
+    expect(await claimAt(at("10:08"), "second-worker")).toBeNull();
+    let rows = await sessions();
+    expect(rows[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused", result_pages: null });
+    expect(rows[0].ended_at).toEqual(at("10:08"));
+    row = await connection();
+    // The rest runs from the refusal, and is started once.
+    expect(row.rest_until).toEqual(at("10:02", 2));
+    const resting = await searchNow(at("16:00", 1));
+    expect(resting.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "resting", linkedinSkippedDetail: { cause: "refused" } });
+    await finish(resting, at("16:05", 1), null);
+
+    // A back-off the worker did not name counts as a refusal; a slow answer it named does not.
+    await sql`delete from linkedin_read_sessions`;
+    await sql`update linkedin_connection set rest_until = null, rest_cause = null where id = 'owner'`;
+    const unnamed = await searchNow(at("09:00", 3));
+    await stop(unnamed, at("09:05", 3), "source_backoff");
+    expect((await connection()).rest_until).toEqual(at("09:05", 5));
+    await finish(unnamed, at("09:06", 3), pace({ resultPages: 1, jobPages: 0, seconds: 120, stopReason: "browser_unavailable" }));
+    rows = await sessions();
+    expect(rows[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused" });
+    await sql`delete from linkedin_read_sessions`;
+    await sql`update linkedin_connection set rest_until = null, rest_cause = null where id = 'owner'`;
+    const slow = await searchNow(at("09:00", 6));
+    await stop(slow, at("09:05", 6), "source_backoff", "slow");
+    expect((await connection()).rest_until).toBeNull();
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "slow" });
+  });
+
+  it("counts a retry that never reports as its whole allowance, not as what the attempt before it read", async () => {
+    // First attempt of a search with other sources: its LinkedIn part reports one page and 42 seconds, then the model fails.
+    const mixed = await searchNow(at("08:00"));
+    vi.setSystemTime(at("08:05"));
+    const failed = await tasks.failAgentTask(mixed.task.id, grant(mixed), "The model stopped.", {
+      retryable: true, now: at("08:05"),
+      checkpoint: { linkedin_collection_result: { pace: pace({ resultPages: 1, jobPages: 0, seconds: 42, left: { jobPages: 3, searches: 1 } }) } },
+    });
+    expect(failed.status).toBe("queued");
+    // The retry is taken after the gap, so it may read LinkedIn again.
+    const retried = await claimAt(at("11:10"), worker.workerId, 300) as Claim;
+    expect(retried.task).toMatchObject({ id: mixed.task.id, attemptCount: 2 });
+    expect(retried.task.payload.sources).toEqual(["linkedin", "public"]);
+    // It reports progress, but never a record of its reading; then its lease runs out.
+    vi.setSystemTime(at("11:12"));
+    await tasks.updateAgentTaskProgress(retried.task.id, grant(retried), { message: "Synthetic progress" }, at("11:12"));
+    expect((await sessions())[1]).toMatchObject({ attempt: 2, ended_at: null });
+    const third = await claimAt(at("11:20"), "second-worker") as Claim;
+    expect(third.task).toMatchObject({ id: mixed.task.id, attemptCount: 3 });
+    // The second attempt's browser may still be closing, so the third leaves LinkedIn out.
+    expect(third.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+    const rows = await sessions();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ attempt: 1, result_pages: 1, job_pages: 0, seconds: 42 });
+    expect(rows[1]).toMatchObject({ attempt: 2, stop_reason: "lease_expired", result_pages: null, job_pages: null, seconds: null });
+    // The first attempt's record is still on the task, marked as that attempt's.
+    const [task] = await searches();
+    expect(task.checkpoint.linkedin_collection_result.pace).toMatchObject({ attempt: 1, resultPages: 1, seconds: 42 });
+  });
+
+  it("keeps only the reduced record on the task, wherever a worker sends it", async () => {
+    const leaky = (over: Record<string, unknown> = {}) => pace({
+      accountName: "Synthetic Account", pageText: "<html>synthetic page</html>", url: "https://www.linkedin.com/jobs/view/100000001/",
+      connection: { mode: "managed", country: "ZZ", address: "203.0.113.7", addressStable: true },
+      browser: { timeZone: "Etc/UTC", languages: ["en-GB", "Synthetic Account"], userAgent: "synthetic agent" }, ...over,
+    });
+    const leaked = /Synthetic Account|synthetic page|203\.0\.113\.7|jobs\/view|synthetic agent|pageText|accountName|userAgent/;
+    const usage = { id: "00000000-0000-4000-8000-000000000001", status: "stopped", browserCost: "0.0140", proxyCost: "0.0491", proxyUsedMb: "9.8123" };
+
+    // Progress, then completion, of a search with other sources.
+    const mixed = await searchNow(at("08:00"));
+    vi.setSystemTime(at("08:20"));
+    await tasks.updateAgentTaskProgress(mixed.task.id, grant(mixed), { linkedin_collection_result: { pace: leaky(), browser_usage: usage } }, at("08:20"));
+    let [task] = await searches();
+    expect(JSON.stringify(task.checkpoint)).not.toMatch(leaked);
+    expect(task.checkpoint.linkedin_collection_result.pace).toMatchObject({ attempt: 1, resultPages: 4, jobPages: 12, trafficMb: 9.812, costUsd: 0.0631 });
+    expect(task.checkpoint.linkedin_collection_result.browser_usage).toEqual(usage);
+    const result = { status: "partial", linkedin_collection: { status: "partial", pace: leaky(), browser_usage: usage } };
+    vi.setSystemTime(at("08:30"));
+    expect((await tasks.completeAgentTask(mixed.task.id, grant(mixed), result, at("08:30"))).replayed).toBe(false);
+    [task] = await searches();
+    expect(JSON.stringify(task.result)).not.toMatch(leaked);
+    expect(task.result.linkedin_collection.pace).toMatchObject({ attempt: 1, resultPages: 4 });
+    // The worker repeating its completion still matches what was stored; a different result does not.
+    expect((await tasks.completeAgentTask(mixed.task.id, grant(mixed), result, at("08:31"))).replayed).toBe(true);
+    await expect(tasks.completeAgentTask(mixed.task.id, grant(mixed), { ...result, status: "succeeded" }, at("08:31"))).rejects.toThrow("already completed with a different result");
+    const [session] = await sessions();
+    expect(session).toMatchObject({ result_pages: 4, job_pages: 12, traffic_mb: 9.812, cost_usd: 0.0631, connection_country: "zz" });
+    expect(session.ended_at).toEqual(at("08:20"));
+    expect(JSON.stringify(session.record)).not.toMatch(leaked);
+    // The operator's line for this reading, from the task alone.
+    expect(labels.linkedinReadingLine({ result: task.result, checkpoint: task.checkpoint, attemptCount: task.attempt_count }))
+      .toBe("LinkedIn reading: 4 result pages, 12 job pages, 15 min, 9.8 MB, $0.06.");
+
+    // A failure's checkpoint, and a wait for the owner.
+    const failing = await searchNow(at("08:00", 1));
+    vi.setSystemTime(at("08:10", 1));
+    await tasks.failAgentTask(failing.task.id, grant(failing), "The model stopped.", {
+      retryable: false, now: at("08:10", 1), checkpoint: { linkedin_collection_result: { pace: leaky({ resultPages: 2 }) } },
+    });
+    const waiting = await searchNow(at("08:00", 2));
+    vi.setSystemTime(at("08:10", 2));
+    await tasks.waitAgentTaskForUser(waiting.task.id, grant(waiting), { message: "Needs the owner.", linkedin_collection_result: { pace: leaky({ resultPages: 3 }) } }, at("08:10", 2));
+    for (const row of await searches()) expect(JSON.stringify([row.checkpoint, row.result])).not.toMatch(leaked);
+    const all = await sessions();
+    expect(all.map((row) => row.result_pages)).toEqual([4, 2, 3]);
+    for (const row of all) expect(JSON.stringify(row.record)).not.toMatch(leaked);
+  });
+
+  it("never lets a sign-in and a reading use the browser profile at the same time", async () => {
+    // A reading is running when the owner asks to sign in again: the sign-in waits for it.
+    const reading = await searchNow(at("09:00"));
+    const signin = await queueSignin(at("09:05"));
+    expect(await signinWorker(at("09:06"))).toBeNull();
+    expect((await taskRow(signin.id)).status).toBe("queued");
+    await finish(reading, at("09:20"), pace());
+    const opened = await signinWorker(at("09:21"));
+    expect(opened?.task.id).toBe(signin.id);
+
+    // While the sign-in is open nothing reads LinkedIn, and the planner queues nothing.
+    const during = await searchNow(at("09:25"));
+    expect(during.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+    await finish(during, at("09:26"), null);
+    await sql`update linkedin_connection set next_read_at = ${at("09:40")} where id = 'owner'`;
+    expect(await tasks.runLinkedinReadTick(at("09:28"), () => 0)).toEqual({ state: "planned", created: false });
+    expect(await plannedTasks()).toHaveLength(0);
+
+    // She cancels. Its browser may take a few minutes to close: until then the profile still counts as in use.
+    vi.setSystemTime(at("09:30"));
+    await tasks.cancelAgentTask(signin.id, "Cancelled", at("09:30"));
+    expect((await connection()).signin_cleanup_until).toEqual(at("09:33"));
+    const closing = await searchNow(at("09:30"));
+    expect(closing.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+    await finish(closing, at("09:33"), null);
+    // After that the ordinary rules decide again: here, the gap since the reading that ended at 09:20.
+    const after = await searchNow(at("09:34"));
+    expect(after.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "read_recently" });
+  });
+
+  it("holds a sign-in back while the browser of an unreported reading may still be closing", async () => {
+    // The reading may run until 10:30; its browser is given a few minutes more.
+    const reading = await plannedReading(at("10:00"), 300) as Claim;
+    const signin = await queueSignin(at("10:10"));
+    // Its worker stopped answering. The lease has run out, but the browser may still be open.
+    expect(await signinWorker(at("10:20"))).toBeNull();
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "lease_expired" });
+    expect((await taskRow(reading.task.id)).status).toBe("failed");
+    expect(await signinWorker(at("10:35"))).toBeNull();
+    expect((await signinWorker(at("10:37")))?.task.id).toBe(signin.id);
+  });
+
+  it("gives the browser profile to one of two workers that ask at the same moment", async () => {
+    for (let round = 0; round < 4; round += 1) {
+      await sql`delete from linkedin_read_sessions`;
+      await sql`delete from agent_tasks where kind = 'search'`;
+      // Two searches wait, each of which would read LinkedIn; two workers ask together.
+      vi.setSystemTime(at("09:00", round));
+      await tasks.enqueueSearchTask({ purpose: "search_now" });
+      expect((await tasks.enqueueSearchTask({ purpose: "search_now", scopeKey: `synthetic-second-scope-${round}` })).created).toBe(true);
+      const now = at("09:05", round);
+      vi.setSystemTime(now);
+      const claims = await Promise.all(["worker-a", "worker-b"].map((workerId) => tasks.claimAgentTask({ ...worker, workerId, now, leaseSeconds: 7_200 })));
+      expect(claims.every(Boolean)).toBe(true);
+      expect(new Set(claims.map((claim) => claim?.task.id)).size).toBe(2);
+      const reads = claims.filter((claim) => (claim?.task.payload.sources as string[]).includes("linkedin"));
+      expect(reads).toHaveLength(1);
+      const other = claims.find((claim) => claim !== reads[0]);
+      expect(other?.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+      expect(await sessions()).toHaveLength(1);
+    }
+
+    // A sign-in and a search asked for at the same moment: one of them gets the profile, never both.
+    for (let round = 4; round < 8; round += 1) {
+      await sql`delete from linkedin_read_sessions`;
+      await sql`delete from agent_tasks where kind in ('search', 'linkedin_signin')`;
+      vi.setSystemTime(at("09:00", round));
+      await tasks.enqueueSearchTask({ purpose: "search_now" });
+      const signin = await queueSignin(at("09:01", round));
+      const now = at("09:05", round);
+      vi.setSystemTime(now);
+      const [search, opened] = await Promise.all([
+        tasks.claimAgentTask({ ...worker, workerId: "worker-a", now, leaseSeconds: 7_200 }),
+        tasks.claimAgentTask({ ...worker, workerId: "worker-b", kinds: ["linkedin_signin"], now, leaseSeconds: 2_400 }),
+      ]);
+      const reading = (search?.task.payload.sources as string[]).includes("linkedin");
+      expect(reading).toBe(opened === null);
+      if (opened) {
+        expect(opened.task.id).toBe(signin.id);
+        expect(search?.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+        expect(await sessions()).toHaveLength(0);
+      } else expect(await sessions()).toHaveLength(1);
+    }
+  });
+
+  it("drops a planned reading that is no longer due when a worker takes it", async () => {
+    // Queued on Friday evening for a worker that was down until Saturday; the schedule runs on weekdays only.
+    await sql`update search_settings set schedule = ${sql.json({ enabled: true, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })} where id = 'owner'`;
+    await sql`update linkedin_connection set next_read_at = ${at("19:20", 4)} where id = 'owner'`;
+    vi.setSystemTime(at("19:10", 4));
+    expect(await tasks.runLinkedinReadTick(at("19:10", 4), () => 0)).toEqual({ state: "queued", created: true });
+    expect(await claimAt(at("08:30", 5))).toBeNull();
+    let planned = (await plannedTasks()).at(-1)!;
+    expect(planned).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: this reading is no longer planned." });
+    expect(planned.payload).toMatchObject({ linkedinSkipped: "plan_changed", requestedSources: ["linkedin"] });
+    expect((await sql`select status from requests where id = ${planned.request_id}`)[0].status).toBe("dismissed");
+    expect(await sessions()).toHaveLength(0);
+    // The next one is planned for Monday.
+    expect(await tasks.runLinkedinReadTick(at("08:31", 5), () => 0)).toEqual({ state: "planned", created: false });
+    expect(((await connection()).next_read_at as Date).toISOString()).toBe(`${day(7)}T08:00:00.000Z`);
+
+    // On a day the schedule runs, but more than two hours after the drawn start: dropped, and a new start is drawn.
+    await sql`update linkedin_connection set next_read_at = ${at("09:00", 7)} where id = 'owner'`;
+    vi.setSystemTime(at("08:50", 7));
+    expect(await tasks.runLinkedinReadTick(at("08:50", 7), () => 0)).toEqual({ state: "queued", created: true });
+    expect(await claimAt(at("11:01", 7))).toBeNull();
+    planned = (await plannedTasks()).at(-1)!;
+    expect(planned).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: this reading is no longer planned." });
+    vi.setSystemTime(at("11:02", 7));
+    expect(await tasks.runLinkedinReadTick(at("11:02", 7), () => 0)).toEqual({ state: "queued", created: true });
+    // Up to two hours late it is still read.
+    const late = await claimAt(at("12:58", 7)) as Claim;
+    expect(late.task.payload.linkedinPace).toEqual(FULL);
+    await finish(late, at("13:10", 7), pace());
+
+    // Switched off after the reading was queued: the schedule, or LinkedIn as a source.
+    await queuedReading(at("10:00", 8));
+    await sql`update search_settings set schedule = ${sql.json({ enabled: false, frequency: "daily", time: "09:00", days: [], maxJobs: 15 })} where id = 'owner'`;
+    expect(await claimAt(at("10:00", 8))).toBeNull();
+    expect((await plannedTasks()).at(-1)).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: this reading is no longer planned." });
+    await sql`update search_settings set schedule = ${sql.json({ enabled: true, frequency: "daily", time: "09:00", days: [], maxJobs: 15 })} where id = 'owner'`;
+    await queuedReading(at("10:00", 9));
+    await sql`update agent_execution_settings set search_sources = ${["public"]} where id = 'owner'`;
+    expect(await claimAt(at("10:00", 9))).toBeNull();
+    expect((await plannedTasks()).at(-1)).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: this reading is no longer planned." });
+    expect(await sessions()).toHaveLength(1);
+  });
+
+  it("stops reading for the month once its readings have cost the ceiling, and says so", async () => {
+    // 14.60 dollars on record this month; last month's readings do not count.
+    await earlier("2031-03-02", 14.6);
+    await earlier("2031-02-27", 9);
+    const reading = await searchNow(at("09:00"));
+    expect(reading.task.payload.sources).toEqual(["linkedin", "public"]);
+    vi.setSystemTime(at("09:20"));
+    await tasks.completeAgentTask(reading.task.id, grant(reading), { status: "partial", linkedin_collection: {
+      status: "partial", pace: pace(),
+      browser_usage: { id: "00000000-0000-4000-8000-000000000002", status: "stopped", browserCost: "0.05", proxyCost: "0.40", proxyUsedMb: "80.25" },
+    } }, at("09:20"));
+    expect((await sessions()).at(-1)).toMatchObject({ cost_usd: 0.45, traffic_mb: 80.25 });
+
+    // 15.05 dollars now. Nothing more is read until the new month, whoever asks.
+    const next = await searchNow(at("14:00", 1));
+    expect(next.task.payload).toMatchObject({ sources: ["public"], requestedSources: ["linkedin", "public"], linkedinSkipped: "month_spent" });
+    expect(labels.linkedinSkippedLabel(next.task.payload.linkedinSkipped)).toBe("LinkedIn skipped: this month's LinkedIn budget is used up.");
+    await finish(next, at("14:05", 1), null);
+    expect(await tasks.runLinkedinReadTick(at("14:10", 1), () => 0)).toEqual({ state: "planned", created: false });
+    expect(((await connection()).next_read_at as Date).toISOString()).toBe("2031-04-01T08:00:00.000Z");
+    // A planned reading that was already queued is dropped quietly, with the same line.
+    await queuedReading(at("15:00", 1));
+    expect(await claimAt(at("15:00", 1))).toBeNull();
+    expect((await plannedTasks()).at(-1)).toMatchObject({ status: "cancelled", last_error: "LinkedIn skipped: this month's LinkedIn budget is used up." });
+
+    process.env.COMPASS_LINKEDIN_MONTHLY_USD = "off";
+    try {
+      // No ceiling only when the installation says so.
+      const unlimited = await searchNow(at("09:00", 2));
+      expect(unlimited.task.payload.sources).toEqual(["linkedin", "public"]);
+      await finish(unlimited, at("09:20", 2), pace());
+      process.env.COMPASS_LINKEDIN_MONTHLY_USD = "40";
+      const higher = await searchNow(at("14:00", 2));
+      expect(higher.task.payload.sources).toEqual(["linkedin", "public"]);
+      await finish(higher, at("14:20", 2), pace());
+      // A setting left empty is the default ceiling, never no ceiling.
+      process.env.COMPASS_LINKEDIN_MONTHLY_USD = "";
+      const forgotten = await searchNow(at("09:00", 3));
+      expect(forgotten.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "month_spent" });
+    } finally {
+      delete process.env.COMPASS_LINKEDIN_MONTHLY_USD;
+    }
+  });
+
+  it("counts a reading whose cost never arrived as fifty cents of the month", async () => {
+    await earlier("2031-03-02", 14.4);
+    await earlier("2031-03-03", null);
+    // 14.90 dollars: one more reading is allowed.
+    const reading = await searchNow(at("09:00"));
+    expect(reading.task.payload.sources).toEqual(["linkedin", "public"]);
+    // Its worker never reports: no numbers, and no cost.
+    vi.setSystemTime(at("09:10"));
+    await tasks.failAgentTask(reading.task.id, grant(reading), "The worker stopped.", { retryable: false, now: at("09:10") });
+    expect((await sessions()).at(-1)).toMatchObject({ stop_reason: "not_reported", cost_usd: null, traffic_mb: null });
+    // 15.40 dollars with it.
+    const next = await searchNow(at("09:00", 1));
+    expect(next.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "month_spent" });
+  });
+
+  it("does not hide Search now behind a reading the app planned itself", async () => {
+    const data = await import("../src/lib/data");
+    await sql`update linkedin_connection set next_read_at = ${at("10:00")} where id = 'owner'`;
+    vi.setSystemTime(at("09:45"));
+    expect(await tasks.runLinkedinReadTick(at("09:45"), () => 0)).toEqual({ state: "queued", created: true });
+    expect(await data.isSearchQueued()).toBe(false);
+    const reading = await claimAt(at("10:00")) as Claim;
+    expect(reading.task.payload.linkedinSitting).toBe(true);
+    expect(await data.isSearchQueued()).toBe(false);
+    // The owner's own search hides it, as before. It runs beside the reading and leaves LinkedIn out.
+    const own = await searchNow(at("10:05"));
+    expect(own.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+    expect(await data.isSearchQueued()).toBe(true);
+    await finish(own, at("10:10"), null);
+    expect(await data.isSearchQueued()).toBe(false);
+  });
+
+  it("sends nothing for a planned reading that found no new role, and the usual message for every other search", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const notifications = await import("../src/lib/notifications");
+    const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" });
+    const keys = { WEB_PUSH_VAPID_PUBLIC_KEY: Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url"), WEB_PUSH_VAPID_PRIVATE_KEY: jwk.d! };
+    const before = { ...process.env };
+    Object.assign(process.env, keys);
+    const sent: string[] = [];
+    const fetcher = (async (input: RequestInfo | URL) => { sent.push(String(input)); return new Response(null, { status: 201 }); }) as typeof fetch;
+    const messages = () => sql`select category, title, sent_at from push_messages order by ready_by`;
+    try {
+      await sql`delete from push_messages`;
+      await sql`delete from push_devices`;
+      // The browser keys of the worked example in RFC 8291: a subscription nobody owns.
+      await sql`insert into push_devices (endpoint, p256dh, auth, scope, created_at) values ('https://fcm.googleapis.com/fcm/send/synthetic-device',
+        'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', 'BTBZMqHH6r4Tts7J_aSIgg', 'all', '2020-01-01T00:00:00Z')`;
+      await sql`update notification_preferences set daily_summary = true, high_fit_jobs = false where id = 'owner'`;
+
+      // A planned reading that found nothing new: no message.
+      const quiet = await plannedReading(at("10:00")) as Claim;
+      await finish(quiet, at("10:20"), pace({ left: { jobPages: 6, searches: 1 } }));
+      await notifications.dispatchNotifications({ now: at("10:21"), fetcher });
+      expect(sent).toHaveLength(0);
+      let rows = await messages();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ category: "search", title: null });
+      expect(rows[0].sent_at).not.toBeNull();
+
+      // A planned reading that found a role: the usual summary.
+      const found = await plannedReading(at("13:30")) as Claim;
+      const [company] = await sql`insert into companies (name, slug) values ('Synthetic Company', ${`synthetic-company-${randomUUID()}`}) returning id`;
+      const [job] = await sql`insert into jobs (company_id, title, url, source, dedupe_key) values (${company.id}, 'Synthetic Role', 'https://jobs.example/synthetic-role', 'linkedin', ${`synthetic:${randomUUID()}`}) returning id`;
+      await sql`insert into activity_log (actor, type, job_id, message, payload) values ('system', 'job_discovered', ${job.id}, 'Found a synthetic role.', ${sql.json({ task_id: found.task.id })})`;
+      await finish(found, at("13:50"), pace());
+      await notifications.dispatchNotifications({ now: at("13:51"), fetcher });
+      expect(sent).toHaveLength(1);
+      rows = await messages();
+      expect(rows[1]).toMatchObject({ category: "summary", title: "Search finished: 1 new role" });
+
+      // The owner's own search with nothing new still says so.
+      const own = await searchNow(at("17:30"));
+      await finish(own, at("17:40"), null);
+      await notifications.dispatchNotifications({ now: at("17:41"), fetcher });
+      expect(sent).toHaveLength(2);
+      rows = await messages();
+      expect(rows[2]).toMatchObject({ category: "summary", title: "Search finished: no new roles" });
+
+      // A request that also holds a search which was not a planned reading is not a quiet one.
+      const mixed = await plannedReading(at("10:00", 1)) as Claim;
+      await sql`insert into agent_tasks (request_id, kind, executor, status, dedupe_key, payload) values (${mixed.task.requestId}, 'search', 'codex', 'succeeded', ${`synthetic-chunk:${randomUUID()}`}, ${sql.json({ sources: ["public"] })})`;
+      await finish(mixed, at("10:20", 1), pace());
+      await notifications.dispatchNotifications({ now: at("10:21", 1), fetcher });
+      expect(sent).toHaveLength(3);
+      rows = await messages();
+      expect(rows[3]).toMatchObject({ category: "summary", title: "Search finished: no new roles" });
+      await sql`delete from jobs where id = ${job.id}`;
+      await sql`delete from companies where id = ${company.id}`;
+    } finally {
+      for (const name of Object.keys(keys)) { if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name]; }
+      await sql`delete from push_messages`;
+      await sql`delete from push_devices`;
+      await sql`update notification_preferences set daily_summary = false where id = 'owner'`;
     }
   });
 

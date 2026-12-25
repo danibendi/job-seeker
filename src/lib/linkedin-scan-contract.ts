@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { stableJsonHash } from "./agent-task-contract";
+import { LINKEDIN_TROUBLES } from "./linkedin-pacing";
 
 export const LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 export const LINKEDIN_DAILY_LOOKBACK_SECONDS = 24 * 60 * 60;
@@ -95,7 +96,14 @@ export const linkedinScanStopSchema = z.object({
   detail_job_id: linkedinJobIdSchema.optional(),
   pending_detail_job_ids: z.array(linkedinJobIdSchema).max(300).default([]),
   reason: z.enum(LINKEDIN_SCAN_STOP_REASONS),
+  // What kind of trouble ended the reading, said the moment it is seen:
+  // challenge, different_account or signed_out with authentication_required;
+  // refused, slow or errors with source_backoff.
+  trouble: z.enum(LINKEDIN_TROUBLES).optional(),
 }).superRefine((input, context) => {
+  const kinds: readonly string[] = input.reason === "authentication_required" ? ["challenge", "different_account", "signed_out"]
+    : input.reason === "source_backoff" ? ["refused", "slow", "errors"] : [];
+  if (input.trouble && !kinds.includes(input.trouble)) context.addIssue({ code: "custom", path: ["trouble"], message: "This kind of trouble does not go with this stop reason" });
   if (new Set(input.pending_detail_job_ids).size !== input.pending_detail_job_ids.length) context.addIssue({ code: "custom", path: ["pending_detail_job_ids"], message: "Pending detail job IDs must be unique" });
   if (input.pending_detail_job_ids.length && !input.lane_key) context.addIssue({ code: "custom", path: ["lane_key"], message: "A lane is required when preserving incomplete-page pending IDs" });
   if (input.reason === "detail_unavailable" && !input.detail_job_id) context.addIssue({ code: "custom", path: ["detail_job_id"], message: "An unavailable detail stop requires its job ID" });

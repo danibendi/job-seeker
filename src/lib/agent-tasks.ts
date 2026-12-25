@@ -48,8 +48,8 @@ import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
 import { linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkip, type LinkedinSkipDetail } from "@/lib/linkedin-connection-state";
-import { linkedinPacingSettings, paceFromTask, type LinkedinPace, type ReadPurpose } from "@/lib/linkedin-pacing";
-import { clearPlannedLinkedinRead, closeLinkedinSession, decideLinkedinRead, linkedinSessionFor, lockLinkedinReading, openLinkedinSession, plannedLinkedinReadTime, readPacingInput } from "@/lib/linkedin-pacing-store";
+import { linkedinPacingSettings, linkedinReadDecision, localDay, paceFromTask, withStoredPace, type LinkedinPace, type PacingInput, type ReadPurpose } from "@/lib/linkedin-pacing";
+import { clearPlannedLinkedinRead, closeLinkedinSession, decideLinkedinRead, linkedinSessionFor, lockLinkedinReading, openLinkedinSession, ownerTimeZone, plannedLinkedinReadTime, readPacingInput, readingHoldsProfile } from "@/lib/linkedin-pacing-store";
 import { linkedinSkippedLabel } from "@/lib/linkedin-search-labels";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import {
@@ -484,7 +484,11 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
     lte(agentTasks.availableAt, now),
   )).orderBy(asc(agentTasks.createdAt)).limit(5).for("update", { skipLocked: true });
   if (!candidates.length) return null;
+  // A sign-in and a reading use the same browser profile, so both are decided
+  // under one lock, and the connection is read only once it is held.
+  await lockLinkedinReading(store);
   const connection = await readLinkedinConnection(store);
+  const profileInUse = await readingHoldsProfile(store, now);
   for (const candidate of candidates) {
     const stale = connection?.signinTaskId === candidate.id
       ? staleSigninOutcome(connection, candidate, now)
@@ -496,6 +500,9 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
       await endLinkedinSignin(store, candidate.id, stale, now);
       continue;
     }
+    // The sign-in waits while a reading is running, or while the browser of
+    // one that ended without its worker's report may still be closing.
+    if (profileInUse) return null;
     const claimed = await claimTask(store, candidate, input, leaseSeconds);
     if (claimed) {
       const window = candidate.payload.windowSeconds;
@@ -520,6 +527,26 @@ async function linkedinOnlySitting(tx: AgentTaskTransaction, task: typeof agentT
   return (await linkedinSessionFor(tx, task)) !== null;
 }
 
+/** A planned reading that waited this long past the start drawn for it is not started any more. */
+const LINKEDIN_READ_STALE_MS = 2 * 60 * 60_000;
+
+/**
+ * A planned reading is checked again when a worker takes it. Since it was
+ * queued, the schedule or LinkedIn as a source may have been switched off, or
+ * it may have waited (for a worker that was down) into a day the schedule does
+ * not run, or hours past the start drawn for it. Such a reading is dropped
+ * quietly; the next tick plans a new one when one is due.
+ */
+async function plannedReadingNoLongerDue(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, now: Date) {
+  if (candidate.payload.linkedinSitting !== true) return false;
+  const [settingsRow] = await store.select().from(searchSettings).where(eq(searchSettings.id, WORKSPACE_ID)).limit(1);
+  const execution = await readExecutionSettings(store);
+  const { schedule } = settingsFromRow(settingsRow);
+  if (!schedule.enabled || !execution.searchSources.includes("linkedin")) return true;
+  if (!scheduleRunsOnDay(schedule, localDay(now, await ownerTimeZone(store)))) return true;
+  return Boolean(candidate.scheduledFor && now.getTime() - candidate.scheduledFor.getTime() > LINKEDIN_READ_STALE_MS);
+}
+
 type SourcelessSearch = { reason: LinkedinSkip; detail: LinkedinSkipDetail | null; timeZone: string };
 type AdmittedSearch = { payload: Record<string, unknown>; noSource: SourcelessSearch | null; sitting: { purpose: ReadPurpose; pace: LinkedinPace } | null };
 
@@ -536,17 +563,20 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
   // reconnects reads LinkedIn again.
   const requested = requestedSearchSources(payload);
   if (!requested.includes("linkedin")) return { payload, noSource: null, sitting: null };
-  // One read of the connection decides the sources, the reading rules and the budget check.
+  // A reading and a sign-in use the same browser profile, so both are decided
+  // under one lock. The connection is read only once it is held, and that one
+  // read decides the sources, the reading rules and the budget check.
+  await lockLinkedinReading(store);
+  const noLongerDue = await plannedReadingNoLongerDue(store, candidate, now);
   const connection = await readLinkedinConnection(store);
   const admission = linkedinSearchAdmission(requested, connection);
   const { linkedinSkipped: _skipped, linkedinSkippedDetail: _detail, linkedinAccount: _account, linkedinPace: _pace, ...rest } = payload;
   void _skipped; void _detail; void _account; void _pace;
-  let skipped: LinkedinSkip | null = admission.skipped;
+  let skipped: LinkedinSkip | null = noLongerDue ? "plan_changed" : admission.skipped;
   let detail: LinkedinSkipDetail | null = null;
   let sitting: AdmittedSearch["sitting"] = null;
   let timeZone = DEFAULT_TIME_ZONE;
   if (!skipped && connection) {
-    await lockLinkedinReading(store);
     const purpose = readPurpose(payload);
     const { decision, input } = await decideLinkedinRead(store, connection, purpose, now);
     timeZone = input.timeZone;
@@ -782,12 +812,15 @@ export async function updateAgentTaskProgress(taskId: string, grant: AgentTaskGr
   return inTransaction(tx, async (store) => {
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
     if (!current) throw new Error("Task claim is invalid or expired");
+    // A reading's record is kept only in its reduced form, stamped with this attempt.
+    if (current.kind === "search") checkpoint = withStoredPace(checkpoint, current.attemptCount);
     const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({ checkpoint: mergedCheckpoint, updatedAt: now }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     // A search with other sources reports its LinkedIn stage's record here, before
     // the public stage starts: the sitting ends now, not when the whole search does.
-    if (updated.kind === "search" && paceFromTask(null, checkpoint)) await closeLinkedinSession(store, updated, { checkpoint, fallbackStop: "not_reported" }, now);
+    // Only what this call sent counts, never a record an earlier attempt left.
+    if (updated.kind === "search" && paceFromTask(null, checkpoint, updated.attemptCount)) await closeLinkedinSession(store, updated, { checkpoint, fallbackStop: "not_reported" }, now);
     return publicTask(updated);
   });
 }
@@ -830,7 +863,8 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       }
       const replayResult = existing.kind === "search"
         ? {
-            ...result,
+            // Stored in its reduced form, so the same reduction is compared.
+            ...withStoredPace(result, existing.attemptCount),
             evaluation_pending: existing.result?.evaluation_pending ?? 0,
             evaluation_failed: existing.result?.evaluation_failed ?? 0,
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
@@ -841,6 +875,10 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       if (existing.resultHash !== stableJsonHash(replayResult)) throw new Error("Task was already completed with a different result");
       return { task: publicTask(existing), replayed: true };
     }
+
+    // A reading's record is kept only in its reduced form, stamped with this
+    // attempt: nothing else a worker wrote into it reaches the task record.
+    if (current.kind === "search") result = withStoredPace(result, current.attemptCount);
 
     if (current.kind === "linkedin_evaluate") {
       if (!current.snapshotId) throw new Error("LinkedIn evaluation task has no snapshot");
@@ -1073,7 +1111,9 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       options = { ...options, checkpoint: {} };
     }
     let retry = options.retryable !== false && current.attemptCount < current.maxAttempts;
-    let checkpoint = mergeWorkerCheckpoint(current.checkpoint, options.checkpoint ?? {});
+    // A reading's record is kept only in its reduced form, stamped with this attempt.
+    const sent = current.kind === "search" ? withStoredPace(options.checkpoint ?? {}, current.attemptCount) : options.checkpoint ?? {};
+    let checkpoint = mergeWorkerCheckpoint(current.checkpoint, sent);
     let payload = current.payload;
     let maxAttempts = current.maxAttempts;
     let availableAt = options.availableAt ?? now;
@@ -1142,6 +1182,8 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     // grant that expired meanwhile cannot hold the task or pause the worker.
     const now = nowOverride ?? new Date();
     if (!current.leaseExpiresAt || current.leaseExpiresAt <= now) throw new Error("Task claim is invalid or expired");
+    // A reading's record is kept only in its reduced form, stamped with this attempt.
+    if (current.kind === "search") checkpoint = withStoredPace(checkpoint, current.attemptCount);
     const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({
       status: "waiting_for_user",
@@ -1419,12 +1461,27 @@ export async function runLinkedinReadTick(now = new Date(), random: () => number
     const dayAllowed = (day: string) => scheduleRunsOnDay(search.schedule, day);
     let slot = await plannedLinkedinReadTime(store, connection, input, { random, dayAllowed, settings: pacing });
     if (slot.getTime() - now.getTime() > LINKEDIN_READ_QUEUE_AHEAD_MS) return { state: "planned", created: false };
-    // A start that came and went with no tick to use it (the scheduler was down) is drawn again.
+    // A reading is queued only if the rules would allow it at its start, so a
+    // start they refuse is never queued for a worker to turn down.
+    const refusedAt = (start: Date) => {
+      const at = start > now ? start : now;
+      const sameDay = localDay(at, input.timeZone) === localDay(now, input.timeZone);
+      const then: PacingInput = sameDay ? { ...input, now: at }
+        : { ...input, now: at, today: [], lastBeforeToday: input.today.at(-1) ?? input.lastBeforeToday ?? null };
+      const decision = linkedinReadDecision(pacing, then, "planned");
+      return decision.allowed ? null : decision.reason;
+    };
+    // A start that came and went with no tick to use it (the scheduler was
+    // down), or that the rules no longer allow, is drawn again.
     const local = zonedDateParts(slot, input.timeZone);
-    const stale = now.getTime() - slot.getTime() > 2 * 60 * 60_000 || !dayAllowed(local.date);
-    if (stale) {
+    const stale = now.getTime() - slot.getTime() > LINKEDIN_READ_STALE_MS || !dayAllowed(local.date);
+    const refused = stale ? null : refusedAt(slot);
+    // The browser profile is in use (a reading, a sign-in, or a browser that
+    // may still be closing): the same start is looked at again at the next tick.
+    if (refused === "busy") return { state: "planned", created: false };
+    if (stale || refused) {
       slot = await plannedLinkedinReadTime(store, connection, input, { random, dayAllowed, settings: pacing, redraw: true });
-      if (slot.getTime() - now.getTime() > LINKEDIN_READ_QUEUE_AHEAD_MS) return { state: "planned", created: false };
+      if (slot.getTime() - now.getTime() > LINKEDIN_READ_QUEUE_AHEAD_MS || refusedAt(slot)) return { state: "planned", created: false };
     }
     const fullScope = searchScopeKey(search, execution.searchSources);
     const queued = await enqueueSearchTask({
