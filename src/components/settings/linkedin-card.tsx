@@ -33,7 +33,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
       case "connected":
         return { tone: "st-good", icon: <CircleCheck aria-hidden />, title: `Connected as ${state.accountName}`,
           meta: state.lastReadAt ? `Last searched ${formatRelativePastTime(state.lastReadAt, now, timeZone)}` : "Searches read LinkedIn from the next one.",
-          foot: <LinkedinStartButton label="Sign in again" className="btn-ghost btn-sm" /> };
+          foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-ghost btn-sm" /> };
       case "signed_out":
         return { tone: "st-warn", icon: <LogIn aria-hidden />, title: state.signedOutAt ? `Signed out on ${formatShortDate(state.signedOutAt, timeZone)}` : "Signed out",
           meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-primary" />,
@@ -47,7 +47,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
         }
         return { tone: "st-neutral", icon: <TimerOff aria-hidden />, title: "Sign-in timed out",
           meta: `The link closed at ${formatTime(state.closedAt, timeZone)} before you finished signing in. Nothing was saved.`,
-          foot: <LinkedinStartButton label="Try again" className="btn-primary" /> };
+          foot: <LinkedinStartButton key={startKey} label="Try again" className="btn-primary" /> };
       default:
         return { tone: "st-neutral", icon: <Unplug aria-hidden />, title: "Not connected", meta: "Searches skip LinkedIn until you connect.",
           foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className="btn-primary" />,

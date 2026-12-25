@@ -70,6 +70,7 @@ describe("the report in each Watchlist row", () => {
     expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: "queued" }))).toMatchObject({ pending: "2 still to look at · search queued" });
     expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: null }))).toMatchObject({ pending: "2 still to look at · Orbit continues at the next search" });
     expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: "running", enabled: false }))).toMatchObject({ pending: "2 still to look at" });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: "queued", enabled: false }))).toMatchObject({ pending: "2 still to look at" });
   });
 
   it("tells a search at work from one that waits, one whose worker stopped and one on hold", () => {
