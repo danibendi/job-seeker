@@ -345,8 +345,9 @@ describe.skipIf(!enabled)("search review on PostgreSQL", () => {
       }
       await insertRole({ title: "Shortlisted, then its posting closed", status: "archived", statusChangedAt: daysAgo(1), movedAt: daysAgo(1),
         history: [["sourced", "to_apply", "owner", daysAgo(2)], ["to_apply", "archived", "system", daysAgo(1)]] });
-      await insertRole({ title: "Saved for later, then its posting closed", status: "archived", statusChangedAt: daysAgo(1), movedAt: daysAgo(1), triagedAt: daysAgo(3),
-        history: [["sourced", "archived", "system", daysAgo(1)]] });
+      // Decided earlier but moved later than the role above: the list is in order of the owner's decisions, not of the moves.
+      await insertRole({ title: "Saved for later, then its posting closed", status: "archived", statusChangedAt: daysAgo(0.5), movedAt: daysAgo(0.5), triagedAt: daysAgo(3),
+        history: [["sourced", "archived", "system", daysAgo(0.5)]] });
       // A status change after the check's move makes the archive the owner's own again.
       await insertRole({ title: "Closed by a check, archived again by the owner", status: "archived", statusChangedAt: daysAgo(4), movedAt: daysAgo(10),
         history: [["sourced", "archived", "system", daysAgo(10)]] });
