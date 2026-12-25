@@ -99,13 +99,14 @@ p { margin: 0; }
 .inset { background: var(--surface-2); border-radius: var(--radius-sm); padding: 12px 14px; }
 .hero { padding: 14px 16px 12px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
 .hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
-.hero-stat { display: grid; gap: 4px; padding: 4px 12px 2px; min-width: 0; color: inherit; }
+.hero-stat { display: grid; align-content: start; gap: 4px; padding: 4px 12px 2px; min-width: 0; color: inherit; }
 .hero-stat:first-child { padding-left: 0; }
 .hero-stat + .hero-stat { border-left: 1px solid var(--line); }
 .hero-stat .value { font-family: var(--font-display); font-size: 30px; font-weight: 650; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; transition: color 120ms ease; }
 .hero-stat:hover .value, .hero-stat .value.brand { color: var(--brand); }
 .hero-stat .value small { font-size: 14px; color: var(--ink-3); font-weight: 500; margin-left: 2px; }
 .hero-stat .label { font-size: 11.5px; color: var(--ink-3); font-weight: 600; }
+.hero-stat .label small { display: block; font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .hero h1 { font-size: 26px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.05; }
 .hero .sub { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
 

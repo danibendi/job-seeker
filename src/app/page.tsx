@@ -7,7 +7,7 @@ import { RefreshWhenStale } from "@/components/refresh-when-stale";
 import { ReviewNext, type ReviewRow } from "@/components/review-next";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
-import { getTodayData } from "@/lib/data";
+import { getSearchSettings, getTodayData } from "@/lib/data";
 import { getLinkedinSignInNeeded } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
@@ -26,7 +26,7 @@ export const dynamic = "force-dynamic";
 const REVIEW_ROWS = 5;
 
 export default async function HomePage() {
-  const [data, linkedinSignIn] = await Promise.all([getTodayData(), getLinkedinSignInNeeded()]);
+  const [data, linkedinSignIn, settings] = await Promise.all([getTodayData(), getLinkedinSignInNeeded(), getSearchSettings()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
   const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
   const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
@@ -63,8 +63,8 @@ export default async function HomePage() {
     <section className="hero" aria-label="This week">
       <div className="overline">This week</div>
       <div className="hero-stats">
-        {/* Roles waiting for a decision, at or above the search's minimum fit. */}
-        <Link className="hero-stat" href="/pipeline?stage=sourced"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review</span></Link>
+        {/* Roles waiting for a decision, at or above the search's minimum fit. When that hides some, the label says so ("fit ≥ 70"), as Pipeline's filter does. */}
+        <Link className="hero-stat" href="/pipeline?stage=sourced"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review{data.stats.hidden > 0 && <small>fit ≥ {settings.minimumFitScore}</small>}</span></Link>
         {/* This week's applications against the weekly goal. */}
         <Link className="hero-stat" href="/pipeline?stage=applied"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
         {/* Roles in screening, interviews or at an offer. */}
