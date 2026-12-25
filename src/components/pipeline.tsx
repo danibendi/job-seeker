@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/input";
 import { daysAgo, initials } from "@/lib/format";
 import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, type JobDestination } from "@/lib/job-workflow";
+import { passesFitFilter } from "@/lib/pipeline-view";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
 /** `posting` is the server-computed posting warning or Closed reason for the row, if any. */
@@ -62,7 +63,7 @@ export function Pipeline({ items, initialStage, initialMin, initialView }: { ite
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return items
-      .filter((item) => (item.job.fitScore ?? 0) >= min)
+      .filter((item) => passesFitFilter(item.job.fitScore, min))
       .filter((item) => !needle || item.job.title.toLowerCase().includes(needle) || item.company.name.toLowerCase().includes(needle) || (item.job.location ?? "").toLowerCase().includes(needle));
   }, [items, min, query]);
   const counts = useMemo(() => Object.fromEntries(STAGES.map((option) => [option.id, filtered.filter((item) => matches(option, item)).length])), [filtered]);
