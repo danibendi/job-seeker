@@ -538,8 +538,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .rv-head .chev { color: var(--line-2); width: 18px; }
 .rv-head .hit { inset: -12px -14px -4px; }
 .rv-why { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; font-weight: 600; color: var(--ink-2); line-height: 1.35; }
-.fx { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 100%; }
-.fx .mk { display: grid; place-items: center; flex: none; }
+.fx { display: inline-flex; align-items: flex-start; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
+.fx .mk { display: grid; place-items: center; flex: none; height: 1.35em; }
 .fx .mk svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .fx.plus .mk { color: var(--good-ink); }
 .fx.minus .mk { color: var(--warn-ink); }
