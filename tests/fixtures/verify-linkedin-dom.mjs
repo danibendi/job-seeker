@@ -150,16 +150,30 @@ try {
     pending.delete(message.id);
     message.error ? request.reject(new Error('cdp_failed')) : request.resolve(message.result);
   });
+  // A closed connection fails every outstanding and later call at once.
+  socket.addEventListener('close', () => {
+    for (const request of pending.values()) request.reject(new Error('cdp_closed'));
+    pending.clear();
+  });
   const cdp = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) return reject(new Error('cdp_closed'));
     const id = ++sequence;
     pending.set(id, { resolve, reject });
     socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
+  // Fails with `code` at `deadline` even while Chrome has not replied, so a
+  // stalled browser ends the fixture with that code well inside Python's 60 s.
+  const beforeDeadline = (promise, deadline, code) => {
+    let timer;
+    const expired = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(code)), Math.max(0, deadline - Date.now()));
+    });
+    return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+  };
   const { targetInfos } = await cdp('Target.getTargets');
   const target = targetInfos.find(item => item.type === 'page' && item.url.includes(`/jobs/view/${jobId}/`));
   if (!target) throw new Error('fixture_target_missing');
   const { sessionId } = await cdp('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-  await new Promise(resolve => setTimeout(resolve, 300));
   const evaluate = async expression => {
     const value = await cdp('Runtime.evaluate', {
       expression, returnByValue: true, awaitPromise: true,
@@ -167,6 +181,23 @@ try {
     if (value.exceptionDetails) throw new Error('generated_expression_failed');
     return value.result.value;
   };
+  // Chrome lists the startup target before its document is necessarily
+  // committed, loaded and laid out; on a slow or cold runner that takes longer
+  // than any fixed sleep. Wait until the fixture's expander is rendered on the
+  // job page. Evaluation can fail while the first document is replaced.
+  const fixtureReady = `document.readyState === 'complete' &&
+    location.pathname === '/jobs/view/${jobId}/' &&
+    Boolean(document.querySelector('main #more')?.getClientRects().length)`;
+  const readyDeadline = Date.now() + 15000;
+  for (;;) {
+    const ready = await beforeDeadline(evaluate(fixtureReady).catch(error => {
+      if (error.message === 'cdp_closed') throw error;
+      return false;
+    }), readyDeadline, 'fixture_page_not_ready');
+    if (ready) break;
+    if (Date.now() >= readyDeadline) throw new Error('fixture_page_not_ready');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
 
   const expansion = await evaluate(expansionExpression);
   if (!expansion.expanded || !expansion.boundaryKnown || expansion.expansionAmbiguous) {
@@ -246,14 +277,22 @@ try {
     list.addEventListener('scroll',populate); populate();`);
   const scrollExpression = generate(scrollTemplate);
   const rowsExpression = generate(rowsTemplate);
+  // Cards fill from scroll events, which Chrome dispatches once per rendered
+  // frame. After each scroll, wait for two frames so its scroll event has run
+  // before the next observation; a fixed sleep lets a busy runner scroll past
+  // cards that never received one. One overall limit bounds the whole loop.
+  const nextFrames = `new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`;
+  const scrollDeadline = Date.now() + 15000;
+  const scrollStep = expression => beforeDeadline(evaluate(expression), scrollDeadline, 'lazy_card_scrolling_timeout');
   let stable = 0, priorCount = -1, populated = 0;
   for (let attempt=0; attempt<35; attempt++) {
-    populated = await evaluate(`[...document.querySelectorAll('[data-occludable-job-id]')].filter(card=>card.innerText).length`);
-    const atEnd = await evaluate(scrollExpression);
+    populated = await scrollStep(`[...document.querySelectorAll('[data-occludable-job-id]')].filter(card=>card.innerText).length`);
+    const atEnd = await scrollStep(scrollExpression);
     stable = atEnd.boundaryKnown && atEnd.atEnd && populated === priorCount ? stable + 1 : 0;
     priorCount = populated;
     if (stable >= 3) break;
-    await new Promise(resolve=>setTimeout(resolve,50));
+    await scrollStep(nextFrames);
   }
   const scrollPositions = await evaluate(`({outer:document.querySelector('.scaffold-layout__list').scrollTop,inner:document.querySelector('#actual-list').scrollTop})`);
   if (populated !== 25 || stable < 3 || scrollPositions.outer !== 0 || scrollPositions.inner <= 0) {

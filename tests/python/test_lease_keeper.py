@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -118,8 +119,11 @@ class _LeaseHandler(BaseHTTPRequestHandler):
                     getattr(self.server, "renew_status", 200),
                 )
             elif self.server.block_renewal:
-                self.server.release_renewal.wait(3)
-                self._reply({"lease_expires_at": expiry(time.time() + 120)})
+                # Answer only after the test releases the renewal, which it does
+                # once it has seen the child stopped. A timed-out wait sends no
+                # reply, so no renewal can ever arrive before the child stops.
+                if self.server.release_renewal.wait(3):
+                    self._reply({"lease_expires_at": expiry(time.time() + 120)})
             else:
                 self._reply({"error": "temporary outage"}, 503)
         else:
@@ -245,13 +249,8 @@ class LeaseHttpProcessTest(unittest.TestCase):
                 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 server_thread.start()
                 root = Path(tmp)
-                pid_file = root / "child.pid"
                 executable = root / "codex-fixture"
-                executable.write_text(
-                    f"#!{sys.executable}\nimport os, time\n"
-                    f"with open({str(pid_file)!r}, 'w') as output: output.write(str(os.getpid()))\n"
-                    "time.sleep(60)\n"
-                )
+                executable.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
                 executable.chmod(0o700)
                 adapter = CodexAdapter(
                     "https://compass.example", codex_bin=str(executable), workspace=root,
@@ -260,6 +259,16 @@ class LeaseHttpProcessTest(unittest.TestCase):
                 client = _ClaimClient(f"http://127.0.0.1:{server.server_port}", "test-only-worker")
                 runner = WorkerRunner(client, {"codex": adapter})
                 errors = []
+                # Take the child's ID from the adapter's own launch. A file the
+                # child writes can be read half-written, or never written when
+                # a slow start outlasts the short test lease.
+                children = []
+                real_popen = subprocess.Popen
+
+                def recording_popen(*args, **kwargs):
+                    child = real_popen(*args, **kwargs)
+                    children.append(child)
+                    return child
 
                 def run_worker() -> None:
                     try:
@@ -268,39 +277,36 @@ class LeaseHttpProcessTest(unittest.TestCase):
                         errors.append(error)
 
                 worker = threading.Thread(target=run_worker, daemon=True)
-                worker.start()
-                try:
-                    self.assertTrue(server.renew_started.wait(1))
-                    deadline = time.monotonic() + 1
-                    while not pid_file.exists() and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    self.assertTrue(pid_file.exists(), errors)
-                    pid = int(pid_file.read_text())
-                    deadline = time.monotonic() + 1
-                    child_stopped = False
-                    while time.monotonic() < deadline:
-                        try:
-                            os.kill(pid, 0)
-                        except ProcessLookupError:
-                            child_stopped = True
-                            break
-                        time.sleep(0.01)
-                    self.assertTrue(child_stopped, "child kept executing without a confirmed lease")
-                    # In the blocked case this proves cancellation and physical
-                    # child shutdown happened before any renewal response arrived.
-                    self.assertFalse(server.release_renewal.is_set())
-                    server.release_renewal.set()
-                    worker.join(2)
-                    self.assertFalse(worker.is_alive())
-                    self.assertEqual(errors, [])
-                    self.assertEqual(server.finalizations, [])
-                finally:
-                    runner.request_stop()
-                    server.release_renewal.set()
-                    worker.join(3)
-                    server.shutdown()
-                    server.server_close()
-                    server_thread.join(2)
+                with mock.patch("scripts.compass_worker.codex.subprocess.Popen", recording_popen):
+                    worker.start()
+                    try:
+                        self.assertTrue(server.renew_started.wait(1))
+                        deadline = time.monotonic() + 1
+                        while not children and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        self.assertEqual(len(children), 1, errors)
+                        child = children[0]
+                        # The adapter reaps its own child, which sets returncode;
+                        # unlike probing the PID, this cannot match a reused PID.
+                        deadline = time.monotonic() + 1
+                        while child.returncode is None and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        self.assertIsNotNone(child.returncode, "child kept executing without a confirmed lease")
+                        # In the blocked case this proves cancellation and physical
+                        # child shutdown happened before any renewal response arrived.
+                        self.assertFalse(server.release_renewal.is_set())
+                        server.release_renewal.set()
+                        worker.join(2)
+                        self.assertFalse(worker.is_alive())
+                        self.assertEqual(errors, [])
+                        self.assertEqual(server.finalizations, [])
+                    finally:
+                        runner.request_stop()
+                        server.release_renewal.set()
+                        worker.join(3)
+                        server.shutdown()
+                        server.server_close()
+                        server_thread.join(2)
 
 
 if __name__ == "__main__":
