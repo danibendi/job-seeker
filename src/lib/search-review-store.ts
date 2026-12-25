@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, like, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { agentTasks, agentWorkerContacts, agentWorkerPauses, companies, feedback, jobs, searchReviews, searchSettings } from "@/db/schema";
+import { agentTasks, agentWorkerContacts, agentWorkerPauses, companies, feedback, jobStatusHistory, jobs, searchReviews, searchSettings, type JobStatus } from "@/db/schema";
 import { isInterruptedTask } from "@/lib/assistant-status";
 import { heldExecutors } from "@/lib/worker-pauses";
 import { workerRegistry } from "@/lib/worker-auth";
@@ -232,18 +232,29 @@ export async function searchReviewTaskContext(task: TaskRow, settings: SearchSet
   const saved = phase === "questions" ? Boolean(review.questions) : Boolean(review.changes);
   if (saved && review.status !== PENDING_STATUS[phase]) return { outputSaved: true as const, request: { kind: "search_review", phase, outputSaved: true } };
   if (review.status !== PENDING_STATUS[phase]) throw new WorkerHttpError("This search review is closed", 409);
+  // A posting check moves roles to Closed by itself (`isPostingMoved`), which is no decision of the owner's.
+  // Such a role is listed only for what the owner had decided before the move, with that status and its time.
+  const postingMoved = sql<boolean>`(${jobs.status} = 'archived' and ${jobs.postingMovedReason} is not null and ${jobs.postingMovedAt} >= ${jobs.statusChangedAt})`;
+  const move = tx.select({ fromStatus: jobStatusHistory.fromStatus, createdAt: jobStatusHistory.createdAt }).from(jobStatusHistory)
+    .where(and(eq(jobStatusHistory.jobId, jobs.id), eq(jobStatusHistory.toStatus, "archived"), eq(jobStatusHistory.actor, "system")))
+    .orderBy(desc(jobStatusHistory.createdAt)).limit(1).as("posting_move");
+  const ownStatus = sql<JobStatus>`case when ${postingMoved} then coalesce(${move.fromStatus}, 'sourced') else ${jobs.status} end`;
+  const decidedAt = sql<Date>`case when ${postingMoved} then coalesce(greatest(
+      (select max(earlier.created_at) from ${jobStatusHistory} earlier
+        where earlier.job_id = ${jobs.id} and earlier.to_status = ${move.fromStatus} and earlier.created_at < ${move.createdAt}),
+      ${jobs.triagedAt}), ${jobs.discoveredAt}) else ${jobs.statusChangedAt} end`.mapWith(jobs.statusChangedAt);
   const decided = await tx.select({
-    id: jobs.id, title: jobs.title, company: companies.name, status: jobs.status, fitScore: jobs.fitScore,
-    location: jobs.location, workMode: jobs.workMode, statusChangedAt: jobs.statusChangedAt,
-  }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id))
-    .where(or(isNotNull(jobs.triagedAt), ne(jobs.status, "sourced")))
-    .orderBy(desc(jobs.statusChangedAt)).limit(60);
+    id: jobs.id, title: jobs.title, company: companies.name, status: ownStatus, fitScore: jobs.fitScore,
+    location: jobs.location, workMode: jobs.workMode, statusChangedAt: decidedAt, postingClosed: postingMoved,
+  }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).leftJoinLateral(move, sql`true`)
+    .where(or(isNotNull(jobs.triagedAt), ne(ownStatus, "sourced")))
+    .orderBy(desc(decidedAt)).limit(60);
   const reasons = decided.length
     ? await tx.select({ jobId: feedback.jobId, verdict: feedback.verdict, reasons: feedback.reasons }).from(feedback)
       .where(inArray(feedback.jobId, decided.map((job) => job.id))).orderBy(desc(feedback.createdAt))
     : [];
-  const relatedJobs = decided.map(({ id, ...job }) => ({
-    job: { id, ...job },
+  const relatedJobs = decided.map(({ id, postingClosed, ...job }) => ({
+    job: { id, ...job, ...(postingClosed ? { postingClosed: true } : {}) },
     feedback: reasons.filter((row) => row.jobId === id).map(({ verdict, reasons: why }) => ({ verdict, reasons: why })),
   }));
   return {

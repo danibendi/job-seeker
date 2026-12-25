@@ -323,6 +323,54 @@ describe.skipIf(!enabled)("search review on PostgreSQL", () => {
     await expect(capabilities.withTask(task.identity, task.principal, capabilities.getTaskContext)).rejects.toMatchObject({ status: 409, message: "This search review is closed" });
   });
 
+  it("lists the owner's own decisions for the advisor, not the roles a posting check closed by itself", async () => {
+    const company = "Synthetic Review Decisions";
+    const [{ id: companyId }] = await sql`insert into companies (name, slug) values (${company}, ${`synthetic-${randomUUID()}`}) returning id`;
+    const now = Date.now();
+    const daysAgo = (days: number) => new Date(now - days * 86_400_000);
+    type Role = { title: string; status: string; statusChangedAt: Date; triagedAt?: Date; movedAt?: Date; history?: Array<[from: string, to: string, actor: string, at: Date]> };
+    async function insertRole(role: Role) {
+      const [{ id }] = await sql`insert into jobs (company_id, title, url, source, dedupe_key, status, status_changed_at, triaged_at, posting_moved_at, posting_moved_reason, discovered_at)
+        values (${companyId}, ${role.title}, 'https://example.invalid/role', 'synthetic', ${randomUUID()}, ${role.status}, ${role.statusChangedAt}, ${role.triagedAt ?? null},
+          ${role.movedAt ?? null}, ${role.movedAt ? "posting_closed" : null}, ${daysAgo(40)}) returning id`;
+      for (const [from, to, actor, at] of role.history ?? []) {
+        await sql`insert into job_status_history (job_id, from_status, to_status, actor, from_triaged, created_at) values (${id}, ${from}, ${to}, ${actor}, ${Boolean(role.triagedAt)}, ${at})`;
+      }
+      return id as string;
+    }
+    try {
+      // More untouched roles than the list holds, all closed by the check a moment ago.
+      for (let index = 0; index < 61; index += 1) {
+        await insertRole({ title: `Never reviewed ${index}`, status: "archived", statusChangedAt: daysAgo(0), movedAt: daysAgo(0), history: [["sourced", "archived", "system", daysAgo(0)]] });
+      }
+      await insertRole({ title: "Shortlisted, then its posting closed", status: "archived", statusChangedAt: daysAgo(1), movedAt: daysAgo(1),
+        history: [["sourced", "to_apply", "owner", daysAgo(2)], ["to_apply", "archived", "system", daysAgo(1)]] });
+      await insertRole({ title: "Saved for later, then its posting closed", status: "archived", statusChangedAt: daysAgo(1), movedAt: daysAgo(1), triagedAt: daysAgo(3),
+        history: [["sourced", "archived", "system", daysAgo(1)]] });
+      // A status change after the check's move makes the archive the owner's own again.
+      await insertRole({ title: "Closed by a check, archived again by the owner", status: "archived", statusChangedAt: daysAgo(4), movedAt: daysAgo(10),
+        history: [["sourced", "archived", "system", daysAgo(10)]] });
+      const passed = await insertRole({ title: "Passed by the owner", status: "archived", statusChangedAt: daysAgo(5), triagedAt: daysAgo(5), history: [["sourced", "archived", "owner", daysAgo(5)]] });
+      await sql`insert into feedback (job_id, verdict, reasons) values (${passed}, 'irrelevant', ${["Location"]})`;
+
+      const [{ id }] = await sql`insert into search_reviews (status) values ('questions_pending') returning id`;
+      const task = await runningReviewTask(id, "questions", 600_000);
+      const context = await capabilities.withTask(task.identity, task.principal, capabilities.getTaskContext) as {
+        relatedJobs: Array<{ job: { title: string; company: string; status: string; statusChangedAt: Date; postingClosed?: boolean }; feedback: Array<{ verdict: string; reasons: string[] }> }>;
+      };
+      const listed = context.relatedJobs.filter((row) => row.job.company === company);
+      expect(listed.map((row) => [row.job.title, row.job.status, row.job.postingClosed ?? false, new Date(row.job.statusChangedAt).getTime()])).toEqual([
+        ["Shortlisted, then its posting closed", "to_apply", true, daysAgo(2).getTime()],
+        ["Saved for later, then its posting closed", "sourced", true, daysAgo(3).getTime()],
+        ["Closed by a check, archived again by the owner", "archived", false, daysAgo(4).getTime()],
+        ["Passed by the owner", "archived", false, daysAgo(5).getTime()],
+      ]);
+      expect(listed[3].feedback).toEqual([{ verdict: "irrelevant", reasons: ["Location"] }]);
+    } finally {
+      await sql`delete from companies where id = ${companyId}`;
+    }
+  });
+
   it("a write PostgreSQL refuses is reported without the text its error quotes", async () => {
     const { searchReviews } = await import("../src/db/schema");
     const { REVIEW_ACTION_FAILED, runReviewAction } = await import("../src/lib/search-review-action");
