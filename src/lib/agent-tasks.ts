@@ -46,7 +46,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
-import { linkedinSearchAdmission, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkipReason } from "@/lib/linkedin-connection-state";
+import { linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkipReason } from "@/lib/linkedin-connection-state";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import {
   queueAnswerNotification,
@@ -1209,7 +1209,8 @@ export async function retryAgentTask(taskId: string, now = new Date(), tx?: Agen
     const { message: previousMessage, ...retainedCheckpoint } = retainedBrowserUsage.checkpoint;
     void previousMessage;
     const [updated] = await store.update(agentTasks).set({
-      ...retainedBrowserUsage,
+      // Why an earlier attempt left LinkedIn out is dropped too: the next claim reads the connection again.
+      payload: payloadForRetry(retainedBrowserUsage.payload),
       checkpoint: retainedCheckpoint,
       status: "queued",
       maxAttempts: sql`${agentTasks.attemptCount} + 3`,

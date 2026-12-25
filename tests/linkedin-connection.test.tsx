@@ -19,6 +19,7 @@ import {
   visibleSigninLink,
   type LinkedinConnectionRow,
   type SigninTaskRef,
+  payloadForRetry,
   requestedSearchSources,
   signinCleanupDeadline,
   sourcelessSearchMessage,
@@ -132,6 +133,11 @@ describe("searches and the LinkedIn connection", () => {
       expect(linkedinSearchAdmission(requestedSearchSources(kept), row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ sources: ["linkedin"], skipped: null, expectedName: "Alex Morgan" });
       expect(linkedinSearchAdmission(requestedSearchSources(kept), connection)).toMatchObject({ sources: [], skipped });
     }
+    // An owner Retry drops the old reason and keeps what the search asked for and its spend so far.
+    const retried = payloadForRetry({ ...sourcelessSearchPayload(stored, "signed_out"), browserSpendUsd: 0.42 });
+    expect(retried).toEqual({ purpose: "search_now", sources: ["linkedin"], execution: { sources: ["linkedin"], maxPages: 5 }, requestedSources: ["linkedin"], browserSpendUsd: 0.42 });
+    expect(payloadForRetry({ sources: ["public"], requestedSources: ["public", "linkedin"], linkedinSkipped: "not_connected" })).toEqual({ sources: ["public"], requestedSources: ["public", "linkedin"] });
+    expect(payloadForRetry({ jobId: "x" })).toEqual({ jobId: "x" });
     // The sources asked for survive even when an earlier claim had narrowed `sources`.
     expect(sourcelessSearchPayload({ sources: [], requestedSources: ["linkedin"], linkedinSkipped: "not_connected" }, "signed_out"))
       .toEqual({ sources: [], requestedSources: ["linkedin"], linkedinSkipped: "signed_out" });

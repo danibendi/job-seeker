@@ -281,6 +281,21 @@ try {
    if(cancelled.status==='queued')await new Promise(resolve=>setTimeout(resolve,250));
   }
   check(cancelled.status==='cancelled'&&cancelled.payload.linkedinSkipped===reason&&JSON.stringify(cancelled.payload.requestedSources)==='["linkedin"]'&&JSON.stringify(cancelled.payload.sources)==='["linkedin"]'&&cancelled.last_error?.startsWith('Skipped: LinkedIn'),`a LinkedIn-only search claimed while ${reason} is cancelled and keeps why and what it asked for`);
+  if(reason==='signed_out'){
+   // An owner Retry queues it again without the old reason; the next claim decides afresh from what it asked for.
+   const retried=await mcp('retry_agent_task',{task_id:linkedinOnly.task.id});
+   const [requeued]=await db`select status,payload from agent_tasks where id=${linkedinOnly.task.id}`;
+   check(retried.task?.id===linkedinOnly.task.id&&requeued.status==='queued'&&!('linkedinSkipped' in requeued.payload)&&JSON.stringify(requeued.payload.requestedSources)==='["linkedin"]','an owner Retry queues the search again without the old LinkedIn reason');
+   let again={status:'queued'};
+   for(const until=Date.now()+70_000;again.status==='queued'&&Date.now()<until;){
+    const claimed=await http('/api/worker/tasks/claim',worker,{kinds:['search']});
+    assert.equal(claimed.status,200,'claiming after the retry is accepted');
+    assert.equal(claimed.data?.task,null,'the retried search is still not handed to a worker while signed out');
+    [again]=await db`select status,payload from agent_tasks where id=${linkedinOnly.task.id}`;
+    if(again.status==='queued')await new Promise(resolve=>setTimeout(resolve,250));
+   }
+   check(again.status==='cancelled'&&again.payload.linkedinSkipped==='signed_out','the retried search is cancelled again with the current reason while still signed out');
+  }
  }
  console.log(JSON.stringify({schema:'job-seeker.protocol-verification',at:new Date().toISOString(),status:'passed',checks},null,2));
 } catch(error) {

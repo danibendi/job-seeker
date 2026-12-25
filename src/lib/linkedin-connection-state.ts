@@ -181,6 +181,18 @@ export function sourcelessSearchPayload(payload: Record<string, unknown>, skippe
 }
 
 /**
+ * The payload a task is queued again with at an owner Retry. Why an earlier
+ * attempt left LinkedIn out is dropped, so a search held later (for example at
+ * its browser budget) never asks an owner who has since connected to sign in
+ * again. The sources the search asked for, and everything else, stay.
+ */
+export function payloadForRetry(payload: Record<string, unknown>) {
+  const { linkedinSkipped: _skipped, ...kept } = payload;
+  void _skipped;
+  return kept;
+}
+
+/**
  * A daily LinkedIn read looks back to the start of the last finished read of the
  * same plan: at least one day, at most 30 days. With no finished read in the
  * last 30 days it looks back the full 30 days.
