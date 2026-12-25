@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { CircleCheck, ExternalLink, LoaderCircle, LogIn, TimerOff, Unplug } from "lucide-react";
 import { TaskRefresh } from "@/components/task-refresh";
-import { LinkedinCancelButton, LinkedinCardAnchor, LinkedinStartButton } from "@/components/settings/linkedin-card-actions";
+import { LinkedinCancelButton, LinkedinCardAnchor, LinkedinCardReveal, LinkedinStartButton } from "@/components/settings/linkedin-card-actions";
 import { formatRelativePastTime } from "@/lib/assistant-status";
 import { formatShortDate, formatTime } from "@/lib/format";
 import type { LinkedinCard } from "@/lib/linkedin-connection";
@@ -54,6 +54,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
   return <section className="card card-pad settings-card li-card" id="linkedin" aria-labelledby="linkedin-heading">
     <TaskRefresh active={state.kind === "opening" || state.kind === "ready" || (state.kind === "window_closed" && state.settling === true)} intervalMs={4_000} />
     <LinkedinCardAnchor />
+    <LinkedinCardReveal state={state.kind === "window_closed" && state.settling ? "window_closed:settling" : state.kind} />
     <h2 id="linkedin-heading">LinkedIn</h2>
     <div aria-live="polite"><div className="li-body" data-kind={state.kind}>
       <div className="li-status">

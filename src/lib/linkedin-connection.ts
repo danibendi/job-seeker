@@ -141,6 +141,7 @@ export async function cancelLinkedinSignin(taskId: string, now = new Date()) {
     if (!current || !task) return false;
     if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Cancelled the LinkedIn sign-in", now, tx);
     await endLinkedinSignin(tx, task.id, "cancelled", now);
+    await tx.insert(activityLog).values({ actor: "owner", type: "linkedin_signin_cancelled", payload: { task_id: task.id }, message: "Cancelled the LinkedIn sign-in." });
     return true;
   });
 }

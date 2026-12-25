@@ -85,10 +85,83 @@ export function LinkedinCancelButton({ taskId }: { taskId: string }) {
   </>;
 }
 
-/** Home's "Sign in to LinkedIn again" links here; bring the card into view after the page loads. */
+type Edges = { top: number; bottom: number };
+
+/**
+ * How far to scroll the page so the card sits between the sticky app bar and the bottom
+ * navigation (`view`), with a small gap. Positive scrolls down. The card's last line comes
+ * first: when the card is taller than the space, its bottom is shown and its top may go under
+ * the app bar. Nothing moves when the card is already in full view, or when none of it is on
+ * screen: the person has scrolled elsewhere and is reading something else.
+ */
+export function revealScrollDelta(card: Edges, view: Edges, gap = 12): number {
+  if (card.bottom <= view.top || card.top >= view.bottom) return 0;
+  if (card.top >= view.top && card.bottom <= view.bottom) return 0;
+  if (card.bottom > view.bottom) return card.bottom - view.bottom + gap;
+  const fits = card.bottom - card.top + 2 * gap <= view.bottom - view.top;
+  return fits ? card.top - view.top - gap : 0;
+}
+
+/** The part of the window not covered by the sticky app bar or the phone's bottom navigation. */
+function visibleArea(): Edges {
+  const bar = document.querySelector(".appbar")?.getBoundingClientRect();
+  const tabbar = document.querySelector(".tabbar")?.getBoundingClientRect();
+  return {
+    top: bar && bar.height > 0 ? Math.max(0, bar.bottom) : 0,
+    bottom: tabbar && tabbar.height > 0 ? Math.min(window.innerHeight, tabbar.top) : window.innerHeight,
+  };
+}
+
+/**
+ * When the card changes to a taller state, such as from "opening the sign-in" to "waiting for you
+ * to sign in", it grows downwards and its last line can end up under the bottom navigation. Then
+ * bring the whole card into view, once per change of state: the card's own refreshes every few
+ * seconds leave the scroll position alone.
+ */
+export function LinkedinCardReveal({ state }: { state: string }) {
+  const marker = useRef<HTMLSpanElement>(null);
+  const last = useRef<{ state: string; height: number } | null>(null);
+  useEffect(() => {
+    const card = marker.current?.closest("section");
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    const previous = last.current;
+    last.current = { state, height: rect.height };
+    if (!previous || previous.state === state || rect.height <= previous.height) return;
+    const delta = revealScrollDelta(rect, visibleArea());
+    if (delta !== 0) window.scrollBy({ top: delta });
+  });
+  return <span ref={marker} hidden />;
+}
+
+type Address = { location: { hash: string; pathname: string; search: string }; history: { replaceState(data: null, unused: string, url: string): void } };
+
+/**
+ * Takes #linkedin off the address without a new history entry. While the card polls, a refresh
+ * that fails (a phone losing signal for a moment) makes Next.js reload the page at its own copy
+ * of the address. With a fragment that "reload" is only a jump within the page, so the card froze
+ * until the person reloaded by hand.
+ *
+ * The state is null on purpose. Next.js patches replaceState: given null it copies its own history
+ * state into the entry and updates its copy of the address. Given its own state back, it would keep
+ * the old address, fragment included, and put that back on the next refresh.
+ */
+export function forgetLinkedinFragment({ location, history }: Address) {
+  if (location.hash !== "#linkedin") return false;
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
+  return true;
+}
+
+/**
+ * Home's "Sign in to LinkedIn again" links here; bring the card into view after the page loads,
+ * then forget the fragment. A frame later, so Next.js has patched replaceState on a fresh page load.
+ */
 export function LinkedinCardAnchor() {
   useEffect(() => {
-    if (window.location.hash === "#linkedin") document.getElementById("linkedin")?.scrollIntoView({ block: "start" });
+    if (window.location.hash !== "#linkedin") return;
+    document.getElementById("linkedin")?.scrollIntoView({ block: "start" });
+    const frame = window.requestAnimationFrame(() => forgetLinkedinFragment(window));
+    return () => window.cancelAnimationFrame(frame);
   }, []);
   return null;
 }
