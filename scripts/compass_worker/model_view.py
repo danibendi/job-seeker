@@ -80,7 +80,7 @@ def model_payload(task: Mapping[str, Any]) -> Any:
     keep_linkedin = linkedin_active_for_model(task)
     view = {
         key: value for key, value in payload.items()
-        if key != "requestedSources" and (keep_linkedin or not key.startswith("linkedin"))
+        if key != "requestedSources" and (keep_linkedin or not (isinstance(key, str) and key.startswith("linkedin")))
     }
     if isinstance(view.get("sources"), list):
         view["sources"] = list(active)

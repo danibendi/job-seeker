@@ -403,9 +403,9 @@ const FINAL_INSTRUCTIONS = [
 ];
 
 function searchSources(task: TaskContextInput) {
-  return Array.isArray(task.payload.sources)
-    ? task.payload.sources.filter((source): source is string => typeof source === "string")
-    : [];
+  // A payload that is not an object names no sources.
+  const sources = plainRecord(task.payload)?.sources;
+  return Array.isArray(sources) ? sources.filter((source): source is string => typeof source === "string") : [];
 }
 
 export function selectTaskContextStrategy<T extends StrategySectionContext>(kind: AgentTaskKind, sections: readonly T[]) {

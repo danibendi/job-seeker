@@ -34,7 +34,7 @@ from .compact_evaluation import (
 )
 from .evaluation import ModelEffortProfile, select_task_profile
 from .mcp import TaskMcp
-from .model_view import LINKEDIN_INACTIVE_INSTRUCTION, linkedin_active_for_model
+from .model_view import LINKEDIN_INACTIVE_INSTRUCTION, linkedin_active_for_model, linkedin_stage_finished
 from .runner import AdapterResult, TaskControl
 
 
@@ -441,15 +441,8 @@ class HermesKanbanAdapter:
 
     @staticmethod
     def _linkedin_collection_completed(task: Mapping[str, Any], attempt: int) -> bool:
-        checkpoint = task.get("checkpoint")
-        if not isinstance(checkpoint, dict):
-            return False
-        collection = checkpoint.get("linkedin_collection")
-        return bool(
-            isinstance(collection, dict)
-            and (collection.get("collected") is True or collection.get("stage_finished") is True)
-            and collection.get("attempt") == attempt
-        )
+        # One rule for every adapter: the one that decides what a model is shown.
+        return linkedin_stage_finished({**task, "attemptCount": attempt})
 
     @staticmethod
     def _public_remaining_budget(task: Mapping[str, Any]) -> dict[str, int] | None:
