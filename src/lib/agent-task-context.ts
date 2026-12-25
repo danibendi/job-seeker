@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentTaskKind } from "./agent-task-contract";
-import type { EffectiveSearchPolicy } from "./settings";
+import { DEFAULT_RADIUS_KM, type EffectiveSearchPolicy } from "./settings";
 import { prepareLinkedinSnapshot } from "./linkedin-availability";
 
 type StrategySectionContext = {
@@ -340,7 +340,7 @@ export function searchReviewInstructions(phase: "questions" | "proposal") {
   return [
     ...common,
     "Phase: proposal. Compare the owner's answers and note with the current settings and propose only changes the answers support. Each change names one field from request.changeableSettings, gives the complete new value for that field (not a delta), and a one-line reason that refers to the owner's answer, for example: You want in-house roles only.",
-    "Value formats: targetRoles, languages, excludedCompanies and excludedKeywords are lists of text; minimumFitScore is a multiple of 5 from 0 to 100; notesMd is text or null; locations is a list of {city, country, radiusKm} with a two-letter country code; workModes is a list of onsite and hybrid; remoteEnabled, remoteIncludeWorldwide and remoteIncludeUnspecified are true or false; remoteCountries is a list of two-letter country codes; remoteSearchLocations is a list of {city, country}. Keep existing values the owner did not ask to remove.",
+    `Value formats: targetRoles, languages, excludedCompanies and excludedKeywords are lists of text; minimumFitScore is a multiple of 5 from 0 to 100; notesMd is text or null; locations is a list of {city, country, radiusKm} with a two-letter country code, where radiusKm is how far around the city to look, in km: keep a listed place's distance unless the owner asked to change it, and give a new place ${DEFAULT_RADIUS_KM} unless the owner named a distance; workModes is a list of onsite and hybrid; remoteEnabled, remoteIncludeWorldwide and remoteIncludeUnspecified are true or false; remoteCountries is a list of two-letter country codes; remoteSearchLocations is a list of {city, country}. Keep existing values the owner did not ask to remove.`,
     "While settings.remote.searchLocations is empty, remote search uses the office locations (effectivePolicy.remote.searchLocations lists the places in use). Never propose an empty remoteSearchLocations: give the complete list of places remote search should use.",
     "Call submit_search_review_proposal exactly once with settings_fingerprint set to request.settingsFingerprint. If the answers need no change, submit an empty list. If the tool rejects a value, correct it and call again; if it reports that the settings changed, reload get_task_context and draft again from the new settings. Then return succeeded.",
   ];
