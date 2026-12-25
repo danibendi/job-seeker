@@ -35,6 +35,8 @@ const BOARD_STAGES = STAGES.filter((stage) => stage.id !== "active");
 const MIN_OPTIONS = [0, 50, 60, 70, 80, 90];
 const BOARD_PAGE = 6;
 
+/** In Closed, roles a posting check moved (the only archived roles the client gets) come before the person's own passes; the order within each group stays. */
+const closedFirst = (stage: Stage, list: PipelineItem[]) => stage.id === "closed" ? [...list].sort((a, b) => Number(b.job.status === "archived") - Number(a.job.status === "archived")) : list;
 const matches = (stage: Stage, item: PipelineItem) => stage.statuses.includes(item.job.status) && (stage.where?.(item) ?? true);
 const destinationsOf = (item: PipelineItem) => jobDestinations(item.job.status, Boolean(item.job.triagedAt));
 /** The first destination in a column that this job is actually allowed to reach, or null when the column is not a valid drop. */
@@ -78,7 +80,10 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       .filter((item) => !needle || item.job.title.toLowerCase().includes(needle) || item.company.name.toLowerCase().includes(needle) || (item.job.location ?? "").toLowerCase().includes(needle));
   }, [items, min, query]);
   const counts = useMemo(() => Object.fromEntries(STAGES.map((option) => [option.id, filtered.filter((item) => matches(option, item)).length])), [filtered]);
-  const visible = useMemo(() => filtered.filter((item) => matches(STAGES.find((option) => option.id === stage) ?? STAGES[0], item)), [filtered, stage]);
+  const visible = useMemo(() => {
+    const current = STAGES.find((option) => option.id === stage) ?? STAGES[0];
+    return closedFirst(current, filtered.filter((item) => matches(current, item)));
+  }, [filtered, stage]);
 
   function sync(next: { stage?: string; min?: number; view?: "list" | "board" }) {
     const nextStage = next.stage ?? stage;
@@ -160,7 +165,7 @@ function Board({ items, onMove }: { items: PipelineItem[]; onMove: (item: Pipeli
   const [over, setOver] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, number>>({});
-  const grouped = useMemo(() => Object.fromEntries(BOARD_STAGES.map((stage) => [stage.id, items.filter((item) => matches(stage, item))])) as Record<string, PipelineItem[]>, [items]);
+  const grouped = useMemo(() => Object.fromEntries(BOARD_STAGES.map((stage) => [stage.id, closedFirst(stage, items.filter((item) => matches(stage, item)))])) as Record<string, PipelineItem[]>, [items]);
   const dragged = dragging ? items.find((item) => item.job.id === dragging) ?? null : null;
   const reset = () => { setDragging(null); setOver(null); };
 
