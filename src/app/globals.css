@@ -231,9 +231,7 @@ p { margin: 0; }
 .settings-card { display: grid; gap: 18px; }
 .settings-card h2 { font-size: 17px; }
 .settings-foot { display: flex; align-items: center; gap: 12px; }
-/* Why a search was not queued (DEV-192): a line of its own under all the buttons beside it, and clear of the card below an app bar. */
-.settings-foot:has(> .search-error) { flex-wrap: wrap; }
-.error.search-error { flex: 1 0 100%; order: 1; margin-top: 0; }
+/* Why a search was not queued (DEV-192), clear of the card below the app bar. */
 .appbar + .error { margin: 0 0 12px; }
 .settings-foot .status { font-size: 12.5px; color: var(--good-ink); }
 .settings-foot .status.bad { color: var(--bad-ink); }

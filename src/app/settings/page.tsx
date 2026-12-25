@@ -11,7 +11,7 @@ import { LinkedinCardView } from "@/components/settings/linkedin-card";
 import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
-import { getSettingsData, isSearchQueued } from "@/lib/data";
+import { getSettingsData } from "@/lib/data";
 import { LIMITS } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
 import { vapidConfig } from "@/lib/web-push";
@@ -24,8 +24,6 @@ import { stableJsonHash } from "@/lib/agent-task-contract";
 
 export const metadata: Metadata = { title: "Settings" };
 export const dynamic = "force-dynamic";
-// Search now runs the posting re-check after responding, inside this limit.
-export const maxDuration = 60;
 
 const TABS = [
   { id: "general", label: "General" },
@@ -51,9 +49,8 @@ const NOTIFICATION_SWITCHES = [
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; review?: string }> }) {
   const { tab: requested, review: reviewFlash } = await searchParams;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
-  const [{ settings, preferences, target, timeZone }, searchQueued, review, workspace, linkedin] = await Promise.all([
+  const [{ settings, preferences, target, timeZone }, review, workspace, linkedin] = await Promise.all([
     getSettingsData(),
-    tab === "schedule" ? isSearchQueued() : Promise.resolve(false),
     tab === "search" && hasDatabase() ? getSettingsReviewState() : Promise.resolve(null),
     tab === "search" && hasDatabase() ? getWorkspace() : Promise.resolve(null),
     tab === "search" ? getLinkedinCard() : Promise.resolve(null),
@@ -90,7 +87,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "locations" && <LocationsForm locations={settings.locations} workModes={settings.workModes} remote={settings.remote} />}
 
-    {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} searchQueued={searchQueued} />}
+    {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} />}
 
     {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")}>
       <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">

@@ -111,7 +111,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     if (child.kind !== "linkedin_evaluate" || !child.parentTaskId) continue;
     evaluationsByParent.set(child.parentTaskId, [...(evaluationsByParent.get(child.parentTaskId) ?? []), child]);
   }
-  return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
+  return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” in Activity or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
     // Only executors that can run this task: a search review runs on Codex only, the direct API runs only a public-only search.
     const choices = assignableExecutors(task, offered);

@@ -458,12 +458,6 @@ export async function getSettingsData() {
   return { settings, preferences: preferences[0] ?? DEFAULT_NOTIFICATION_PREFERENCES, target: target[0] ?? null, timeZone };
 }
 
-export async function isSearchQueued() {
-  if (!hasDatabase()) return false;
-  const [row] = await getDb().select({ id: requests.id }).from(requests).where(and(inArray(requests.purpose, ["search_now", "scheduled_search"]), inArray(requests.status, ["open", "in_progress"]))).limit(1);
-  return Boolean(row);
-}
-
 export async function searchJobs(query: string, status?: JobStatus) {
   const filters = [or(ilike(jobs.title, `%${query}%`), ilike(companies.name, `%${query}%`))];
   if (status) filters.push(eq(jobs.status, status));
