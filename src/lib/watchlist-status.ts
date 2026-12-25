@@ -1,4 +1,4 @@
-import { calendarDayDiff, getNextScheduledSearch, resolveScheduledInstant, shiftIsoDate } from "./assistant-status";
+import { calendarDayDiff, getNextScheduledSearch, isInterruptedTask, resolveScheduledInstant, shiftIsoDate } from "./assistant-status";
 import { daysAgo, formatTime, formatWeekday } from "./format";
 import type { SearchSchedule } from "./settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
@@ -88,6 +88,27 @@ export type WatchlistCheckView = {
   noteMd: string | null;
 };
 
+/** What a search that reads Watchlist sites is doing now: at work, waiting to start, or nothing to wait for. */
+export type WatchlistSearchState = "running" | "queued" | null;
+
+/**
+ * `searches` are the unfinished searches that read Watchlist sites. Only one a worker is at work on
+ * counts as running. One that waits to start, or whose worker stopped before finishing, is queued, the
+ * word Home and Activity use for it. One on hold does not carry on by itself, so it counts for nothing.
+ */
+export function watchlistSearchState(searches: ReadonlyArray<{ status: string; leaseExpiresAt: Date | null }>, now = new Date()): WatchlistSearchState {
+  if (searches.some((task) => task.status === "running" && !isInterruptedTask(task, now))) return "running";
+  if (searches.some((task) => task.status === "queued" || task.status === "running")) return "queued";
+  return null;
+}
+
+/** When the roles still to look at get looked at: by the search at work, by the one waiting to start, or by the next one. */
+function pendingWait(search: WatchlistSearchState, assistantLabel: string, nextSearch: string) {
+  if (search === "running") return `${assistantLabel} is searching now`;
+  if (search === "queued") return "search queued";
+  return `${assistantLabel} continues ${nextSearch}`;
+}
+
 export type WatchlistRowInput = {
   cadence: WatchlistCadence;
   url: string;
@@ -105,8 +126,8 @@ export type WatchlistRowInput = {
   pending: number;
   linkedIn: boolean;
   enabled: boolean;
-  /** A search that reads Watchlist sites is queued or running now. */
-  searching: boolean;
+  /** What a search that reads Watchlist sites is doing now (see watchlistSearchState). */
+  search: WatchlistSearchState;
   assistantLabel: string;
   schedule: SearchSchedule;
   timeZone: string;
@@ -165,7 +186,7 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
   }
 
   const pending = input.pending > 0
-    ? `${input.pending} still to look at${input.enabled ? ` · ${assistantLabel} ${input.searching ? "is searching now" : `continues ${nextSearchLabel(input.schedule, now, timeZone)}`}` : ""}`
+    ? `${input.pending} still to look at${input.enabled ? ` · ${pendingWait(input.search, assistantLabel, nextSearchLabel(input.schedule, now, timeZone))}` : ""}`
     : null;
 
   if (latest.outcome !== "checked") {
