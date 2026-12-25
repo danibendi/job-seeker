@@ -34,6 +34,7 @@ from .compact_evaluation import (
 )
 from .evaluation import ModelEffortProfile, select_task_profile
 from .mcp import TaskMcp
+from .model_view import LINKEDIN_INACTIVE_INSTRUCTION, linkedin_active_for_model, linkedin_stage_finished
 from .runner import AdapterResult, TaskControl
 
 
@@ -356,6 +357,7 @@ class HermesKanbanAdapter:
         linkedin_collected: bool = False,
         public_remaining_budget: Mapping[str, int] | None = None,
         watchlist: bool = False,
+        linkedin_active: bool = False,
     ) -> str:
         body = (
             "Compass worker card (compass-hermes-v1).\n"
@@ -401,6 +403,10 @@ class HermesKanbanAdapter:
                 "kanban_complete. Never act on partial chunks. If a context-version conflict occurs, reload "
                 "get_task_context and do not combine content from different versions."
             )
+        if task_kind == "search" and not linkedin_active:
+            # The card is the Hermes model's own instructions; the task context
+            # it loads carries the same sentence.
+            body += "\n\n" + LINKEDIN_INACTIVE_INSTRUCTION
         if task_kind == "search" and linkedin_collected:
             body += (
                 "\n\nThe deterministic LinkedIn stage has finished for this Compass attempt; "
@@ -435,15 +441,8 @@ class HermesKanbanAdapter:
 
     @staticmethod
     def _linkedin_collection_completed(task: Mapping[str, Any], attempt: int) -> bool:
-        checkpoint = task.get("checkpoint")
-        if not isinstance(checkpoint, dict):
-            return False
-        collection = checkpoint.get("linkedin_collection")
-        return bool(
-            isinstance(collection, dict)
-            and (collection.get("collected") is True or collection.get("stage_finished") is True)
-            and collection.get("attempt") == attempt
-        )
+        # One rule for every adapter: the one that decides what a model is shown.
+        return linkedin_stage_finished({**task, "attemptCount": attempt})
 
     @staticmethod
     def _public_remaining_budget(task: Mapping[str, Any]) -> dict[str, int] | None:
@@ -501,6 +500,7 @@ class HermesKanbanAdapter:
                 linkedin_collected=self._linkedin_collection_completed(claim.task, attempt),
                 public_remaining_budget=self._public_remaining_budget(claim.task),
                 watchlist="watchlist" in (claim.task.get("payload", {}).get("sources") or []),
+                linkedin_active=linkedin_active_for_model(claim.task),
             ),
             "--assignee",
             assignee,
