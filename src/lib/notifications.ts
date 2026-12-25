@@ -80,6 +80,18 @@ async function queue(store: Store, key: string, message: ComposedNotification | 
   ).onConflictDoNothing({ target: pushMessages.messageKey });
 }
 
+/**
+ * Adds a browser's device, or refreshes the keys of one already known. A new device is timed
+ * from this insert, not from the start of its transaction (the column default): a registration
+ * that waited for its turn must not be owed messages queued while it waited.
+ */
+export async function saveDevice(store: Store, subscription: { endpoint: string; p256dh: string; auth: string }, now: Date) {
+  const [device] = await store.insert(pushDevices).values({ ...subscription, createdAt: sql<Date>`clock_timestamp()` })
+    .onConflictDoUpdate({ target: pushDevices.endpoint, set: { p256dh: subscription.p256dh, auth: subscription.auth, updatedAt: now } })
+    .returning({ id: pushDevices.id, scope: pushDevices.scope });
+  return device;
+}
+
 /** A search's final chunk finished. Its message is composed once its roles are scored. */
 export async function queueSearchNotification(store: Store, requestId: string, now: Date) {
   await queue(store, `search:${requestId}`, { category: "search", requestId, readyBy: new Date(now.getTime() + SEARCH_SCORE_WAIT_MS) });

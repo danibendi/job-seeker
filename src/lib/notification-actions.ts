@@ -9,7 +9,7 @@ import { activityLog, eventsOutbox, notificationPreferences, pushDevices } from 
 import { isOpenAccess } from "@/lib/open-access";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { ALL_NOTIFICATION_SWITCHES, DEVICE_SCOPES, FIRST_DEVICE_SWITCHES, type DeviceScope } from "@/lib/notification-messages";
-import { deviceState, notificationsConfigured, otherDeviceCount, PUSH_DEVICE_COOKIE, sendTestNotification } from "@/lib/notifications";
+import { deviceState, notificationsConfigured, otherDeviceCount, PUSH_DEVICE_COOKIE, saveDevice, sendTestNotification } from "@/lib/notifications";
 import { isSupportedPushEndpoint, validPushKeys } from "@/lib/web-push";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -50,9 +50,7 @@ export async function registerPushDevice(input: { endpoint: string; p256dh: stri
     // Serializes registrations, so only one can be the first device.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`);
     const [existing] = await tx.select().from(pushDevices).where(eq(pushDevices.endpoint, parsed.data.endpoint)).limit(1);
-    const [device] = await tx.insert(pushDevices).values({ endpoint: parsed.data.endpoint, p256dh: parsed.data.p256dh, auth: parsed.data.auth })
-      .onConflictDoUpdate({ target: pushDevices.endpoint, set: { p256dh: parsed.data.p256dh, auth: parsed.data.auth, updatedAt: now } })
-      .returning({ id: pushDevices.id, scope: pushDevices.scope });
+    const device = await saveDevice(tx, parsed.data, now);
     let switchedOn = false;
     if (!existing && await otherDeviceCount(tx, parsed.data.endpoint) === 0) {
       const [preferences] = await tx.select().from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
