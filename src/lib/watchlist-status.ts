@@ -62,7 +62,9 @@ export function nextSearchLabel(schedule: SearchSchedule, now: Date, timeZone: s
 
 /**
  * When a site checked successfully at `lastGood` is checked next: the first
- * scheduled search on or after its due date, or the due date itself without a schedule.
+ * scheduled search on or after its due date. Without a schedule only a search
+ * checks it, so a later due date reads "at a search from tomorrow": a bare
+ * "tomorrow" left a tester unsure whether a check would happen without one.
  */
 export function nextCheckLabel(lastGood: Date, cadence: WatchlistCadence, schedule: SearchSchedule, now: Date, timeZone: string) {
   const tz = zone(timeZone);
@@ -70,7 +72,7 @@ export function nextCheckLabel(lastGood: Date, cadence: WatchlistCadence, schedu
   const dueStart = resolveScheduledInstant(dueDate, "00:00", tz);
   if (dueStart.getTime() <= now.getTime()) return nextSearchLabel(schedule, now, tz);
   const next = getNextScheduledSearch(schedule, tz, new Date(dueStart.getTime() - 1));
-  return next ? relativeDay(next.dueAt, now, tz) : relativeLocalDate(dueDate, now, tz);
+  return next ? relativeDay(next.dueAt, now, tz) : `at a search from ${relativeLocalDate(dueDate, now, tz)}`;
 }
 
 export type WatchlistCheckView = {

@@ -30,11 +30,17 @@ describe("which Watchlist sites are due", () => {
   });
 
   it("names the next check from the schedule when one is on", () => {
-    expect(nextCheckLabel(new Date("2026-12-02T09:02:00Z"), "daily", OFF, NOW, TZ)).toBe("tomorrow");
-    expect(nextCheckLabel(new Date("2026-11-27T09:02:00Z"), "weekly", OFF, NOW, TZ)).toBe("Fri 4 Dec");
+    expect(nextCheckLabel(new Date("2026-12-02T09:02:00Z"), "daily", WEEKDAYS, NOW, TZ)).toBe("tomorrow");
     // Friday's daily check is next read on Monday when searches run on weekdays.
     const friday = new Date("2026-12-04T10:00:00Z");
     expect(nextCheckLabel(new Date("2026-12-04T09:02:00Z"), "daily", WEEKDAYS, friday, TZ)).toBe("Mon 7 Dec");
+  });
+
+  it("says only a search checks a site when no search is scheduled", () => {
+    expect(nextCheckLabel(new Date("2026-12-02T09:02:00Z"), "daily", OFF, NOW, TZ)).toBe("at a search from tomorrow");
+    expect(nextCheckLabel(new Date("2026-11-27T09:02:00Z"), "weekly", OFF, NOW, TZ)).toBe("at a search from Fri 4 Dec");
+    // Already due: the next search checks it, as before.
+    expect(nextCheckLabel(new Date("2026-12-01T09:02:00Z"), "daily", OFF, NOW, TZ)).toBe("at the next search");
   });
 });
 
@@ -47,7 +53,7 @@ describe("the report in each Watchlist row", () => {
       meta: { text: "checked today · 2 new, 1 saved", warn: false },
       headline: { text: "2 new since yesterday" },
       notFit: "1 didn’t fit",
-      when: "Checked today 09:02 · next check tomorrow",
+      when: "Checked today 09:02 · next check at a search from tomorrow",
       coverage: "Read in full · 38 open roles",
     });
   });
@@ -67,7 +73,7 @@ describe("the report in each Watchlist row", () => {
   it("marks a site the assistant read as possibly incomplete and shows its note", () => {
     const latest = check({ method: "assistant", checkedAt: new Date("2026-11-27T09:00:00Z"), newCount: 0, openCount: 3, noteMd: "Offer-stage role remains listed." });
     const view = watchlistRowView(row({ cadence: "weekly", latest, latestGood: latest, previousGood: check({ id: "c0", checkedAt: new Date("2026-11-20T09:00:00Z") }), goodChecks: 2 }));
-    expect(view).toMatchObject({ meta: { text: "checked Fri 27 Nov · nothing new" }, headline: { text: "Nothing new" }, noteMd: "Offer-stage role remains listed.", when: "Checked Fri 27 Nov · next check Fri 4 Dec", coverage: "Read by Orbit · may miss roles" });
+    expect(view).toMatchObject({ meta: { text: "checked Fri 27 Nov · nothing new" }, headline: { text: "Nothing new" }, noteMd: "Offer-stage role remains listed.", when: "Checked Fri 27 Nov · next check at a search from Fri 4 Dec", coverage: "Read by Orbit · may miss roles" });
   });
 
   it("says why a site could not be checked, with the last good check and the next try", () => {
