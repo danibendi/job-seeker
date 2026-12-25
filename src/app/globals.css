@@ -663,7 +663,11 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .proposal .dec .btn-good.on { background: var(--good-ink); color: #fff; }
 .proposal .dec .btn-secondary.on { background: var(--neutral-soft); border-color: var(--line-2); }
 .proposal .ch.skipped .ch-body { opacity: 0.5; }
-.apply-row { margin-top: 4px; }
+/* Apply stays in view while the proposals scroll, so one Accept does not look final: just above the phone tab bar (40), below the app bar. */
+.apply-row { position: sticky; z-index: 20; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); margin: 4px -16px 0; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--line); }
+/* A button reached with the keyboard stops clear of the row, not under it. */
+.proposal .dec .btn { scroll-margin-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 84px); }
+@media (min-width: 900px) { .apply-row { bottom: 0; } .proposal .dec .btn { scroll-margin-bottom: 84px; } }
 .apply-row .btn:disabled { cursor: not-allowed; }
 
 /* Last in the file so the wide-screen layout above (sidebar column, review rail)
