@@ -15,6 +15,9 @@ import { reviewReasons } from "@/lib/review";
 import { zonedDateParts } from "@/lib/time";
 import { postingRowWarning } from "@/lib/posting-status";
 import { redirect } from "next/navigation";
+import { hasDatabase } from "@/db";
+import { ReviewLinkRow } from "@/components/search-review/review-rows";
+import { getActiveSearchReview, getSearchReviewView } from "@/lib/search-review-store";
 
 export const metadata: Metadata = { title: "Home" };
 export const dynamic = "force-dynamic";
@@ -24,11 +27,16 @@ const REVIEW_ROWS = 5;
 export default async function HomePage() {
   const data = await getTodayData();
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
+  const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
+  const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
+  // Questions and a proposal wait here; while the assistant works, the status row names the review.
+  const reviewNeedsYou = searchReview && ["questions", "proposal", "failed", "paused"].includes(searchReview.display) ? searchReview : null;
+  const reviewWaiting = Boolean(searchReview && ["preparing_questions", "drafting"].includes(searchReview.display));
   const now = new Date();
   const { hour } = zonedDateParts(now, data.timeZone);
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: data.timeZone, weekday: "long", day: "numeric", month: "long" }).format(now);
-  const otherNeeds = data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
+  const otherNeeds = (reviewNeedsYou ? 1 : 0) + data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
   // Every role still to review goes to the client list, so the next role can join as soon as one is decided.
   const review: ReviewRow[] = data.jobs.map(({ job, company }) => ({
     id: job.id,
@@ -41,7 +49,7 @@ export default async function HomePage() {
     posting: postingRowWarning(job, now, data.timeZone),
   }));
 
-  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
+  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0 || reviewWaiting;
 
   return <>
     <RefreshWhenStale renderedAt={now.getTime()} />
@@ -63,6 +71,7 @@ export default async function HomePage() {
     <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
 
     <NeedsYou prompts={data.applyPrompts.map(({ job, company, openedAt }) => ({ jobId: job.id, title: job.title, company: company.name, openedAt: openedAt.toISOString() }))} otherCount={otherNeeds}>
+      {reviewNeedsYou && <ReviewLinkRow view={reviewNeedsYou} assistantLabel={data.workspace.assistantLabel} timeZone={data.timeZone} context="home" />}
       {data.tailorings.map(({ tailoring, job, company }) => <div className="row" key={tailoring.id}>
         <span className="menu-icon"><FileText aria-hidden /></span>
         <Link href={`/cv?tailoring=${tailoring.id}`} style={{ minWidth: 0 }}><span className="title truncate">CV changes for {company.name}</span><span className="meta truncate">{tailoring.changes.filter((change) => change.decision === "pending").length} to decide · {job.title}</span></Link>
