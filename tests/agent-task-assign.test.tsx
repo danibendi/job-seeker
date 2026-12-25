@@ -42,11 +42,16 @@ describe('assigning a queued task', () => {
     expect(options(render(question))).toEqual(['hermes', 'api']);
   });
 
-  it('never offers the direct API for a search that checks Watchlist sites', () => {
+  it('never offers the direct API for a search that checks Watchlist sites, nor any change for a LinkedIn sign-in', () => {
     vi.stubEnv('COMPASS_SELECTABLE_EXECUTORS', 'api,hermes,codex');
     const search = (sources: string[]) => ({ ...queued('search', '55555555-5555-4555-8555-555555555555'), payload: { sources } }) as AgentTaskRecord;
     expect(options(render(search(['watchlist', 'public'])))).toEqual(['hermes', 'codex']);
     expect(options(render(search(['public'])))).toEqual(['api', 'hermes', 'codex']);
+    const signin = { ...queued('linkedin_signin', '66666666-6666-4666-8666-666666666666'), executor: 'codex' } as AgentTaskRecord;
+    const signinHtml = render(signin);
+    expect(options(signinHtml)).toEqual([]);
+    expect(fixed(signinHtml)).toEqual([]);
+    expect(signinHtml).not.toContain('Assign');
 
     vi.stubEnv('COMPASS_SELECTABLE_EXECUTORS', 'api');
     const onlyApi = render(search(['watchlist']));

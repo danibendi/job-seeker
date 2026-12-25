@@ -41,9 +41,12 @@ export function supportedExecutor(value: string | null | undefined, allowed: rea
  * assign action applies the same rule, so the list never offers a choice it
  * would refuse or that no worker could take:
  * - a search review runs on Codex only;
- * - the direct model API cannot check Watchlist sites.
+ * - the direct model API cannot check Watchlist sites;
+ * - a LinkedIn sign-in is opened by the search worker it was queued for, within
+ *   its short window, so it is never reassigned (a new one starts from Settings → Search).
  */
 export function assignableExecutors(task: { kind: string; payload: Record<string, unknown> | null }, offered: readonly WorkerExecutor[] = selectableExecutors()): WorkerExecutor[] {
+  if (task.kind === "linkedin_signin") return [];
   if (task.kind === "search_review") return offered.filter((executor) => executor === "codex");
   const sources = Array.isArray(task.payload?.sources) ? task.payload.sources : [];
   if (task.kind === "search" && sources.includes("watchlist")) return offered.filter((executor) => executor !== "api");

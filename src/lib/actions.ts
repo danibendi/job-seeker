@@ -914,6 +914,7 @@ export async function controlAgentTask(form: FormData) {
       // The direct model API cannot run a search that checks Watchlist sites, however it was queued.
       const [queued] = await tx.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1).for("update");
       if (queued?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
+      if (queued?.kind === "linkedin_signin") throw new Error("A LinkedIn sign-in stays with the search assistant. Start a new one from Settings → Search.");
       if (queued?.kind === "search") assertWatchlistExecutor(executor, Array.isArray(queued.payload.sources) ? queued.payload.sources.filter((source): source is string => typeof source === "string") : []);
       // The same rule the task list uses for its choices.
       if (queued && !assignableExecutors(queued).includes(executor)) throw new Error("This task cannot run on that assistant");
