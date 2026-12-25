@@ -27,6 +27,67 @@ export function linkedinStageFinished(task: TaskContextInput) {
   return (stage.collected === true || stage.stage_finished === true) && stage.attempt === task.attemptCount;
 }
 
+/**
+ * The sources a model works from in this run of a search: the ones the claim
+ * admitted (LinkedIn is left out when it is not connected), without LinkedIn
+ * once the worker's fixed code has read it for this attempt.
+ */
+export function modelSearchSources(task: TaskContextInput) {
+  const sources = searchSources(task);
+  return linkedinStageFinished(task) ? sources.filter((source) => source !== "linkedin") : sources;
+}
+
+/** Whether a model may collect LinkedIn itself in this run. */
+export function linkedinActiveForModel(task: TaskContextInput) {
+  return task.kind === "search" && modelSearchSources(task).includes("linkedin");
+}
+
+/**
+ * Told to a model whenever LinkedIn is not one of its sources. It points the
+ * model away from LinkedIn; it is not a technical block. A public web search
+ * could still reach an anonymous public LinkedIn page, but never the owner's
+ * LinkedIn session or account.
+ */
+export const LINKEDIN_INACTIVE_INSTRUCTION = "LinkedIn is not one of your sources for this task. Do not open LinkedIn pages, and do not search the web for LinkedIn or its job listings.";
+
+function plainRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/**
+ * A search payload as a model sees it. `sources` and `execution.sources` name
+ * only the active sources. What the search first asked for (`requestedSources`)
+ * and why LinkedIn was skipped (`linkedinSkipped`) are left out, and so is the
+ * LinkedIn account when the model does not read LinkedIn: a model told that
+ * LinkedIn was wanted may go and look for it. The stored payload, which the
+ * worker claims and retries from, keeps every field. Other kinds are unchanged.
+ */
+export function modelPayloadView(task: TaskContextInput, payload: Record<string, unknown>) {
+  if (task.kind !== "search") return payload;
+  const active = modelSearchSources(task);
+  const { requestedSources: _requested, linkedinSkipped: _skipped, linkedinAccount, ...view } = payload;
+  void _requested; void _skipped;
+  const visible: Record<string, unknown> = linkedinActiveForModel(task) && linkedinAccount !== undefined ? { ...view, linkedinAccount } : view;
+  if (Array.isArray(visible.sources)) visible.sources = [...active];
+  const execution = plainRecord(visible.execution);
+  if (execution && Array.isArray(execution.sources)) visible.execution = { ...execution, sources: [...active] };
+  return visible;
+}
+
+/** The task as a model sees it: its payload through `modelPayloadView`. */
+export function modelTaskView<T extends TaskContextInput>(task: T): T {
+  const payload = modelPayloadView(task, task.payload);
+  return payload === task.payload ? task : { ...task, payload };
+}
+
+/** The search's stored request as a model sees it: its payload names the same active sources as the task. */
+export function modelRequestView<R>(task: TaskContextInput, request: R): R {
+  const row = plainRecord(request);
+  const payload = row ? plainRecord(row.payload) : null;
+  if (!row || !payload || task.kind !== "search") return request;
+  return { ...row, payload: modelPayloadView(task, payload) } as R;
+}
+
 export function buildLinkedinEvaluationContext(input: {
   candidateId: string;
   policyHash: string;
@@ -378,7 +439,7 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
   }
 
   const sources = searchSources(task);
-  const linkedinEnabled = sources.includes("linkedin") && !linkedinStageFinished(task);
+  const linkedinEnabled = linkedinActiveForModel(task);
   const publicEnabled = sources.includes("public");
   const watchlistEnabled = sources.includes("watchlist");
   const instructions = [
@@ -390,6 +451,7 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
 
   if (linkedinEnabled) instructions.push(...LINKEDIN_INSTRUCTIONS);
   else if (sources.includes("linkedin")) instructions.push("The LinkedIn stage has already run for this attempt. Do not browse, search, fetch or ingest LinkedIn. Its outcome, including a LinkedIn sign-in the owner must renew, is already recorded and shown to the owner by the app: it is not a reason to return waiting_for_user. Report only the rest of this search.");
+  if (!linkedinEnabled) instructions.push(LINKEDIN_INACTIVE_INSTRUCTION);
   if (watchlistEnabled) instructions.push(...WATCHLIST_INSTRUCTIONS);
   if (publicEnabled || watchlistEnabled) {
     instructions.push(

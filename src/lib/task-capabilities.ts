@@ -7,7 +7,7 @@ import { MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { sha256OpaqueToken, stableJsonHash } from "@/lib/agent-task-contract";
-import { buildLinkedinEvaluationContext, buildTaskContextInstructions, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
+import { buildLinkedinEvaluationContext, buildTaskContextInstructions, modelRequestView, modelTaskView, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
 import { makeDedupeKey } from "@/lib/format";
 import { linkedinPolicy } from "@/lib/linkedin-store";
 import { linkedinSnapshotIsClosed } from "@/lib/linkedin-availability";
@@ -124,6 +124,11 @@ export function requireTaskKind(task: TaskRow, kinds: TaskRow["kind"][]) {
   if (!kinds.includes(task.kind)) throw new WorkerHttpError("Capability is not available for this task kind", 403);
 }
 
+/**
+ * Everything here reaches a model (and the worker's own fixed code), so the
+ * task and request appear through the model view in agent-task-context: they
+ * name only the sources active for this run. The stored rows keep every field.
+ */
 async function loadTaskContext(task: TaskRow, tx: TaskTx) {
   const serverNowUtc = new Date().toISOString();
   const policy = await linkedinPolicy(tx);
@@ -133,7 +138,7 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
       : [];
     const variants = await tx.select({ id: cvVariants.id, slug: cvVariants.slug, name: cvVariants.name, summary: cvVariants.summary, contentMd: cvVariants.contentMd }).from(cvVariants);
     return {
-      task: publicAgentTask(task),
+      task: modelTaskView(publicAgentTask(task)),
       serverNowUtc,
       evaluationContext: buildLinkedinEvaluationContext({
         candidateId: String(task.payload.candidateId ?? ""),
@@ -158,12 +163,12 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
   if (task.kind === "search_review") ({ request, relatedJobs } = await searchReviewTaskContext(task, policy.settings, tx));
   else if (task.requestId) {
     const [stored] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
-    request = stored ?? null;
+    request = stored ? modelRequestView(task, stored) : null;
     if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(stored?.jobId ? eq(jobs.id, stored.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
   }
   const watchlist = task.kind === "search" ? await watchlistTaskContext(task, tx) : null;
   return {
-    task: publicAgentTask(task), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
+    task: modelTaskView(publicAgentTask(task)), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
     ...(watchlist ? { watchlist } : {}),
     instructions: buildTaskContextInstructions(task),
   };
@@ -180,7 +185,7 @@ async function loadCvTailoringContext(task: TaskRow, tx: TaskTx, policy: Awaited
     cvVariantId ? tx.select({ id: cvVariants.id, name: cvVariants.name, contentMd: cvVariants.contentMd, version: cvVariants.version }).from(cvVariants).where(eq(cvVariants.id, cvVariantId)).limit(1) : Promise.resolve([]),
   ]);
   return {
-    task: publicAgentTask(task), request: request ?? null, snapshot: null, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash,
+    task: modelTaskView(publicAgentTask(task)), request: request ?? null, snapshot: null, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash,
     strategy: [], cvs, learning: [], relatedJobs, instructions: buildTaskContextInstructions(task),
   };
 }
