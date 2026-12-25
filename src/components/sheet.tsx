@@ -24,10 +24,11 @@ export function Sheet({ open, onClose, title, subtitle, children, initialFocus }
   return createPortal(<div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
     <section className="sheet" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={id} onMouseDown={(event) => event.stopPropagation()}>
       <div className="sheet-handle" />
-      <div className="between" style={{ alignItems: "flex-start" }}>
-        <div><h2 id={id}>{title}</h2>{subtitle && <p className="sub">{subtitle}</p>}</div>
+      <div className="between sheet-head">
+        <h2 id={id}>{title}</h2>
         <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><X aria-hidden /></button>
       </div>
+      {subtitle && <p className="sub">{subtitle}</p>}
       {children}
     </section>
   </div>, document.body);
