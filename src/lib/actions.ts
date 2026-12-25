@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
+import { CANCELLED_IN_APP } from "@/lib/owner-cancel";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
@@ -922,7 +923,7 @@ export async function controlAgentTask(form: FormData) {
   await requireAgentControlSession();
   const id = required(form, "taskId");
   const operation = required(form, "operation");
-  if (operation === "cancel") await cancelAgentTask(id, "Cancelled from Job Seeker");
+  if (operation === "cancel") await cancelAgentTask(id, CANCELLED_IN_APP);
   else if (operation === "retry") await retryAgentTask(id);
   else if (operation === "assign") {
     const executor = required(form, "executor");

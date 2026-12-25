@@ -117,6 +117,25 @@ describe('partial task UI temporary browser fixture', () => {
     expect(html).toContain('The Codex worker stopped during this task. It runs again when the worker is back.');
     expect(html).not.toContain('Lease until');
     expect(html).toContain('Waiting for the Codex worker.');
+
+    const seen = renderToStaticMarkup(<AgentTaskList tasks={[queued]} timeZone="Europe/London" seenTaskIds={[queued.id]} />);
+    expect(seen).toContain('The Codex worker is connected but has not taken this task.');
+    expect(seen).not.toContain('Waiting for the Codex worker.');
+  });
+
+  it('counts pending evaluations in the singular and the plural', () => {
+    const date = new Date('2026-11-24T14:02:00Z');
+    const parent = {
+      id: '55555555-1111-4111-8111-111111111111', kind: 'search', executor: 'codex', status: 'succeeded',
+      attemptCount: 1, maxAttempts: 3, checkpoint: {}, result: null, createdAt: date, updatedAt: date,
+      availableAt: date, startedAt: date, completedAt: date, requestId: null, snapshotId: null, parentTaskId: null,
+      resultHash: null, claimedBy: null, leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null,
+      dedupeKey: 'parent', payload: {},
+    } as unknown as AgentTaskRecord;
+    const child = (id: string) => ({ ...parent, id: `${id}6666666-1111-4111-8111-111111111111`, kind: 'linkedin_evaluate', status: 'queued', parentTaskId: parent.id, dedupeKey: id }) as AgentTaskRecord;
+    const text = (tasks: AgentTaskRecord[]) => renderToStaticMarkup(<AgentTaskList tasks={tasks} timeZone="Europe/London" />);
+    expect(text([parent, child('1')])).toContain('1 evaluation pending · 0 complete');
+    expect(text([parent, child('1'), child('2')])).toContain('2 evaluations pending · 0 complete');
   });
 
   it('renders AssistantStatusRow and QaList consistently across states', () => {

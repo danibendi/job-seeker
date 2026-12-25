@@ -8,6 +8,7 @@ import {
   isInterruptedTask,
   resolveScheduledInstant,
   roleQuestionStatusLabel,
+  taskWaitReason,
   type AssistantStatusInput,
 } from "../src/lib/assistant-status";
 import type { SearchSchedule } from "../src/lib/settings";
@@ -460,6 +461,58 @@ describe("assistant status derivation", () => {
       waitingRequests: 1,
     }));
     expect(roleQuestionStatusLabel({ id: "req-1", status: "in_progress", errorMd: null }, offlineStatus, new Set(["req-1"]))).toBe("Waiting · Orbit is offline");
+  });
+
+  it("shows a waiting question's own reason before the assistant's general one", () => {
+    const ready = computeAssistantStatus(baseInput());
+    const question = { id: "req-1", status: "open", errorMd: null };
+    expect(roleQuestionStatusLabel(question, ready, new Set(), { "req-1": "Orbit is connected but hasn’t taken it" })).toBe("Waiting · Orbit is connected but hasn’t taken it");
+    expect(roleQuestionStatusLabel(question, ready, new Set(), { "req-2": "Orbit is offline" })).toBe("Waiting");
+  });
+
+  it("tells a task the person cancelled apart from one that failed", () => {
+    const status = computeAssistantStatus(baseInput());
+    const label = (errorMd: string | null) => roleQuestionStatusLabel({ id: "req-1", status: "failed", errorMd }, status, new Set());
+    expect(label("Cancelled from Job Seeker")).toBe("Cancelled by you");
+    expect(label("Cancelled")).toBe("Cancelled by you");
+    expect(label("Worker lease expired")).toBe("Failed · Worker lease expired");
+    expect(label(null)).toBe("Failed · no details");
+  });
+
+  it("says what a queued task waits for, from its own executor", () => {
+    const now = new Date("2026-11-26T10:20:00Z");
+    const online = { workerId: "codex-1", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:00Z") } as const;
+    const task = { executor: "codex", status: "queued", availableAt: new Date("2026-11-26T10:19:30Z"), updatedAt: new Date("2026-11-26T10:19:30Z") } as const;
+    const wait = (overrides: Partial<Parameters<typeof taskWaitReason>[0]> = {}) => taskWaitReason({
+      task, assistantLabel: "Orbit", registeredWorkers: [{ id: "codex-1", executor: "codex" }],
+      workerContacts: [online], workerPauses: [], now, ...overrides,
+    });
+    expect(wait({ registeredWorkers: [] })).toEqual({ reason: "no assistant connected", blocked: true });
+    expect(wait({ task: { ...task, executor: "unassigned" } })).toEqual({ reason: "no assistant chosen", blocked: true });
+    expect(wait({ task: { ...task, executor: "hermes" } })).toEqual({ reason: "no Hermes worker connected", blocked: true });
+    expect(wait({ workerPauses: [{ workerId: "codex-1" }] })).toEqual({ reason: "Orbit is paused", blocked: true });
+    // Online, but not in contact since the task was queued.
+    expect(wait({ workerPauses: [{ workerId: "hermes-1" }] })).toEqual({ reason: "Orbit hasn’t started it yet", blocked: false });
+    expect(wait({ workerContacts: [{ ...online, lastSeenAt: new Date("2026-11-26T10:00:00Z") }] })).toEqual({ reason: "Orbit is offline", blocked: true });
+    // A paused worker that then went away is offline, as the status card says.
+    expect(wait({ workerPauses: [{ workerId: "codex-1" }], workerContacts: [{ ...online, lastSeenAt: new Date("2026-11-26T10:00:00Z") }] })).toEqual({ reason: "Orbit is offline", blocked: true });
+
+    // In contact since then and still queued: say what was seen, not why.
+    const seen = { reason: "Orbit is connected but hasn’t taken it", blocked: false };
+    const early = new Date("2026-11-26T10:10:00Z");
+    expect(wait({ task: { ...task, availableAt: early, updatedAt: early } })).toEqual(seen);
+    // Not before the task could be taken, or was given to this executor.
+    const notYet = { reason: "Orbit hasn’t started it yet", blocked: false };
+    expect(wait({ task: { ...task, updatedAt: early } })).toEqual(notYet);
+    expect(wait({ task: { ...task, availableAt: early } })).toEqual(notYet);
+    // Another executor's worker, or one this installation no longer lists, says nothing about it.
+    expect(wait({ task: { ...task, availableAt: early, updatedAt: early }, workerContacts: [{ ...online, lastSeenAt: new Date("2026-11-26T10:09:00Z") }, { ...online, workerId: "codex-old" }, { ...online, workerId: "hermes-1", executor: "hermes" }] })).toEqual(notYet);
+    // Nor does a paused worker's contact, while another one could still take it.
+    const twoWorkers = { registeredWorkers: [{ id: "codex-1", executor: "codex" }, { id: "codex-2", executor: "codex" }], workerPauses: [{ workerId: "codex-1" }] } as const;
+    expect(wait({ ...twoWorkers, task: { ...task, availableAt: early, updatedAt: early }, workerContacts: [online, { ...online, workerId: "codex-2", lastSeenAt: new Date("2026-11-26T10:09:00Z") }] })).toEqual(notYet);
+    expect(wait({ ...twoWorkers, task: { ...task, availableAt: early, updatedAt: early }, workerContacts: [online, { ...online, workerId: "codex-2" }] })).toEqual(seen);
+    // Taken once, by a worker that stopped.
+    expect(wait({ task: { ...task, status: "running", availableAt: early, updatedAt: early } })).toEqual({ reason: "Orbit stopped before finishing", blocked: false });
   });
 
   it("handles schedule lookup across weekends and DST transitions without throwing", () => {

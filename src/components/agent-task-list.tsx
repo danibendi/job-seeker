@@ -56,6 +56,10 @@ function workerName(executor: string) {
   return executorName(executor).replace(/ worker$/, "");
 }
 
+function evaluationsPending(pending: number) {
+  return `${pending} ${pending === 1 ? "evaluation" : "evaluations"} pending`;
+}
+
 const PAUSE_REASONS: Record<string, string> = {
   usage_limit: "Subscription usage limit reached",
   login_required: "Sign-in missing or expired",
@@ -97,7 +101,7 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
 
 const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
 
-export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], interruptedTaskIds }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; interruptedTaskIds?: readonly string[] }) {
+export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], interruptedTaskIds, seenTaskIds = [] }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[] }) {
   const dismissed = new Set(dismissedRequestIds);
   const offered = selectableExecutors();
   const interruptedIds = interruptedTaskIds ? new Set(interruptedTaskIds) : null;
@@ -135,13 +139,13 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
       {skippedLabel && <p className="small">{skippedLabel}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
-      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
+      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : seenTaskIds.includes(task.id) ? `The ${workerName(task.executor)} worker is connected but has not taken this task.` : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
       {requestDismissed && <p className="small muted">Request dismissed</p>}
       {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}
       {message && <p className="small">{message}</p>}
       {task.lastError && <p className="error small">{task.lastError}</p>}
-      {children.length > 0 && <div className="small">{children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length} evaluations pending · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}
+      {children.length > 0 && <div className="small">{evaluationsPending(children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length)} · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}
       {partial && <div className="notice warn small"><strong>{hasIncompleteLinkedinCoverage(task) ? "LinkedIn coverage is incomplete." : "Search coverage is incomplete."}</strong>{coverage.map((line) => <div key={line}>{line}</div>)}</div>}
       {summary && <Markdown className="reader small" content={summary} />}
       {task.parentTaskId && <Link className="small link" href={`/operator#task-${task.parentTaskId}`}>Parent search</Link>}

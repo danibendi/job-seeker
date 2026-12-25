@@ -33,11 +33,13 @@ import {
   getMostRecentElapsedDueOccurrence,
   interruptedRequestIdsFor,
   isInterruptedTask,
-  WORKER_OFFLINE_MS,
+  taskWaitReason,
+  workerSeenSinceQueued,
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
+import { OWNER_CANCEL_REASONS } from "@/lib/owner-cancel";
 import { APPLY_PROMPT_STATUSES } from "@/lib/review";
 import { getWorkspace } from "@/lib/workspace";
 import { DEFAULT_WORKSPACE, WORKSPACE_ID } from "@/lib/workspace-values";
@@ -228,7 +230,33 @@ async function loadAssistantStatus(
     hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
   });
 
-  return { status, lastSuccessfulSearchAt };
+  return { status, lastSuccessfulSearchAt, workerContacts, workerPauses };
+}
+
+/** What each waiting task waits for, by its own executor and what was last seen of its workers. */
+function taskWaits(options: {
+  assistantLabel: string;
+  workerPauses: Array<typeof agentWorkerPauses.$inferSelect>;
+  workerContacts: Array<typeof agentWorkerContacts.$inferSelect>;
+  now: Date;
+}) {
+  const { assistantLabel, workerPauses, workerContacts, now } = options;
+  const registry = registeredWorkers();
+  return (task: Parameters<typeof taskWaitReason>[0]["task"]) =>
+    taskWaitReason({ task, assistantLabel, registeredWorkers: registry, workerContacts, workerPauses, now });
+}
+
+const waitingTaskColumns = {
+  requestId: agentTasks.requestId,
+  status: agentTasks.status,
+  executor: agentTasks.executor,
+  availableAt: agentTasks.availableAt,
+  updatedAt: agentTasks.updatedAt,
+  leaseExpiresAt: agentTasks.leaseExpiresAt,
+};
+
+function requestWaitReasonsFor(tasks: Array<Parameters<typeof taskWaitReason>[0]["task"] & { requestId: string | null }>, wait: ReturnType<typeof taskWaits>): Record<string, string> {
+  return Object.fromEntries(tasks.flatMap((task) => task.requestId ? [[task.requestId, wait(task).reason]] : []));
 }
 
 /** Whether Activity's status row offers Resume right now: a usage-limit pause is holding the assistant. */
@@ -258,7 +286,7 @@ export async function getTodayData() {
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inboxFilter),
     db.select({ tailoring: cvTailorings, job: jobs, company: companies }).from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(eq(cvTailorings.status, "proposed")).orderBy(desc(cvTailorings.createdAt)).limit(10),
     db.select({ interview: interviews, job: jobs, company: companies }).from(interviews).innerJoin(jobs, eq(interviews.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id)).where(and(gte(interviews.scheduledAt, now), eq(interviews.outcome, "pending"))).orderBy(asc(interviews.scheduledAt)).limit(3),
-    db.select({ request: requests, jobTitle: jobs.title, company: companies.name }).from(requests).leftJoin(jobs, eq(requests.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).where(eq(requests.status, "failed")).orderBy(asc(requests.createdAt)).limit(5),
+    db.select({ request: requests, jobTitle: jobs.title, company: companies.name }).from(requests).leftJoin(jobs, eq(requests.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).where(and(eq(requests.status, "failed"), or(isNull(requests.errorMd), notInArray(requests.errorMd, OWNER_CANCEL_REASONS)))).orderBy(asc(requests.createdAt)).limit(5),
     db.select({ count: sql<number>`count(*)::int` }).from(requests).where(inArray(requests.status, ["open", "in_progress"])),
     db.select({ count: sql<number>`count(distinct ${jobStatusHistory.jobId})::int` }).from(jobStatusHistory).where(and(eq(jobStatusHistory.toStatus, "applied"), gte(jobStatusHistory.createdAt, sql`(${weekStart}::date::timestamp at time zone ${timeZone})`))),
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inArray(jobs.status, ["screening", "interviewing", "offer"])),
@@ -337,17 +365,18 @@ export async function getJobDetail(id: string) {
     db.select().from(requests).where(and(eq(requests.jobId, id), eq(requests.purpose, CV_TAILORING_PURPOSE))).orderBy(desc(requests.updatedAt)).limit(20),
   ]);
   const watchedRequests = [...jobRequests, ...tailoringRequests.filter((request) => !jobRequests.some((item) => item.id === request.id))];
-  const inProgressRequestIds = watchedRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
-  const [requestTasks, { status: assistantStatus }] = await Promise.all([
-    inProgressRequestIds.length
-      ? db.select({ requestId: agentTasks.requestId, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt })
+  const activeRequestIds = watchedRequests.filter((request) => request.status === "open" || request.status === "in_progress").map((request) => request.id);
+  const [requestTasks, { status: assistantStatus, workerContacts, workerPauses }] = await Promise.all([
+    activeRequestIds.length
+      ? db.select(waitingTaskColumns)
         .from(agentTasks)
-        .where(and(inArray(agentTasks.requestId, inProgressRequestIds), eq(agentTasks.status, "running")))
+        .where(and(inArray(agentTasks.requestId, activeRequestIds), inArray(agentTasks.status, ["queued", "running"])))
       : Promise.resolve([]),
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
+  const requestWaitReasons = requestWaitReasonsFor(requestTasks, taskWaits({ assistantLabel: assistantStatus.assistantLabel, workerPauses, workerContacts, now }));
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, requestWaitReasons, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
 }
 
 export async function getInterviewCandidateJobs() {
@@ -374,17 +403,18 @@ export async function getInterviewDetail(id: string) {
     getAppTimeZone(),
     getWorkspace(),
   ]);
-  const inProgressRequestIds = interviewRequests.filter((request) => request.status === "in_progress").map((request) => request.id);
-  const [requestTasks, { status: assistantStatus }] = await Promise.all([
-    inProgressRequestIds.length
-      ? db.select({ requestId: agentTasks.requestId, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt })
+  const activeRequestIds = interviewRequests.filter((request) => request.status === "open" || request.status === "in_progress").map((request) => request.id);
+  const [requestTasks, { status: assistantStatus, workerContacts, workerPauses }] = await Promise.all([
+    activeRequestIds.length
+      ? db.select(waitingTaskColumns)
         .from(agentTasks)
-        .where(and(inArray(agentTasks.requestId, inProgressRequestIds), eq(agentTasks.status, "running")))
+        .where(and(inArray(agentTasks.requestId, activeRequestIds), inArray(agentTasks.status, ["queued", "running"])))
       : Promise.resolve([]),
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(interviewRequests, requestTasks, now);
-  return { ...rows[0], interviewers: people, briefs, requests: interviewRequests, assistantStatus, interruptedRequestIds };
+  const requestWaitReasons = requestWaitReasonsFor(requestTasks, taskWaits({ assistantLabel: assistantStatus.assistantLabel, workerPauses, workerContacts, now }));
+  return { ...rows[0], interviewers: people, briefs, requests: interviewRequests, assistantStatus, interruptedRequestIds, requestWaitReasons };
 }
 
 /** A role's CV: the copy saved with a proposal, for the review and the finished CV. */
@@ -470,7 +500,7 @@ export type SearchHistoryRow = {
   /** Why this search left LinkedIn out ("signed_out", "not_connected"), if it did. */
   linkedinSkipped: string | null;
   evaluations: { total: number; active: number; succeeded: number };
-  /** Why this search waits when its executor is paused or offline, else null. */
+  /** What this search waits for while it is queued, else null. */
   waitReason: string | null;
 };
 
@@ -480,7 +510,7 @@ export type SearchHistoryRow = {
  * searches with their LinkedIn evaluations folded in.
  */
 export async function getActivityData(searchLimit: number) {
-  if (!hasDatabase()) return { events: [], requests: [], workMoving: false, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { events: [], requests: [], workMoving: false, requestWaitReasons: {} as Record<string, string>, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -490,7 +520,7 @@ export async function getActivityData(searchLimit: number) {
     // header card never disagrees with rows below it.
     // Keep queries inside the transaction sequential for postgres.js compatibility.
     db.transaction(async (tx) => {
-      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result,
+      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, availableAt: agentTasks.availableAt, updatedAt: agentTasks.updatedAt, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result,
         // Only the reason LinkedIn was left out; the rest of the payload stays with the operator.
         linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'` })
         .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);
@@ -516,7 +546,12 @@ export async function getActivityData(searchLimit: number) {
       }).from(agentTasks).where(eq(agentTasks.status, "running")).orderBy(asc(agentTasks.startedAt));
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(asc(agentWorkerPauses.pausedAt));
       const workerContacts = await tx.select().from(agentWorkerContacts);
-      const queuedExecutors = await tx.selectDistinct({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.status, "queued"));
+      // One queued task per executor is enough to tell whether that executor's work can move.
+      const queuedTasks = await tx.selectDistinctOn([agentTasks.executor], waitingTaskColumns).from(agentTasks).where(eq(agentTasks.status, "queued")).orderBy(agentTasks.executor);
+      const requestIds = requestRows.map((row) => row.request.id);
+      const requestTasks = requestIds.length
+        ? await tx.select(waitingTaskColumns).from(agentTasks).where(and(inArray(agentTasks.requestId, requestIds), inArray(agentTasks.status, ["queued", "running"])))
+        : [];
       const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
         timeZone,
@@ -527,7 +562,7 @@ export async function getActivityData(searchLimit: number) {
         workerPauses,
         workerContacts,
       });
-      return { searchRows, shown, evaluationRows, requestRows, runningTasks, workerPauses, workerContacts, queuedExecutors, assistantStatus };
+      return { searchRows, shown, evaluationRows, requestRows, requestTasks, runningTasks, workerPauses, workerContacts, queuedTasks, assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
   const evaluations = new Map<string, SearchHistoryRow["evaluations"]>();
@@ -539,27 +574,16 @@ export async function getActivityData(searchLimit: number) {
     if (row.status === "succeeded") counts.succeeded += row.count;
     evaluations.set(row.parentTaskId, counts);
   }
-  // Why a queued search waits depends on its own executor: a paused or offline
-  // worker for another kind of work does not hold it.
-  const registry = registeredWorkers();
-  const held = new Set<string>(heldExecutors(snapshot.workerPauses, registry, snapshot.workerContacts, now));
-  const contactByWorker = new Map(snapshot.workerContacts.map((contact) => [contact.workerId, contact.lastSeenAt]));
-  const label = snapshot.assistantStatus.assistantLabel;
-  const waitReason = (executor: string) => {
-    const workers = registry.filter((worker) => worker.executor === executor);
-    if (!workers.length) return null;
-    if (held.has(executor)) return `${label} is paused`;
-    const online = workers.some((worker) => { const seen = contactByWorker.get(worker.id); return seen !== undefined && now.getTime() - seen.getTime() < WORKER_OFFLINE_MS; });
-    return online ? null : `${label} is offline`;
-  };
+  const wait = taskWaits({ assistantLabel: snapshot.assistantStatus.assistantLabel, workerPauses: snapshot.workerPauses, workerContacts: snapshot.workerContacts, now });
   return {
     events,
     requests: snapshot.requestRows,
     // Work is moving while a task runs or queued work has an online, unpaused worker to take it.
     workMoving: snapshot.runningTasks.some((task) => !isInterruptedTask(task, now))
-      || snapshot.queuedExecutors.some(({ executor }) => registry.some((worker) => worker.executor === executor) && !held.has(executor) && waitReason(executor) === null),
+      || snapshot.queuedTasks.some((task) => !wait(task).blocked),
+    requestWaitReasons: requestWaitReasonsFor(snapshot.requestTasks, wait),
     interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
-    searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? waitReason(row.executor) : null })),
+    searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
     hasMoreSearches: snapshot.searchRows.length > searchLimit,
     timeZone,
     assistantStatus: snapshot.assistantStatus,
@@ -571,7 +595,7 @@ export async function getActivityData(searchLimit: number) {
  * pauses, and the legacy run log of automation runs reported from outside.
  */
 export async function getOperatorData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], interruptedTaskIds: [] as string[], seenTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -616,6 +640,8 @@ export async function getOperatorData() {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
     dismissedRequestIds,
     interruptedTaskIds: tasks.filter((task) => isInterruptedTask(task, now)).map((task) => task.id),
+    /** Queued tasks whose worker has been in contact since they could be taken. */
+    seenTaskIds: tasks.filter((task) => workerSeenSinceQueued(task, { registeredWorkers: registry, workerContacts, workerPauses }, now)).map((task) => task.id),
     runs,
     workerPauses,
     heldExecutors: heldExecutors(workerPauses, registry, workerContacts, now),

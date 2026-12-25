@@ -120,7 +120,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
       <div className="section-head"><h2>Ask assistant</h2></div>
       <div className="card card-pad stack" style={{ gap: 12 }}>
         <AskAssistant jobId={job.id} suggestions={suggestions} />
-        <QaList requests={data.requests.filter((request) => request.purpose !== CV_TAILORING_PURPOSE)} assistantStatus={data.assistantStatus} interruptedRequestIds={data.interruptedRequestIds} />
+        <QaList requests={data.requests.filter((request) => request.purpose !== CV_TAILORING_PURPOSE)} assistantStatus={data.assistantStatus} interruptedRequestIds={data.interruptedRequestIds} requestWaitReasons={data.requestWaitReasons} />
       </div>
     </section>
 

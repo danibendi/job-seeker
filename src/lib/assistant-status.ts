@@ -1,5 +1,6 @@
 import type { AgentTaskExecutor, AgentTaskKind, AgentWorkerExecutor } from "./agent-task-contract";
 import { formatShortDate, formatTime } from "./format";
+import { cancelledByOwner } from "./owner-cancel";
 import { DEFAULT_SEARCH_SETTINGS, type SearchSchedule, type Weekday } from "./settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
 
@@ -340,17 +341,84 @@ export function roleQuestionStatusLabel(
   request: { id: string; status: string; errorMd: string | null },
   assistantStatus: AssistantStatus,
   interruptedRequestIds: ReadonlySet<string>,
+  requestWaitReasons: Readonly<Record<string, string>> = {},
 ) {
+  if (cancelledByOwner(request)) return "Cancelled by you";
   if (request.status === "failed") return `Failed · ${request.errorMd ?? "no details"}`;
   if (request.status === "dismissed") return "Dismissed";
   if (request.status === "in_progress" && !interruptedRequestIds.has(request.id)) {
     return `${assistantStatus.assistantLabel} is working on it`;
   }
-  return assistantStatus.waitReason ? `Waiting · ${assistantStatus.waitReason}` : "Waiting";
+  const reason = requestWaitReasons[request.id] ?? assistantStatus.waitReason;
+  return reason ? `Waiting · ${reason}` : "Waiting";
 }
 
 function executorDisplayName(executor: AgentWorkerExecutor) {
   return executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes";
+}
+
+type WaitingTaskRef = {
+  executor: AgentTaskExecutor;
+  status: string;
+  availableAt: Date;
+  updatedAt: Date;
+};
+
+/** The task's own workers that were in contact lately, and those of them that are not paused. */
+function onlineWorkers(executor: AgentTaskExecutor, input: {
+  registeredWorkers: readonly RegisteredWorkerRef[];
+  workerContacts: readonly WorkerContactRef[];
+  workerPauses: ReadonlyArray<{ workerId: string }>;
+}, now: Date) {
+  const registered = new Set(input.registeredWorkers.filter((worker) => worker.executor === executor).map((worker) => worker.id));
+  const paused = new Set(input.workerPauses.map((pause) => pause.workerId));
+  const online = input.workerContacts.filter(({ workerId, lastSeenAt }) => registered.has(workerId) && now.getTime() - lastSeenAt.getTime() < WORKER_OFFLINE_MS);
+  return { registered, online, usable: online.filter(({ workerId }) => !paused.has(workerId)) };
+}
+
+/**
+ * Whether a registered, online, unpaused worker has been in contact since this queued task could be taken
+ * (`updatedAt` moves when a task is given to another executor). It says nothing about why the
+ * task was not taken: the worker may be busy, or may not take this kind of task, and the app
+ * does not know which.
+ */
+export function workerSeenSinceQueued(
+  task: WaitingTaskRef,
+  workers: Parameters<typeof onlineWorkers>[1],
+  now = new Date(),
+) {
+  if (task.status !== "queued") return false;
+  const since = Math.max(task.availableAt.getTime(), task.updatedAt.getTime());
+  return onlineWorkers(task.executor, workers, now).usable.some(({ lastSeenAt }) => lastSeenAt.getTime() > since);
+}
+
+/**
+ * What a waiting task waits for, from its own executor: a paused or offline worker for another
+ * kind of work does not hold it. A waiting task is queued, or still marked running by a worker
+ * that stopped. `blocked` is true when no worker can take it as things stand.
+ */
+export function taskWaitReason(input: {
+  task: WaitingTaskRef;
+  assistantLabel: string;
+  registeredWorkers: readonly RegisteredWorkerRef[];
+  workerContacts: readonly WorkerContactRef[];
+  workerPauses: ReadonlyArray<{ workerId: string }>;
+  now?: Date;
+}): { reason: string; blocked: boolean } {
+  const { task, assistantLabel: label } = input;
+  const { executor } = task;
+  const now = input.now ?? new Date();
+  if (!input.registeredWorkers.length) return { reason: "no assistant connected", blocked: true };
+  if (executor === "unassigned") return { reason: "no assistant chosen", blocked: true };
+  const { registered, online, usable } = onlineWorkers(executor, input, now);
+  if (!registered.size) return { reason: `no ${executorDisplayName(executor)} worker connected`, blocked: true };
+  // Offline before paused, as in the status card.
+  if (!online.length) return { reason: `${label} is offline`, blocked: true };
+  if (!usable.length) return { reason: `${label} is paused`, blocked: true };
+  // Only what was seen, with no promise of a start: the app does not know what the worker will take.
+  if (task.status === "running") return { reason: `${label} stopped before finishing`, blocked: false };
+  if (workerSeenSinceQueued(task, input, now)) return { reason: `${label} is connected but hasn’t taken it`, blocked: false };
+  return { reason: `${label} hasn’t started it yet`, blocked: false };
 }
 
 function formatNameList(items: string[]) {

@@ -39,6 +39,7 @@ import {
   type SearchExecutionSnapshot,
 } from "@/lib/agent-task-contract";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
+import { CANCELLED_BY_ASSISTANT } from "@/lib/owner-cancel";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
@@ -1187,7 +1188,7 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
   });
 }
 
-export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
+export async function cancelAgentTask(taskId: string, reason = CANCELLED_BY_ASSISTANT, now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt })
       .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1).for("update");

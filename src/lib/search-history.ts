@@ -41,9 +41,8 @@ function rolesChecked(count: number) {
 
 /**
  * One search in the job seeker's words: no worker names, attempts or log text.
- * `waitReason` is the assistant-wide reason (for example "Orbit is paused"),
- * given only when the whole assistant is paused or offline, so a queued search
- * says why it has not started. "Checking roles · 6 of 14" counts finished
+ * `waitReason` is what a queued search waits for (for example "Orbit is paused",
+ * see taskWaitReason). "Checking roles · 6 of 14" counts finished
  * checks, failed ones included, as progress.
  */
 export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date()): SearchOutcome {

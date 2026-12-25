@@ -41,7 +41,7 @@ npm run build
 
 ## Browser navigation
 
-Browser navigation uses Chromium at 1280 × 900 and 390 × 844. It signs in, switches the Activity tabs 30 times per width, and checks Parent search and Held task on Operator → Tasks, the Operator tabs, a role link, browser Back, the menu destinations, and Retry. It also opens task links directly, taps a phone CV proposal on a page whose scripts arrive late, and checks where a refused Search now gives its reason. Each click has eight seconds to reach its expected state. The step log names the click, and a test failure saves a screenshot in the `browser-navigation-screenshots` artifact. Failed tests have zero retries.
+Browser navigation uses Chromium at 1280 × 900 and 390 × 844. It signs in, switches the Activity tabs 30 times per width, and checks Parent search and Held task on Operator → Tasks, the Operator tabs, a role link, browser Back, the menu destinations, and Retry. It also opens task links directly, taps a phone CV proposal on a page whose scripts arrive late, and checks where a refused Search now gives its reason. From that reason it switches a source on, goes back, queues a search and cancels it. Each click has eight seconds to reach its expected state. The step log names the click, and a test failure saves a screenshot in the `browser-navigation-screenshots` artifact. Failed tests have zero retries.
 
 To run the same check locally, start a fresh, empty disposable PostgreSQL database on loopback. Use a clean checkout with no deployment environment files or credentials. The URL below uses a local PostgreSQL instance configured like the CI service. Adjust the port, role, and database name to match your disposable instance.
 

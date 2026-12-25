@@ -84,6 +84,12 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
       : `card top ${Math.round(top)} px, app bar bottom ${Math.round(barBottom)} px, visible bottom ${Math.round(visibleBottom)} px`;
   }), { timeout: 5_000 }).toBe("on screen below the app bar");
 
+  // DEV-264: the card a link points to is the only one marked.
+  const expectOnlyMarked = async (hash: string) => {
+    await expect(page.locator(hash)).toHaveAttribute("aria-current", "true", clickDeadline);
+    await expect(page.locator('[id^="task-"][aria-current]')).toHaveCount(1);
+  };
+
   async function taskLink(label: string, taskTitle: string) {
     const link = page.getByRole("link", { name: label, exact: true });
     const target = new URL((await link.getAttribute("href", clickDeadline)) ?? "", page.url());
@@ -92,6 +98,7 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
       await expect(page).toHaveURL(`${taskPage}${target.hash}`, clickDeadline);
       await expect(page.locator(target.hash).getByText(taskTitle, { exact: true })).toBeVisible(clickDeadline);
       await expectCardInView(target.hash);
+      await expectOnlyMarked(target.hash);
     });
   }
 
@@ -116,6 +123,18 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   await taskLink("Parent search", "Job search");
   await openTasks();
   await taskLink("Held task", "LinkedIn evaluation");
+  // An address without a task leaves no card marked: Back, and the Tasks tab.
+  const marked = page.locator('[id^="task-"][aria-current]');
+  await test.step("Browser Back clears the mark", async () => {
+    await page.goBack();
+    await expect(page).toHaveURL(taskPage, clickDeadline);
+    await expect(marked).toHaveCount(0);
+  });
+  await taskLink("Held task", "LinkedIn evaluation");
+  await click("Operator tab Tasks clears the mark", tab("Tasks"), async () => {
+    await expect(page).toHaveURL(taskPage, clickDeadline);
+    await expect(marked).toHaveCount(0);
+  });
   await openTasks();
   // DEV-191: a card further down the page must be in view when its address is opened directly, as in a new tab or
   // from an old Activity link, although the page streams in after the browser's own jump. That jump
@@ -128,6 +147,7 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
         await page.goto(`${address}${parentHash}`);
         await expect(page).toHaveURL(new RegExp(`/operator(\\?tab=tasks)?${parentHash}$`), clickDeadline);
         await expectCardInView(parentHash);
+        await expectOnlyMarked(parentHash);
       }
     });
   }
@@ -186,7 +206,14 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
       await expect(review).toHaveCount(0);
       release();
       await review.tap(clickDeadline);
-      await expect(page.getByRole("dialog", { name: "Changes for Northstar Loom Labs" })).toBeVisible(clickDeadline);
+      const sheet = page.getByRole("dialog", { name: "Changes for Northstar Loom Labs" });
+      await expect(sheet).toBeVisible(clickDeadline);
+      // DEV-262: the sheet still closes with one tap after reading to its end.
+      expect(await sheet.evaluate((box) => { box.scrollTo(0, box.scrollHeight); return box.scrollTop; })).toBeGreaterThan(100);
+      const close = sheet.getByRole("button", { name: "Close", exact: true });
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await close.tap(clickDeadline);
+      await expect(sheet).toHaveCount(0);
     } finally {
       release();
       await page.unroute(scripts);
@@ -232,6 +259,38 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
       return { below: reason.top >= Math.max(...others), last: Math.abs(reason.bottom - box.bottom) < 1, full: Math.abs(reason.width - box.width) < 1 };
     })).toEqual({ below: true, last: true, full: true });
   });
+
+  // DEV-263 and DEV-264: from the refusal, switch a source on, go back, search, see what it waits for, and cancel it.
+  await openActivity("searches");
+  await click("Search now → reason", page.getByRole("button", { name: "Search now", exact: true }), async () => {
+    await expect(page.getByRole("alert").getByRole("link", { name: "Operator → Setup", exact: true })).toBeVisible(clickDeadline);
+  });
+  await click("Operator → Setup in the reason, again", page.getByRole("alert").getByRole("link", { name: "Operator → Setup", exact: true }), async () => {
+    await expect(page.getByRole("group", { name: "Sources" })).toBeVisible(clickDeadline);
+  });
+  // A look at Tasks on the way must not make Back stop there.
+  await click("Operator tab Tasks", tab("Tasks"), () => shown(taskPage, "Tasks"));
+  await click("Operator tab Setup", tab("Setup"), () => shown("/operator?tab=setup", "Setup"));
+  await page.getByRole("group", { name: "Sources" }).getByRole("checkbox", { name: /public web search/ }).check();
+  await click("Save Setup with a source", page.getByRole("button", { name: "Save", exact: true }), async () => {
+    await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible(clickDeadline);
+  });
+  await click("Back arrow → Activity", page.getByRole("button", { name: "Back", exact: true }), () => selected("searches", "Searches"));
+  await click("Search now → waiting, with what for", page.getByRole("button", { name: "Search now", exact: true }), async () => {
+    await expect(page.locator(".srow").first()).toContainText("Waiting · no assistant connected", clickDeadline);
+  });
+  await openTasks();
+  const queuedSearch = page.locator("article", { hasText: "Job search" }).filter({ hasText: "Queued" }).first();
+  await click("Cancel the search", queuedSearch.getByRole("button", { name: "Cancel", exact: true }), async () => {
+    await expect(page.locator("article", { hasText: "Job search" }).filter({ hasText: "Queued" })).toHaveCount(0, clickDeadline);
+  });
+  await openActivity("requests");
+  const cancelledRow = page.locator(".row", { hasText: "Run a job search now" }).first();
+  await expect(cancelledRow.getByText(/· Cancelled by you · Search/)).toBeVisible(clickDeadline);
+  await expect(cancelledRow.locator(".error")).toHaveCount(0);
+  await page.goto("/");
+  await expect(heading(/Alex Morgan/)).toBeVisible(clickDeadline);
+  await expect(page.getByText("Run a job search now", { exact: true })).toHaveCount(0);
 
   // Retry queues work. Keep it after the navigation checks so the Activity
   // refresh that can follow a queued task cannot rescue a stalled click.

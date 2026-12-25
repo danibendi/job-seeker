@@ -2,6 +2,7 @@ import { Disclosure } from "@/components/disclosure";
 import { Markdown } from "@/components/markdown";
 import { roleQuestionStatusLabel, type AssistantStatus } from "@/lib/assistant-status";
 import { formatShortDate } from "@/lib/format";
+import { cancelledByOwner } from "@/lib/owner-cancel";
 
 type Request = { id: string; text: string; status: "open" | "in_progress" | "answered" | "failed" | "dismissed"; responseMd: string | null; errorMd: string | null; createdAt: Date; answeredAt: Date | null };
 
@@ -10,17 +11,21 @@ export function QaList({
   limit = 6,
   assistantStatus,
   interruptedRequestIds = [],
+  requestWaitReasons,
 }: {
   requests: Request[];
   limit?: number;
   assistantStatus?: AssistantStatus;
   interruptedRequestIds?: readonly string[];
+  requestWaitReasons?: Readonly<Record<string, string>>;
 }) {
   if (!requests.length) return null;
   const interrupted = new Set(interruptedRequestIds);
   return <div className="qa">{requests.slice(0, limit).map((request) => {
     const statusText = assistantStatus
-      ? roleQuestionStatusLabel(request, assistantStatus, interrupted)
+      ? roleQuestionStatusLabel(request, assistantStatus, interrupted, requestWaitReasons)
+      : cancelledByOwner(request)
+        ? "Cancelled by you"
       : request.status === "failed"
         ? `Failed · ${request.errorMd ?? "no details"}`
         : request.status === "dismissed"

@@ -15,6 +15,7 @@ import { retryRequest } from "@/lib/actions";
 import { getActivityData } from "@/lib/data";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
+import { cancelledByOwner } from "@/lib/owner-cancel";
 import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
@@ -69,6 +70,13 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
   // Running means a worker has it now: not paused with the assistant, and not left behind by a worker that stopped.
   const searchRunning = !waitingOnOwner && data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && request.status === "in_progress" && !interruptedRequests.has(request.id));
+  const requestLabel = (request: { id: string; status: string; errorMd: string | null }) => {
+    if (cancelledByOwner(request)) return "Cancelled by you";
+    if (request.status === "answered" || request.status === "failed" || request.status === "dismissed") return humanize(request.status);
+    if (request.status === "in_progress" && !interruptedRequests.has(request.id)) return "In progress";
+    const reason = data.requestWaitReasons[request.id] ?? assistantStatus.waitReason;
+    return reason ? `Waiting · ${reason}` : "Waiting";
+  };
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
@@ -111,9 +119,9 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       {data.requests.length ? <div className="card"><div className="list">{data.requests.map(({ request, job }) => <div className="row plain" key={request.id} style={{ alignItems: "start" }}>
         <div style={{ minWidth: 0 }}>
           <div className="title">{request.text}</div>
-          <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {request.status === "answered" ? "Answered" : request.status === "failed" ? "Failed" : request.status === "dismissed" ? "Dismissed" : request.status === "in_progress" && !interruptedRequests.has(request.id) ? "In progress" : "Waiting"}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
+          <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {requestLabel(request)}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
           {request.status === "answered" && request.responseMd && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={request.responseMd} /></Disclosure>}
-          {request.status === "failed" && request.errorMd && <p className="error tiny">{request.errorMd}</p>}
+          {request.status === "failed" && !cancelledByOwner(request) && request.errorMd && <p className="error tiny">{request.errorMd}</p>}
         </div>
         {request.status === "failed" && <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>}
       </div>)}</div></div> : <EmptyState title="No requests yet" />}

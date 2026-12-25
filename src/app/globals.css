@@ -500,6 +500,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .show-more { margin-top: 12px; }
 #more-searches, [id^="task-"] { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
+/* The card a task link points to (hash-scroll.tsx). */
+[id^="task-"][aria-current] { outline: 2px solid var(--brand); }
 .timeline-icon.spin svg { animation: icon-spin 1.1s linear infinite; }
 @keyframes icon-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .timeline-icon.spin svg { animation: none; } }
