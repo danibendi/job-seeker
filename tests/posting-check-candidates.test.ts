@@ -86,7 +86,6 @@ describe.skipIf(!enabled)("posting check candidates on PostgreSQL", () => {
 
     const [row] = await db.getDb().select({ status: schema.jobs.status, reason: schema.jobs.postingMovedReason, checkedAt: schema.jobs.postingCheckedAt }).from(schema.jobs).where(eq(schema.jobs.id, old.id));
     expect(fetched.filter((fetchedUrl) => fetchedUrl.includes(tag))).toEqual([]);
-    expect(row).toMatchObject({ status: "archived", checkedAt: null });
-    expect(row.reason).not.toBeNull();
+    expect(row).toMatchObject({ status: "archived", reason: "not_seen_open", checkedAt: null });
   }, 60_000);
 });
