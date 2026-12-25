@@ -50,6 +50,9 @@ describe("cancelling a LinkedIn sign-in from the card", () => {
       () => { state.row = { signinTaskId: TASK, signinOutcome: "expired" }; },
       () => { state.task = null; },
     ]) {
+      // Each case starts from a sign-in that could be cancelled, so only its own change stops it.
+      state.task = { id: TASK, status: "running", leaseExpiresAt: null };
+      state.row = { signinTaskId: TASK, signinOutcome: null };
       setup();
       expect(await cancelLinkedinSignin(TASK)).toBe(false);
     }
