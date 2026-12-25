@@ -1128,8 +1128,8 @@ export async function startSearchReview(form: FormData): Promise<SearchReviewAct
       const active = await getActiveSearchReview(tx);
       if (active) return active.id;
       const execution = await getAgentExecutionSettings(tx);
-      if (execution.searchExecutor === "unassigned") throw new ReviewValidationError("Choose who runs searches and questions in Settings → Schedule first");
-      if (execution.searchExecutor !== "codex") throw new ReviewValidationError("A search review runs on the Codex assistant. Choose Codex for searches and questions in Settings → Schedule first");
+      if (execution.searchExecutor === "unassigned") throw new ReviewValidationError("Choose who runs searches and questions in Operator → Setup first");
+      if (execution.searchExecutor !== "codex") throw new ReviewValidationError("A search review runs on the Codex assistant. Choose Codex for searches and questions in Operator → Setup first");
       const workspace = await getWorkspace(tx);
       const [review] = await tx.insert(searchReviews).values({ noteMd: note }).returning({ id: searchReviews.id });
       await enqueueAgentTask({
