@@ -21,6 +21,9 @@ type Messages = typeof import("../src/lib/notification-messages");
 type Db = typeof import("../src/db");
 
 const REGISTRATION_LOCK = query`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`;
+/** How long the second test waits for its registration to block, well inside its own time limit. */
+const WAIT_FOR_OVERLAP_MS = 5_000;
+const TEST_TIMEOUT_MS = 20_000;
 const EVERYTHING_ON = {
   highFitJobs: true, dailySummary: true, weeklyDigest: true, tailoringReady: true, requestAnswered: true,
   interviewReminders: true, followUpsDue: true, watchlistFindings: true, automationFailures: true, minimumFitScore: 80,
@@ -96,38 +99,45 @@ describe.skipIf(!enabled)("notification timing on PostgreSQL", () => {
     const first = subscription("first");
     const late = subscription("late");
     await notifications.saveDevice(db.getDb(), first, new Date());
-    // Hold the lock that serializes registrations, as an earlier registration would.
-    const holder = await sql.reserve();
-    await holder`begin`;
-    const [{ pid }] = await holder`select pg_backend_pid() as pid`;
-    await holder`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`;
-    let registration: Promise<unknown> | undefined;
     let waiting = false;
+    let settled = false;
+    let registration: Promise<{ error?: unknown }> | undefined;
+    let failed: { error: unknown } | undefined;
     try {
-      // This registration begins now and waits for its turn.
-      registration = db.getDb().transaction(async (tx) => {
-        await tx.execute(REGISTRATION_LOCK);
-        return notifications.saveDevice(tx, late, new Date());
+      // Hold the lock that serializes registrations, as an earlier registration would.
+      // Leaving this block commits or rolls back, and either releases the lock.
+      await sql.begin(async (holder) => {
+        const [{ pid }] = await holder`select pg_backend_pid() as pid`;
+        await holder`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`;
+        // This registration begins now and waits for its turn. Its outcome is kept, so it is never left unobserved.
+        registration = db.getDb().transaction(async (tx) => {
+          await tx.execute(REGISTRATION_LOCK);
+          await notifications.saveDevice(tx, late, new Date());
+        }).then(() => ({}), (error: unknown) => ({ error })).finally(() => { settled = true; });
+        // Wait until it is blocked by the holder itself: other tests may hold or wait for locks of their own.
+        // The wait ends well inside the test's time limit, and at once if the registration finishes instead of waiting.
+        const deadline = Date.now() + WAIT_FOR_OVERLAP_MS;
+        while (!waiting && !settled && Date.now() < deadline) {
+          const [{ count }] = await sql`select count(*)::int as count from pg_stat_activity where datname = current_database() and ${pid}::int = any(pg_blocking_pids(pid))`;
+          waiting = count > 0;
+          if (!waiting) await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        // The message is queued while that registration is still waiting.
+        if (waiting) {
+          await failure();
+          await holder`select pg_sleep(0.05)`;
+        }
       });
-      // Wait until it is blocked by the holder itself: other tests may hold or wait for locks of their own.
-      for (let tries = 0; !waiting && tries < 400; tries += 1) {
-        const [{ count }] = await sql`select count(*)::int as count from pg_stat_activity where datname = current_database() and ${pid}::int = any(pg_blocking_pids(pid))`;
-        waiting = count > 0;
-        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-      // The message is queued while that registration is still waiting.
-      if (waiting) {
-        await failure();
-        await sql`select pg_sleep(0.05)`;
-      }
-    } finally {
-      await holder`commit`;
-      holder.release();
+    } catch (error) {
+      failed = { error };
     }
-    await registration;
+    // The lock is free now whatever happened above: let the registration finish before the test ends.
+    const outcome = await registration;
+    if (failed) throw failed.error;
+    if (outcome && "error" in outcome) throw outcome.error;
     expect(waiting).toBe(true);
     const [{ ordered }] = await sql`select (select created_at from push_devices where endpoint = ${late.endpoint}) > (select created_at from push_messages) as ordered`;
     expect(ordered).toBe(true);
     expect(await owedTo()).toEqual([first.endpoint]);
-  });
+  }, TEST_TIMEOUT_MS);
 });
