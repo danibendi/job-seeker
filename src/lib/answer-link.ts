@@ -22,7 +22,8 @@ type Doc = Pick<Document, "getElementById" | "querySelector">;
 /**
  * Opens and scrolls to the answer the address names, once, and removes the
  * parameter so going back to or reloading the page behaves as usual. Does
- * nothing when the address names no answer or that question is not on the page.
+ * nothing when the address names no answer, and only removes the parameter
+ * when that question is not on the page.
  */
 export function revealAnswer(win: Win, doc: Doc) {
   const url = new URL(win.location.href);
@@ -32,6 +33,8 @@ export function revealAnswer(win: Win, doc: Doc) {
   win.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   const entry = doc.getElementById(answerEntryId(requestId));
   if (!entry) return false;
+  // An older question than the list shows is on the page hidden.
+  entry.hidden = false;
   const details = entry.querySelector("details");
   if (details) details.open = true;
   // Measured rather than left to scroll-padding, which older Safari ignores when scrolling by script.
