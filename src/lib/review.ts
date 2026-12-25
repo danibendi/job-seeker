@@ -41,6 +41,21 @@ export function applyPromptOpen(
     && (!prompt.answeredAt || prompt.answeredAt < prompt.openedAt);
 }
 
+/**
+ * The time to record for a posting opened now, with the role's row locked: late enough that the question it raises is
+ * open (applyPromptOpen). The clock alone does not promise that. A move or answer just before can be dated a
+ * millisecond ahead, and times the database wrote carry microseconds that are cut off here, so each is passed by a
+ * whole millisecond.
+ */
+export function postingOpenedAt(
+  job: { statusChangedAt: Date; triagedAt: Date | null },
+  answeredAt: Date | null | undefined,
+  now: Date,
+) {
+  const earliest = Math.max(job.statusChangedAt.getTime(), job.triagedAt?.getTime() ?? 0, answeredAt?.getTime() ?? 0) + 1;
+  return new Date(Math.max(now.getTime(), earliest));
+}
+
 const jobState = z.object({
   status: z.enum(JOB_STATUSES),
   triagedAt: z.iso.datetime().nullable(),
