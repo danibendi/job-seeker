@@ -30,11 +30,12 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
   const label = workspace.assistantLabel.trim() || "Assistant";
   const started = view.taskStartedAt ? `Started ${formatRelativeStartTime(view.taskStartedAt, new Date(), timeZone)} · usually under 2 minutes` : "Usually under 2 minutes";
   const answersKept = view.phase === "proposal" ? "Your answers are kept." : null;
-  const waiting = ["preparing_questions", "drafting", "paused"].includes(view.display);
+  const waiting = ["preparing_questions", "drafting", "paused", "interrupted"].includes(view.display);
+  const working = view.display === "preparing_questions" || view.display === "drafting";
 
   return <>
     <AppBar title="Search review" back="/settings?tab=search" />
-    <TaskRefresh active={waiting} intervalMs={waiting && view.display !== "paused" ? 5_000 : 30_000} />
+    <TaskRefresh active={waiting} intervalMs={working ? 5_000 : 30_000} />
     <div className="review-page">
       {view.display === "preparing_questions" && <ReviewMessage icon={<LoaderCircle aria-hidden />} tone="st-brand" spin title={`${label} is preparing questions`} meta={started}>
         <p className="small muted">You can leave this page. You’ll also find the questions on Home under Needs you.</p>
@@ -71,6 +72,13 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
         <p className="small muted">{resumeInActivity ? `Resume ${label} in Activity. The review then carries on by itself.` : `When ${label} is back, resume it in Operator, then retry here.`}{answersKept ? ` ${answersKept}` : ""}</p>
         <div className="cluster" style={{ marginTop: 10 }}>
           {resumeInActivity ? <Link className="btn btn-secondary btn-sm" href="/activity">Open Activity</Link> : <Link className="btn btn-secondary btn-sm" href="/operator">Open Operator</Link>}
+          <ReviewButtonForm action={dismissSearchReview} reviewId={view.id}>Dismiss review</ReviewButtonForm>
+        </div>
+      </ReviewMessage>}
+
+      {view.display === "interrupted" && <ReviewMessage icon={<CirclePause aria-hidden />} tone="st-warn" title={`${label} stopped responding`} meta="The review waits until it is back.">
+        {answersKept && <p className="small muted">{answersKept}</p>}
+        <div className="cluster" style={{ marginTop: answersKept ? 10 : 0 }}>
           <ReviewButtonForm action={dismissSearchReview} reviewId={view.id}>Dismiss review</ReviewButtonForm>
         </div>
       </ReviewMessage>}

@@ -7,7 +7,7 @@ import { MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { sha256OpaqueToken, stableJsonHash } from "@/lib/agent-task-contract";
-import { buildLinkedinEvaluationContext, buildTaskContextInstructions, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
+import { SEARCH_REVIEW_SAVED_INSTRUCTIONS, buildLinkedinEvaluationContext, buildTaskContextInstructions, presentTaskContext, readTaskContextSection, selectTaskContextStrategy, taskContextNeedsRawLearning, type TaskContextSectionName } from "@/lib/agent-task-context";
 import { makeDedupeKey } from "@/lib/format";
 import { linkedinPolicy } from "@/lib/linkedin-store";
 import { linkedinSnapshotIsClosed } from "@/lib/linkedin-availability";
@@ -138,6 +138,10 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     };
   }
   if (task.kind === "cv_tailor") return loadCvTailoringContext(task, tx, policy, serverNowUtc);
+  // Asked before any CV, strategy or feedback is read. An attempt recovered after
+  // its phase's output was saved only has to complete, so it gets none of them again.
+  const review = task.kind === "search_review" ? await searchReviewTaskContext(task, policy.settings, tx) : null;
+  if (review?.outputSaved) return { task: publicAgentTask(task), request: review.request, serverNowUtc, instructions: SEARCH_REVIEW_SAVED_INSTRUCTIONS };
   const allStrategy = await tx.select().from(strategySections).orderBy(strategySections.sort);
   const strategy = selectTaskContextStrategy(task.kind, allStrategy);
   const cvs = await tx.select({ id: cvVariants.id, name: cvVariants.name, contentMd: cvVariants.contentMd, version: cvVariants.version }).from(cvVariants);
@@ -148,7 +152,7 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
   if (task.snapshotId) [snapshot] = await tx.select().from(linkedinSnapshots).where(eq(linkedinSnapshots.id, task.snapshotId)).limit(1);
   let request: unknown = null;
   let relatedJobs: unknown[] = [];
-  if (task.kind === "search_review") ({ request, relatedJobs } = await searchReviewTaskContext(task, policy.settings, tx));
+  if (review) ({ request, relatedJobs } = review);
   else if (task.requestId) {
     const [stored] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
     request = stored ?? null;

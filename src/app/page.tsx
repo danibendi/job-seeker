@@ -30,7 +30,7 @@ export default async function HomePage() {
   const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
   const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
   // Questions and a proposal wait here; while the assistant works, the status row names the review.
-  const reviewNeedsYou = searchReview && ["questions", "proposal", "failed", "paused"].includes(searchReview.display) ? searchReview : null;
+  const reviewNeedsYou = searchReview && ["questions", "proposal", "failed", "paused", "interrupted"].includes(searchReview.display) ? searchReview : null;
   const reviewWaiting = Boolean(searchReview && ["preparing_questions", "drafting"].includes(searchReview.display));
   const now = new Date();
   const { hour } = zonedDateParts(now, data.timeZone);
