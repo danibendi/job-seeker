@@ -57,7 +57,7 @@ import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
 import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
 import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
-import { historyClock, timeAfter } from "@/lib/history-clock";
+import { historyClock } from "@/lib/history-clock";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -336,7 +336,7 @@ export async function undoLastJobMove(form: FormData) {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     const [latest] = await tx.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
-    const now = timeAfter(latest.createdAt, new Date());
+    const now = await historyClock(tx, jobId);
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
     await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage }).where(eq(jobs.id, jobId));

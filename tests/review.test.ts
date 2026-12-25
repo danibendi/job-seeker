@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readDecisionReceipt, signDecisionReceipt } from "../src/lib/decision-receipt";
-import { applyPromptOpen, reviewReasons } from "../src/lib/review";
+import { applyPromptOpen, postingOpenedAt, reviewReasons } from "../src/lib/review";
 
 const factor = (factor: string, weight: number, direction: "+" | "-") => ({ factor, weight, direction, note: "" });
 
@@ -41,6 +41,30 @@ describe("applyPromptOpen", () => {
     expect(applyPromptOpen({ ...role, statusChangedAt: after }, { openedAt: opened, answeredAt: null })).toBe(false);
     expect(applyPromptOpen({ status: "sourced", statusChangedAt: before, triagedAt: after }, { openedAt: opened, answeredAt: null })).toBe(false);
     expect(applyPromptOpen({ ...role, status: "irrelevant" }, { openedAt: opened, answeredAt: null })).toBe(false);
+  });
+});
+
+describe("postingOpenedAt", () => {
+  const now = new Date("2026-11-29T10:00:00.000Z");
+  const earlier = new Date("2026-11-29T09:00:00.000Z");
+
+  it("uses the clock when the role last moved, was reviewed and was answered before it", () => {
+    expect(postingOpenedAt({ statusChangedAt: earlier, triagedAt: earlier }, earlier, now)).toEqual(now);
+    expect(postingOpenedAt({ statusChangedAt: earlier, triagedAt: null }, null, now)).toEqual(now);
+  });
+
+  it("raises the question even when the role moved, was reviewed or was answered in the same millisecond or just ahead", () => {
+    const ahead = new Date(now.getTime() + 2);
+    for (const [job, answeredAt] of [
+      [{ statusChangedAt: now, triagedAt: earlier }, null],
+      [{ statusChangedAt: earlier, triagedAt: now }, null],
+      [{ statusChangedAt: ahead, triagedAt: ahead }, null],
+      [{ statusChangedAt: earlier, triagedAt: null }, now],
+      [{ statusChangedAt: earlier, triagedAt: earlier }, ahead],
+    ] as const) {
+      const openedAt = postingOpenedAt(job, answeredAt, now);
+      expect(applyPromptOpen({ status: "to_apply", ...job }, { openedAt, answeredAt })).toBe(true);
+    }
   });
 });
 
