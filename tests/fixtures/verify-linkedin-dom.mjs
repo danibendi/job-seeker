@@ -11,9 +11,22 @@ if (!sourcePath || !chromeBin) throw new Error('usage: verify-linkedin-dom.mjs S
 const source = await readFile(sourcePath, 'utf8');
 const generatedTemplates = [...source.matchAll(/String\.raw`[\s\S]*?`/g)];
 if (generatedTemplates.length < 5) throw new Error('generated_template_inventory_incomplete');
+// The job-reading templates take the part of the page that holds the job
+// (`root`) and the test that it is the requested job (`selected`), so one
+// template reads both a job's own page and the pane beside the result list.
+// These are the values the reader uses for a job's own page.
+const jobId = '4455695536';
+const pageRoot = "document.querySelector('main')";
+const pageSelected = `window.location.pathname === '/jobs/view/${jobId}/'`;
+if (!source.includes(`const PAGE_ROOT = "${pageRoot}";`) ||
+    !source.includes("const pageSelected = id => `window.location.pathname === '/jobs/view/${id}/'`;")) {
+  throw new Error('job_page_scope_changed');
+}
+const jobScope = { root: pageRoot, selected: pageSelected, point: null };
 for (const match of generatedTemplates) {
   const generated = vm.runInNewContext(match[0], {
-    id: '4455695536',
+    ...jobScope,
+    scriptScroll: false,
     expansion: { boundaryKnown: true, expansionAmbiguous: false },
   });
   new vm.Script(generated);
@@ -71,12 +84,11 @@ if (!explicitZeroMatch ||
   throw new Error('delayed_zero_finalizer_missing');
 }
 const explicitZeroResult = vm.runInNewContext(`(${explicitZeroMatch[0]})`);
-const jobId = '4455695536';
 const generate = (taggedTemplate, context = {}) =>
   vm.runInNewContext(taggedTemplate, context);
 const authExpression = generate(authTemplate);
-const expansionExpression = generate(expansionTemplate, { id: jobId });
-const detailExpression = expansion => generate(detailTemplate, { id: jobId, expansion });
+const expansionExpression = generate(expansionTemplate, jobScope);
+const detailExpression = expansion => generate(detailTemplate, { ...jobScope, expansion });
 const zeroExpression = generate(zeroTemplate);
 const footerExpression = generate(footerTemplate);
 for (const expression of [authExpression, expansionExpression, detailExpression({boundaryKnown: true})]) {
@@ -199,10 +211,31 @@ try {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 
-  const expansion = await evaluate(expansionExpression);
-  if (!expansion.expanded || !expansion.boundaryKnown || expansion.expansionAmbiguous) {
+  // The reader no longer presses "… more" by script. The expression says where
+  // the one known expander is, and whether it is what lies under a point; the
+  // press itself is a real mouse press there, as the reader makes it.
+  const located = await evaluate(expansionExpression);
+  const moreBox = await evaluate(`(() => { const box = document.querySelector('#more').getBoundingClientRect();
+    return {x: box.x, y: box.y, width: box.width, height: box.height}; })()`);
+  if (!located.boundaryKnown || located.expansionAmbiguous || located.expanded !== false || !located.expander ||
+      ['x', 'y', 'width', 'height'].some(side => Math.abs(located.expander[side] - moreBox[side]) > 0.5)) {
+    throw new Error('known_expander_not_located');
+  }
+  const press = { x: Math.round(moreBox.x + moreBox.width / 2), y: Math.round(moreBox.y + moreBox.height / 2) };
+  const aimed = await evaluate(generate(expansionTemplate, { ...jobScope, point: press }));
+  const missed = await evaluate(generate(expansionTemplate, { ...jobScope, point: { x: press.x, y: Math.round(moreBox.y + moreBox.height + 40) } }));
+  if (aimed.expander?.hit !== true || missed.expander?.hit !== false) throw new Error('expander_hit_test_failed');
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await cdp('Input.dispatchMouseEvent', { type, x: press.x, y: press.y, pointerType: 'mouse',
+      ...(type === 'mouseMoved' ? { button: 'none', buttons: 0 } :
+        { button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }) }, sessionId);
+  }
+  const pressed = await evaluate(expansionExpression);
+  if (pressed.boundaryKnown !== true || pressed.expander ||
+      (await evaluate(`document.querySelector('#more').textContent`)) !== '… less') {
     throw new Error('known_expander_not_used');
   }
+  const expansion = { boundaryKnown: true, expanded: true };
   const evidence = await evaluate(detailExpression(expansion));
   if (evidence.title !== 'Technical Program Manager' || evidence.company !== 'Example Corp' ||
       evidence.location !== 'Prague, Czechia' || evidence.closed !== false) {
@@ -275,7 +308,17 @@ try {
       if (bounds.bottom>=viewport.top && bounds.top<=viewport.bottom) card.textContent='Job '+i;
     });
     list.addEventListener('scroll',populate); populate();`);
-  const scrollExpression = generate(scrollTemplate);
+  // Wheel scrolling of the list is checked in verify-linkedin-pace.mjs with the
+  // real reader. This is the reader's fall-back for a list the wheel does not
+  // move: the same expression, asked to scroll the list by script.
+  const scrollExpression = generate(scrollTemplate, { scriptScroll: true });
+  const lookOnly = generate(scrollTemplate, { scriptScroll: false });
+  const before = await evaluate(`document.querySelector('#actual-list').scrollTop`);
+  const looked = await evaluate(lookOnly);
+  if (!looked.boundaryKnown || looked.atEnd !== false || looked.top !== 0 || !(looked.area?.height > 40) ||
+      (await evaluate(`document.querySelector('#actual-list').scrollTop`)) !== before) {
+    throw new Error('list_look_moved_the_list');
+  }
   const rowsExpression = generate(rowsTemplate);
   // Cards fill from scroll events, which Chrome dispatches once per rendered
   // frame. After each scroll, wait for two frames so its scroll event has run
