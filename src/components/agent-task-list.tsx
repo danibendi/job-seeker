@@ -7,7 +7,7 @@ import { controlAgentTask, resumeWorker } from "@/lib/actions";
 import { isSupersededAgentTaskCheckpoint } from "@/lib/agent-task-contract";
 import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecord } from "@/lib/agent-tasks";
 import { isInterruptedTask } from "@/lib/assistant-status";
-import { selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
+import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { linkedinLookbackDays } from "@/lib/linkedin-connection-state";
 
@@ -125,8 +125,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
   }
   return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
-    // A search review runs on Codex only; it can be assigned there when this installation offers Codex.
-    const choices = task.kind === "search_review" ? offered.filter((executor) => executor === "codex") : offered;
+    // Only executors that can run this task: a search review runs on Codex only, the direct API cannot check Watchlist sites.
+    const choices = assignableExecutors(task, offered);
     const interrupted = interruptedIds ? interruptedIds.has(task.id) : isInterruptedTask(task);
     const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";
     const superseded = isSupersededAgentTaskCheckpoint(task.checkpoint, task.id) || replacedByTailoring;
