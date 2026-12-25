@@ -1,7 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import { useFormStatus } from "react-dom";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 import { addFeedback, addPassReasons } from "@/lib/actions";
 import { FEEDBACK_REASONS } from "@/db/schema";
 import { Sheet } from "@/components/sheet";
@@ -27,21 +26,39 @@ export const VERDICT_COPY: Record<Verdict, { title: string; sub: (assistant: str
 };
 
 /**
- * Keeps a sheet open while its save is on the way: Cancel, Escape, Close and the backdrop do nothing until the answer arrives.
- * Otherwise the sheet could be dismissed and opened for another role, and the first save's answer would close that one and drop what was typed.
+ * Saves a sheet's form and keeps the sheet steady while it does.
+ * The form saves from a submit handler, not a form action: React resets a form's fields when its action ends, also after a
+ * save that failed, which would drop the ticked reasons and the note before the retry. Here nothing resets them, so they
+ * stay as entered until the sheet closes.
+ * While the save is on the way, Cancel, Escape, Close and the backdrop do nothing. Otherwise the sheet could be dismissed
+ * and opened for another role, and the first save's answer would close that one and drop what was typed.
+ * `save` returns what went wrong, or null once it has saved and closed the sheet.
  */
-function useCloseUnlessSaving(onClose: () => void) {
+function useSheetSave(onClose: () => void, save: (form: FormData) => Promise<string | null>) {
   const saving = useRef(false);
-  const close = useCallback(() => { if (!saving.current) onClose(); }, [onClose]);
-  return { saving, close };
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  // Closing also drops the last error, so the sheet does not open on it for the next role.
+  const close = useCallback(() => { if (!saving.current) { setError(""); onClose(); } }, [onClose]);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving.current) return;
+    const form = new FormData(event.currentTarget);
+    saving.current = true; setPending(true); setError("");
+    try {
+      setError(await save(form) ?? "");
+    } catch {
+      setError("That did not save. Try again.");
+    } finally {
+      saving.current = false; setPending(false);
+    }
+  }
+
+  return { pending, error, close, onSubmit };
 }
 
-/**
- * The sheet's two buttons. They follow the form itself: state set at the start of a form action is not shown until the action ends,
- * so a flag kept in the sheet would never lock them or show "Saving…".
- */
-function SheetActions({ confirm, confirmClass, onCancel }: { confirm: string; confirmClass: string; onCancel: () => void }) {
-  const { pending } = useFormStatus();
+function SheetActions({ confirm, confirmClass, pending, onCancel }: { confirm: string; confirmClass: string; pending: boolean; onCancel: () => void }) {
   return <div className="sheet-actions">
     <Button className="btn-secondary" type="button" disabled={pending} onClick={onCancel}>Cancel</Button>
     <Button className={confirmClass} disabled={pending}>{pending ? "Saving…" : confirm}</Button>
@@ -57,35 +74,23 @@ function ReasonFields({ assistant }: { assistant: string }) {
 }
 
 export function FeedbackSheet({ jobId, verdict, assistantLabel, onClose, onDone }: { jobId: string; verdict: Verdict | null; assistantLabel?: string; onClose: () => void; onDone?: () => void }) {
-  const [error, setError] = useState("");
-  const { saving, close } = useCloseUnlessSaving(onClose);
   const copy = verdict ? VERDICT_COPY[verdict] : null;
   const assistant = assistantLabel?.trim() || "your assistant";
-
-  async function submit(form: FormData) {
-    saving.current = true; setError("");
-    try {
-      // Null: another tab or the assistant moved the role first, so nothing was saved.
-      if (!await addFeedback(form)) {
-        setError("That did not save: this role has changed. Reload to see where it is now.");
-        return;
-      }
-      onDone?.();
-      onClose();
-    } catch {
-      setError("That did not save. Try again.");
-    } finally {
-      saving.current = false;
-    }
-  }
+  const { pending, error, close, onSubmit } = useSheetSave(onClose, async (form) => {
+    // Null: another tab or the assistant moved the role first, so nothing was saved.
+    if (!await addFeedback(form)) return "That did not save: this role has changed. Reload to see where it is now.";
+    onDone?.();
+    onClose();
+    return null;
+  });
 
   return <Sheet open={Boolean(verdict)} onClose={close} title={copy?.title ?? ""} subtitle={copy?.sub(assistant)} initialFocus='input[type="checkbox"]'>
-    {verdict && <form action={submit}>
+    {verdict && <form onSubmit={onSubmit}>
       <input type="hidden" name="jobId" value={jobId} />
       <input type="hidden" name="verdict" value={verdict} />
       <ReasonFields assistant={assistant} />
       {error && <p className="error" role="alert">{error}</p>}
-      <SheetActions confirm={copy?.confirm ?? ""} confirmClass={verdict === "irrelevant" ? "btn-night" : "btn-primary"} onCancel={close} />
+      <SheetActions confirm={copy?.confirm ?? ""} confirmClass={verdict === "irrelevant" ? "btn-night" : "btn-primary"} pending={pending} onCancel={close} />
     </form>}
   </Sheet>;
 }
@@ -97,30 +102,21 @@ export function PassReasonSheet({ pass, assistantLabel, onClose, onSaved }: {
   onClose: () => void;
   onSaved: (reasons: FeedbackReason[], noted: boolean) => void;
 }) {
-  const [error, setError] = useState("");
-  const { saving, close } = useCloseUnlessSaving(onClose);
   const assistant = assistantLabel?.trim() || "your assistant";
-
-  async function submit(form: FormData) {
-    saving.current = true; setError("");
-    try {
-      const { reasons } = await addPassReasons(form);
-      onSaved(reasons, Boolean(form.get("note")?.toString().trim()));
-      onClose();
-    } catch {
-      setError("That did not save. Try again.");
-    } finally {
-      saving.current = false;
-    }
-  }
+  const { pending, error, close, onSubmit } = useSheetSave(onClose, async (form) => {
+    const { reasons } = await addPassReasons(form);
+    onSaved(reasons, Boolean(form.get("note")?.toString().trim()));
+    onClose();
+    return null;
+  });
 
   return <Sheet open={Boolean(pass)} onClose={close} title="What put you off?" subtitle={reasonsUse(assistant)} initialFocus='input[type="checkbox"]'>
-    {pass && <form action={submit} aria-label={`Reasons for passing on ${pass.title}`}>
+    {pass && <form onSubmit={onSubmit} aria-label={`Reasons for passing on ${pass.title}`}>
       <input type="hidden" name="jobId" value={pass.jobId} />
       <input type="hidden" name="feedbackId" value={pass.feedbackId} />
       <ReasonFields assistant={assistant} />
       {error && <p className="error" role="alert">{error}</p>}
-      <SheetActions confirm="Save" confirmClass="btn-primary" onCancel={close} />
+      <SheetActions confirm="Save" confirmClass="btn-primary" pending={pending} onCancel={close} />
     </form>}
   </Sheet>;
 }
