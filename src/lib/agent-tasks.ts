@@ -60,7 +60,7 @@ import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } fro
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
-import { assertSearchExecutorSources, supportedExecutor } from "@/lib/executor-options";
+import { assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
 
 type Database = ReturnType<typeof getDb>;
 export type AgentTaskTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -305,6 +305,27 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
 
 export function assertSearchSourcesConfigured(sources: readonly string[]) {
   if (!sources.length) throw new Error("Enable at least one search source before starting a search");
+}
+
+/**
+ * The task a failed request from before tasks gets when the owner retries it.
+ * It is queued under today's Setup, whose search assistant may now be the direct
+ * model API (a stored assistant this installation no longer offers falls back to
+ * the first one listed). A search that worker cannot run is refused with the
+ * reason, as queueing a new search is, instead of being queued for it.
+ */
+export function legacyRequestTask(
+  request: { id: string; purpose: string; payload: Record<string, unknown> },
+  execution: Pick<AgentExecutionSettingsRecord, "searchExecutor" | "searchSources" | "maxPages" | "maxDetailFetches" | "maxDurationSeconds">,
+  candidateId: string,
+): { refusal: string } | { input: EnqueueAgentTaskInput } {
+  const kind = request.purpose === "question" ? "question" : "search";
+  const refusal = kind === "search" ? searchExecutorSourcesRefusal(execution.searchExecutor, execution.searchSources) : null;
+  if (refusal) return { refusal };
+  return { input: {
+    requestId: request.id, kind, executor: execution.searchExecutor, dedupeKey: `legacy-request:${request.id}`,
+    payload: { ...request.payload, candidateId, sources: execution.searchSources, budgets: { maxPages: execution.maxPages, maxDetailFetches: execution.maxDetailFetches, maxDurationSeconds: execution.maxDurationSeconds } },
+  } };
 }
 
 export async function enqueueQuestionTask(input: {

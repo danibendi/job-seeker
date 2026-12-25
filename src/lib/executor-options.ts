@@ -40,9 +40,10 @@ export function supportedExecutor(value: string | null | undefined, allowed: rea
  * The only source list the direct model API's worker runs: public search and
  * nothing else. This mirrors the worker's own rule
  * (`scripts/compass_worker/api.py`: a list whose set is exactly `{"public"}`),
- * so Setup, queueing a new search and Assign never give it a search it would
- * refuse. A claim does not check this: a search that reaches the API another
- * way (queued before this rule, then retried) is stopped by the worker's refusal.
+ * so Setup, queueing a new search, Assign and the retry of a request from before
+ * tasks never give it a search it would refuse. A claim does not check this: a
+ * search that reaches the API another way (queued before this rule, then
+ * retried) is stopped by the worker's refusal.
  */
 export function isPublicOnlySources(sources: unknown) {
   return Array.isArray(sources) && sources.length > 0 && sources.every((source) => source === "public");
@@ -62,15 +63,22 @@ export function directApiCanRunSearch(payload: Record<string, unknown> | null) {
 }
 
 /**
- * Refuses a search configuration the direct model API cannot run, in Operator →
- * Setup and when a search is queued. It cannot read sites, record Watchlist
- * decisions or open LinkedIn. Choosing no source at all is not refused here.
+ * Why the direct model API cannot run a search with these sources, or null when
+ * it can or another assistant runs the search. It cannot read sites, record
+ * Watchlist decisions or open LinkedIn. Choosing no source at all is not refused here.
  */
+export function searchExecutorSourcesRefusal(executor: string, sources: readonly string[]): string | null {
+  if (executor !== "api") return null;
+  if (sources.includes("watchlist")) return "The direct model API cannot check Watchlist sites. Choose Codex or Hermes for searches, or switch Watchlist sites off.";
+  if (sources.includes("linkedin")) return "The direct model API cannot read LinkedIn. Choose Codex or Hermes for searches, or switch LinkedIn off.";
+  if (sources.length > 0 && !isPublicOnlySources(sources)) return "The direct model API runs public search only. Choose Codex or Hermes for searches.";
+  return null;
+}
+
+/** Refuses a search configuration the direct model API cannot run, in Operator → Setup and when a search is queued. */
 export function assertSearchExecutorSources(executor: string, sources: readonly string[]) {
-  if (executor !== "api") return;
-  if (sources.includes("watchlist")) throw new Error("The direct model API cannot check Watchlist sites. Choose Codex or Hermes for searches, or switch Watchlist sites off.");
-  if (sources.includes("linkedin")) throw new Error("The direct model API cannot read LinkedIn. Choose Codex or Hermes for searches, or switch LinkedIn off.");
-  if (sources.length > 0 && !isPublicOnlySources(sources)) throw new Error("The direct model API runs public search only. Choose Codex or Hermes for searches.");
+  const refusal = searchExecutorSourcesRefusal(executor, sources);
+  if (refusal) throw new Error(refusal);
 }
 
 /**
