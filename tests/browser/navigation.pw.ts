@@ -220,6 +220,12 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     }
   });
 
+  // A finished search shows what it found, as its request does.
+  await openActivity("searches");
+  const found = page.getByText("Reviewed 12 fictional sources and surfaced 4 demo roles.");
+  await expect(found).toBeHidden();
+  await click("Answer on a finished search", page.locator(".srow").filter({ has: found }).getByText("Answer", { exact: true }), () => expect(found).toBeVisible(clickDeadline));
+
   // DEV-192: a refused Search now gives its reason in the page, not inside the sticky app bar.
   await page.goto("/operator?tab=setup");
   await page.waitForLoadState("networkidle");
