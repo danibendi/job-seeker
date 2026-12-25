@@ -64,6 +64,8 @@ describe("postingOpenedAt", () => {
     ] as const) {
       const openedAt = postingOpenedAt(job, answeredAt, now);
       expect(applyPromptOpen({ status: "to_apply", ...job }, { openedAt, answeredAt })).toBe(true);
+      // A whole millisecond later than each, so microseconds the database keeps cannot put the move or review after the opening.
+      expect(openedAt.getTime()).toBeGreaterThan(Math.max(job.statusChangedAt.getTime(), job.triagedAt?.getTime() ?? 0, answeredAt?.getTime() ?? 0));
     }
   });
 });
