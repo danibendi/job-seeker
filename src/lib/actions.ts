@@ -34,7 +34,7 @@ import {
   type TailoringChange,
   FEEDBACK_REASONS,
 } from "@/db/schema";
-import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
+import { assertWatchlistExecutor, cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { selectableExecutors } from "@/lib/executor-options";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
@@ -893,7 +893,8 @@ export async function saveAgentExecution(form: FormData) {
     return value as "hermes" | "codex" | "api" | "unassigned";
   };
   const sources = form.getAll("searchSources").map(String);
-  if (sources.some((source) => !["public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
+  if (sources.some((source) => !["watchlist", "public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
+  assertWatchlistExecutor(executor("searchExecutor"), sources);
   const execution = { searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) };
   const maxJobs = boundedInt(form, "maxJobs", 1, 100);
   await getDb().transaction(async (tx) => {
@@ -915,8 +916,10 @@ export async function controlAgentTask(form: FormData) {
     const executor = required(form, "executor");
     if (!(selectableExecutors() as string[]).includes(executor) || (executor !== "hermes" && executor !== "codex" && executor !== "api")) throw new Error("Choose an executor this installation offers");
     await getDb().transaction(async (tx) => {
-      const [target] = await tx.select({ kind: agentTasks.kind }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1);
-      if (target?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
+      // The direct model API cannot run a search that checks Watchlist sites, however it was queued.
+      const [queued] = await tx.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1).for("update");
+      if (queued?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
+      if (queued?.kind === "search") assertWatchlistExecutor(executor, Array.isArray(queued.payload.sources) ? queued.payload.sources.filter((source): source is string => typeof source === "string") : []);
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
       if (!updated) throw new Error("Only a queued task can be assigned");
       await emitOwnerEvent(tx, "agent_task_assigned", { task_id: id, executor }, `Assigned a task to ${executor === "api" ? "API" : executor === "codex" ? "Codex" : "Hermes"}.`);
