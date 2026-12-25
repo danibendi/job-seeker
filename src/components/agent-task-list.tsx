@@ -9,7 +9,7 @@ import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecor
 import { isInterruptedTask } from "@/lib/assistant-status";
 import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
-import { linkedinLookbackDays } from "@/lib/linkedin-connection-state";
+import { linkedinReadLabel, linkedinSkippedLabel } from "@/lib/linkedin-search-labels";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -36,23 +36,6 @@ function coverageSummary(task: AgentTaskRecord) {
   if (coverage.phase === "bootstrap_30d") return [trackCoverage("Initial 30 days", coverage.backfill)].filter((line): line is string => Boolean(line));
   if (coverage.phase === "daily_1d") return [trackCoverage("Past day", coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
-}
-
-/** Names the days a daily LinkedIn read covered; after a gap it catches up, at most 30 days. */
-function dailyReadLabel(task: AgentTaskRecord, timeZone: string) {
-  const fresh = record(record(task.result?.linkedin_coverage)?.fresh);
-  const lookback = fresh?.lookback_seconds_at_start;
-  const started = typeof fresh?.scan_started_at === "string" ? new Date(fresh.scan_started_at) : null;
-  const days = typeof lookback === "number" ? linkedinLookbackDays(lookback) : 1;
-  if (days <= 1 || !started || Number.isNaN(started.getTime()) || typeof lookback !== "number") return "LinkedIn daily search: past day.";
-  return `LinkedIn search: past ${days} days, since ${formatShortDate(new Date(started.getTime() - lookback * 1_000), timeZone)}.`;
-}
-
-function skippedLinkedinLabel(task: AgentTaskRecord) {
-  if (task.kind !== "search") return null;
-  if (task.payload.linkedinSkipped === "signed_out") return "LinkedIn skipped: signed out. Sign in again in Settings → Search.";
-  if (task.payload.linkedinSkipped === "not_connected") return "LinkedIn skipped: not connected.";
-  return null;
 }
 
 function taskTitle(kind: string) {
@@ -135,7 +118,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
     const children = evaluationsByParent.get(task.id) ?? [];
     const continuing = record(task.result?.linkedin_continuation)?.resume === true;
-    const phase = record(task.result?.linkedin_coverage)?.phase;
+    const readLabel = linkedinReadLabel(task.result, timeZone);
+    const skippedLabel = task.kind === "search" ? linkedinSkippedLabel(task.payload.linkedinSkipped) : null;
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
     const runSummary = workerRunSummary(task);
@@ -144,10 +128,10 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
       <div className="between"><strong>{taskTitle(task.kind)}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
-      {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : dailyReadLabel(task, timeZone)}{continuing && " Continuing from the saved position in the next task."}</p>}
-      {skippedLinkedinLabel(task) && <p className="small">{skippedLinkedinLabel(task)}</p>}
+      {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
+      {skippedLabel && <p className="small">{skippedLabel}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
-      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? "Choose an executor below to let its worker pick this up." : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
+      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
       {requestDismissed && <p className="small muted">Request dismissed</p>}
       {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}
