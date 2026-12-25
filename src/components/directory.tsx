@@ -13,19 +13,23 @@ import { revealWhenRendered, watchlistRowId, watchlistTabAfterAdd } from "@/comp
 import { AGENCY_STATUS_LABELS, SOURCE_KIND_LABELS } from "@/lib/directory-labels";
 
 /**
+ * A site's name as typed: words of letters, digits and hyphens joined by dots, the last one starting with a letter.
+ * So not a single word (Northwind, none, localhost), not a number (12.50, an address of numbers), and nothing with ":" or "@" in it.
+ */
+const SITE = /^(?:[\p{L}\p{N}](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+\p{L}[\p{L}\p{N}-]*[\p{L}\p{N}]$/u;
+
+/**
  * A link typed without a scheme, such as job-boards.example.com/team, gets https:// in front.
- * Anything that is not a bare web address stays as typed, for the browser or the app to refuse:
- * text with a space in it, an email address, and a link of another kind such as mailto:.
+ * Only when it starts with a site's name (a port and a leading // are fine). Anything else stays as
+ * typed, for the browser or the app to refuse as before: a link with a scheme, an email address,
+ * a name, a path, text with a space. With https:// in front many of those would pass every check and save.
  */
 export function withScheme(value: string) {
   const link = value.trim();
   if (!link || /\s/.test(link)) return value;
-  // An email address (or a name before the site): with https:// in front it would be a web address that saves.
-  if (/^[^/?#]*@/.test(link)) return value;
-  // "northwind.example:8443/jobs" is a site and its port; any other "word:" start is a kind of link (https://, mailto:, tel:).
-  const siteWithPort = /^[a-z0-9-]+(\.[a-z0-9-]+)+:\d+([/?#]|$)/i.test(link);
-  if (!siteWithPort && /^[a-z][a-z0-9+.-]*:/i.test(link)) return value;
-  return link.startsWith("//") ? `https:${link}` : `https://${link}`;
+  const rest = link.startsWith("//") ? link.slice(2) : link;
+  const site = rest.split(/[/?#]/, 1)[0].replace(/:\d+$/, "");
+  return SITE.test(site) ? `https://${rest}` : value;
 }
 
 /**
