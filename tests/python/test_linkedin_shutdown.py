@@ -20,7 +20,7 @@ class LinkedInShutdownTest(unittest.TestCase):
                 class Browser:
                     usage = {}
                     def __init__(self):
-                        self.cloud = CloudBrowser('synthetic-key', 'profile-123')
+                        self.cloud = CloudBrowser('synthetic-key', 'profile-123', country='zz')
                     def __enter__(self):
                         self.cloud.start()
                         return self
@@ -66,7 +66,7 @@ class LinkedInShutdownTest(unittest.TestCase):
                 class Browser:
                     usage = {}
                     def __init__(self):
-                        self.cloud = CloudBrowser('synthetic-key', 'profile-123')
+                        self.cloud = CloudBrowser('synthetic-key', 'profile-123', country='zz')
                     def __enter__(self):
                         self.cloud.start()
                     def command(self, *_args, **_kwargs):

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from scripts.compass_worker import __main__ as worker_main
-from scripts.compass_worker.browser import BrowserError, CloudBrowser, CloudLifecycleUncertain
+from scripts.compass_worker import browser as browser_module
+from scripts.compass_worker.browser import BrowserError, CloudBrowser, CloudLifecycleUncertain, ConnectionRefused
 from scripts.compass_worker.client import TaskClaim
 from scripts.compass_worker.linkedin import SearchRoutingAdapter, expected_account_name
 from scripts.compass_worker.linkedin_signin import LinkedInSignin, left_sign_in, live_view_link, single_identity
@@ -14,6 +16,18 @@ LIVE = "https://live.browser-use.com/?session=fictional#token=fictional-secret"
 SIGNED_IN = {"authenticated": True, "challenge": False, "identities": ["Alex Morgan"], "pathname": "/jobs/", "linkedin": True}
 LOGIN_PAGE = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/login/en-us/", "linkedin": True}
 FEED_PHONE = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/feed/", "linkedin": True}
+# The provider's report for a home-type connection in the fictional country "zz".
+MANAGED = {"mode": "managed", "country": "zz", "exitIp": "203.0.113.7"}
+
+
+def allocation_recorder(sent):
+    """A stand-in for CloudBrowser.request that records each allocation request's body."""
+    def request(method, path, body=None):
+        if path.endswith("/proxy"):
+            return MANAGED
+        sent.append(body)
+        return {"id": "browser-1"}
+    return request
 
 
 def signin_claim(**payload) -> TaskClaim:
@@ -373,6 +387,99 @@ class SignedOutSearchTest(unittest.TestCase):
         self.assertEqual(result.pause_worker, "usage_limit")
 
 
+class SigninConnectionTest(unittest.TestCase):
+    """A sign-in whose connection is refused hands the owner no link and says why."""
+
+    HOSTED = {"BROWSER_USE_API_KEY": "synthetic-key", "COMPASS_LINKEDIN_PROFILE_ID": "profile-1"}
+
+    @staticmethod
+    def claim():
+        claim = signin_claim()
+        # Claimed just now, so the allocation window is still open.
+        claim.task["startedAt"] = datetime.now(timezone.utc).isoformat()
+        return claim
+
+    @staticmethod
+    def provider(report, calls):
+        """A stand-in for CloudBrowser.request: no leftover sign-ins, and ``report`` as the connection."""
+        def request(self, method, path, body=None):
+            calls.append((method, path))
+            if path.startswith("/browsers?"):
+                return {"totalItems": 0, "items": []}
+            if path.endswith("/proxy"):
+                return report
+            if method == "POST":
+                return {"id": "browser-1", "cdpUrl": "wss://synthetic.invalid/cdp", "liveUrl": LIVE}
+            if method == "PATCH":
+                return {}
+            return {"id": "browser-1", "status": "stopped"}
+        return request
+
+    def run_signin(self, environment, report=MANAGED, factory=None):
+        calls, mcp, popen = [], Mcp(), MagicMock()
+        clock = Clock()
+        signin = LinkedInSignin("https://synthetic.invalid",
+                                browser_factory=factory or browser_module.configured_browser,
+                                mcp_factory=lambda *_args: mcp, clock=clock, sleep=clock.sleep, probe_seconds=4)
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(CloudBrowser, "request", self.provider(report, calls)), \
+                patch.object(browser_module.subprocess, "Popen", popen):
+            result = signin.run(self.claim(), Control())
+        popen.assert_not_called()  # No Node transport, so no LinkedIn page.
+        return result, mcp, calls
+
+    def assert_refused(self, result, mcp, message):
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.retryable)
+        self.assertEqual(result.summary, message)
+        self.assertTrue(result.cleanup_confirmed)
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed"})])
+        self.assertNotIn("open_linkedin_signin", [name for name, _ in mcp.calls])
+        self.assertNotIn("fictional-secret", repr(result))
+
+    def test_without_a_country_no_sign_in_link_is_handed_over(self):
+        with self.assertRaises(ConnectionRefused) as expected:
+            CloudBrowser("synthetic-key", "profile-1").start()
+        result, mcp, calls = self.run_signin(self.HOSTED)
+        self.assert_refused(result, mcp, str(expected.exception))
+        # Nothing is asked of the provider: no browser, and no sweep of old ones either.
+        self.assertEqual(calls, [])
+
+    def test_a_factory_that_refuses_is_reported_as_a_failed_sign_in(self):
+        message = "Set the country; LinkedIn was not opened."
+
+        def refusing(**_kwargs):
+            raise ConnectionRefused(message)
+
+        result, mcp, _calls = self.run_signin(self.HOSTED, factory=refusing)
+        self.assert_refused(result, mcp, message)
+        self.assertEqual(result.result["linkedin_signin"]["browser_usage"], {})
+
+    def test_another_country_stops_the_hosted_browser_before_any_link(self):
+        report = {**MANAGED, "country": "yy"}
+        expected_calls = []
+        cloud = CloudBrowser("synthetic-key", "profile-1", country="zz")
+        with patch.object(CloudBrowser, "request", self.provider(report, expected_calls)), \
+                self.assertRaises(ConnectionRefused) as expected:
+            cloud.start()
+        result, mcp, calls = self.run_signin({**self.HOSTED, "COMPASS_LINKEDIN_PROXY_COUNTRY": "zz"}, report)
+        self.assert_refused(result, mcp, str(expected.exception))
+        self.assertIn(("POST", "/browsers"), calls)
+        self.assertIn(("GET", "/browsers/browser-1/proxy"), calls)
+        self.assertIn(("PATCH", "/browsers/browser-1"), calls)
+        self.assertEqual(calls[-1], ("GET", "/browsers/browser-1"))  # Stop confirmed last.
+        self.assertEqual(result.result["linkedin_signin"]["browser_usage"]["status"], "stopped")
+
+    def test_a_local_browser_without_the_home_acknowledgement_fails_the_same_way(self):
+        local = {"COMPASS_LINKEDIN_CDP_URL": "ws://127.0.0.1:9222"}
+        with patch.dict(os.environ, local, clear=True), self.assertRaises(ConnectionRefused) as expected:
+            browser_module.configured_browser()
+        result, mcp, calls = self.run_signin(local)
+        self.assert_refused(result, mcp, str(expected.exception))
+        self.assertEqual(calls, [])
+
+
 class LinkedInAccountTest(unittest.TestCase):
     def test_expected_name_comes_from_the_sign_in_unless_overridden(self):
         task = {"payload": {"linkedinAccount": {"expectedName": "  Alex   Morgan "}}}
@@ -386,8 +493,8 @@ class LinkedInAccountTest(unittest.TestCase):
     def test_cloud_browser_allows_resizing_only_for_sign_in(self):
         sent = []
         for resizing in (False, True):
-            browser = CloudBrowser("synthetic-key", "profile-1", allow_resizing=resizing)
-            browser.request = lambda method, path, body=None: sent.append(body) or {"id": "browser-1"}
+            browser = CloudBrowser("synthetic-key", "profile-1", country="zz", allow_resizing=resizing)
+            browser.request = allocation_recorder(sent)
             browser.start()
         self.assertNotIn("allowResizing", sent[0])
         self.assertTrue(sent[1]["allowResizing"])
@@ -502,7 +609,7 @@ class LinkedInAccountTest(unittest.TestCase):
             def open(self, request, timeout):
                 raise IncompleteRead(b"partial")
 
-        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
+        cloud = CloudBrowser("synthetic-key", "profile-1", country="zz", allow_resizing=True)
         cloud.opener = Opener()
         with self.assertRaises(CloudLifecycleUncertain):
             cloud.stop_leftover_signins()
@@ -572,8 +679,8 @@ class LinkedInAccountTest(unittest.TestCase):
 
     def test_new_sign_in_browsers_carry_their_profile(self):
         sent = []
-        cloud = CloudBrowser("synthetic-key", "profile-1", allow_resizing=True)
-        cloud.request = lambda method, path, body=None: sent.append(body) or {"id": "browser-1"}
+        cloud = CloudBrowser("synthetic-key", "profile-1", country="zz", allow_resizing=True)
+        cloud.request = allocation_recorder(sent)
         cloud.start()
         self.assertEqual(sent[0]["metadata"], {"purpose": "compass-linkedin-signin", "profile": "profile-1"})
 

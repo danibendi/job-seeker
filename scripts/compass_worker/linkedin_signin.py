@@ -18,7 +18,7 @@ import re
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .browser import BrowserError, CloudLifecycleUncertain, configured_browser
+from .browser import BrowserError, CloudLifecycleUncertain, ConnectionRefused, configured_browser
 from .client import ApiError
 from .mcp import TaskMcp
 from .runner import AdapterResult
@@ -239,6 +239,11 @@ class LinkedInSignin:
             return self._result("waiting_for_user", "The hosted browser did not confirm it stopped. It closes by itself within the sign-in window; connect again after that.",
                                 "failed", browser, cleanup_confirmed=False,
                                 checkpoint={"linkedin_signin": {"cleanup": "unconfirmed", "browser_id": error.browser_id}})
+        except ConnectionRefused as error:
+            # No LinkedIn page was opened. The message says which setting or
+            # connection was missing and names no address.
+            self._report_failure(mcp, control, browser)
+            return self._result("failed", str(error), "failed", browser)
         except BrowserError:
             self._report_failure(mcp, control, browser)
             return self._result("failed", "The LinkedIn sign-in could not be opened.", "failed", browser)

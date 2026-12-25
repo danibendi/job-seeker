@@ -1,0 +1,286 @@
+"""One LinkedIn sitting: how much it may read, when it pauses, when it backs off, what it records.
+
+The reader is one person's own account, used to read job listings for her own
+search. LinkedIn's terms forbid automated reading, and nothing here removes the
+risk that LinkedIn restricts the account or makes the reader undetectable. The
+aim is narrower: the reader opens a small number of pages at an uneven, human
+pace, and stops at the first sign of trouble. Protecting the account comes
+before collecting more roles, so every rule here errs towards reading less.
+
+The app decides how many sittings a day may have and when (see
+``src/lib/linkedin-pacing.ts``) and sends this sitting's allowance in the task
+payload as ``linkedinPace``. The worker never reads more than the hard limits
+below, whatever it is sent, and falls back to the defaults when it is sent
+nothing.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import random
+import re
+import time
+
+from .browser import BrowserError
+
+# One sitting when the app sends no allowance.
+DEFAULT_RESULT_PAGES = 10
+DEFAULT_JOB_PAGES = 20
+DEFAULT_SECONDS = 30 * 60
+# The most one sitting may ever read, whatever the task asks for.
+HARD_RESULT_PAGES = 15
+HARD_JOB_PAGES = 30
+HARD_SECONDS = 45 * 60
+# A page that takes longer than this to start arriving counts as slow.
+SLOW_PAGE_SECONDS = 12.0
+# The first slow page or server error could be chance. The second ends the sitting.
+SLOW_PAGE_LIMIT = 2
+SERVER_ERROR_LIMIT = 2
+# LinkedIn answers a refused or throttled request with one of these.
+REFUSAL_STATUSES = frozenset({403, 429, 999})
+RECORD_SCHEMA_VERSION = 1
+
+
+def _whole(value, default: int, maximum: int) -> int:
+    if type(value) is not int or value < 0:
+        return default
+    return min(value, maximum)
+
+
+def _span(value, default: tuple[int, int], maximum: int) -> tuple[int, int]:
+    if (not isinstance(value, (list, tuple)) or len(value) != 2
+            or any(type(item) is not int or item < 0 for item in value) or value[0] > value[1]):
+        return default
+    return (min(value[0], maximum), min(value[1], maximum))
+
+
+@dataclass(frozen=True)
+class SittingAllowance:
+    """How much one sitting may read."""
+
+    result_pages: int = DEFAULT_RESULT_PAGES
+    job_pages: int = DEFAULT_JOB_PAGES
+    seconds: int = DEFAULT_SECONDS
+    # How many longer breaks a sitting takes, and how long each lasts.
+    long_pauses: tuple[int, int] = (1, 3)
+    long_pause_seconds: tuple[int, int] = (60, 240)
+
+    @classmethod
+    def from_task(cls, task) -> "SittingAllowance":
+        payload = task.get("payload") if isinstance(task, dict) else None
+        pace = payload.get("linkedinPace") if isinstance(payload, dict) else None
+        if not isinstance(pace, dict):
+            return cls()
+        return cls(
+            result_pages=_whole(pace.get("maxResultPages"), DEFAULT_RESULT_PAGES, HARD_RESULT_PAGES),
+            job_pages=_whole(pace.get("maxJobPages"), DEFAULT_JOB_PAGES, HARD_JOB_PAGES),
+            seconds=_whole(pace.get("maxSeconds"), DEFAULT_SECONDS, HARD_SECONDS),
+            long_pauses=_span(pace.get("longPauses"), (1, 3), 6),
+            long_pause_seconds=_span(pace.get("longPauseSeconds"), (60, 240), 600),
+        )
+
+    def limit(self, budgets) -> tuple[int, int, int]:
+        """The task's own budgets, never above this sitting's allowance."""
+        budgets = budgets if isinstance(budgets, dict) else {}
+
+        def budget(name, default):
+            value = budgets.get(name, default)
+            return value if type(value) is int and value >= 0 else default
+
+        return (min(budget("maxPages", 10), self.result_pages),
+                min(budget("maxDetailFetches", 30), self.job_pages),
+                min(budget("maxDurationSeconds", 1200), self.seconds))
+
+    def record(self) -> dict:
+        return {"resultPages": self.result_pages, "jobPages": self.job_pages, "seconds": self.seconds}
+
+
+class Pacer:
+    """The waits between one page and the next, and a few longer breaks.
+
+    The browser side paces what happens on a page (settling, scrolling, reading,
+    clicking). This paces the sitting: a short, uneven gap before the next page
+    is opened, and now and then a break of a minute or more, as when a person
+    looks away. Randomness, sleeping and the clock are passed in, so tests are
+    exact and never wait.
+    """
+
+    def __init__(self, allowance: SittingAllowance | None = None, *, rng=None, sleep=time.sleep, clock=time.monotonic):
+        self.allowance = allowance or SittingAllowance()
+        self.rng = rng or random.Random()
+        self.sleep, self.clock = sleep, clock
+        self.actions = 0
+        self.gaps: list[float] = []
+        self.long_pauses: list[float] = []
+        self.skipped_long_pauses = 0
+        low, high = self.allowance.long_pauses
+        # A short sitting takes no long break: there is not the time for one.
+        self.long_pauses_left = self.rng.randint(low, high) if self.allowance.seconds >= 600 else 0
+        self.next_long_pause = self._next_long_pause()
+
+    def _next_long_pause(self):
+        return self.actions + self.rng.randint(4, 12) if self.long_pauses_left > 0 else None
+
+    def gap_seconds(self) -> float:
+        # Mostly a couple of seconds, sometimes several: a skewed spread, not a fixed beat.
+        return min(9.0, max(0.6, 2.2 * math.exp(0.55 * self.rng.gauss(0, 1))))
+
+    def _rest(self, seconds: float, control) -> None:
+        deadline = self.clock() + seconds
+        while True:
+            if control is not None and getattr(control, "cancelled", False):
+                raise BrowserError("Compass lease lost")
+            left = deadline - self.clock()
+            if left <= 0:
+                return
+            self.sleep(min(1.0, left))
+
+    def between_pages(self, control, seconds_left: float) -> None:
+        """Called after each page the sitting opens, before the next one."""
+        self.actions += 1
+        if self.next_long_pause is not None and self.actions >= self.next_long_pause:
+            low, high = self.allowance.long_pause_seconds
+            pause = self.rng.uniform(low, high)
+            self.long_pauses_left -= 1
+            self.next_long_pause = self._next_long_pause()
+            # A break that would use up the rest of the sitting is not taken.
+            if pause + 120 <= seconds_left:
+                self.long_pauses.append(round(pause, 1))
+                self._rest(pause, control)
+                return
+            self.skipped_long_pauses += 1
+        gap = self.gap_seconds()
+        if gap + 5 <= seconds_left:
+            self.gaps.append(round(gap, 2))
+            self._rest(gap, control)
+
+    def record(self) -> dict:
+        return {
+            "gaps": {"count": len(self.gaps), "totalSeconds": round(sum(self.gaps), 1),
+                     "minSeconds": min(self.gaps, default=0), "maxSeconds": max(self.gaps, default=0)},
+            "longPauses": {"count": len(self.long_pauses), "totalSeconds": round(sum(self.long_pauses), 1),
+                           "skipped": self.skipped_long_pauses},
+        }
+
+
+class ResponseGuard:
+    """Watches how LinkedIn answers and says when to back off.
+
+    A refusal ends the sitting at once. A second slow page or a second server
+    error ends it too. The reader never retries a page that was refused.
+    """
+
+    def __init__(self, *, slow_page_seconds: float = SLOW_PAGE_SECONDS):
+        self.slow_page_seconds = slow_page_seconds
+        self.pages = self.slow = self.refused = self.errors = 0
+
+    def observe(self, response) -> str | None:
+        """Takes one page's response; returns why to stop, or None to go on."""
+        if not isinstance(response, dict):
+            return None
+        status = response.get("status")
+        commit = response.get("commitMs")
+        self.pages += 1 if status is not None else 0
+        refused_requests = response.get("refused") if type(response.get("refused")) is int else 0
+        server_errors = response.get("serverErrors") if type(response.get("serverErrors")) is int else 0
+        if status in REFUSAL_STATUSES or refused_requests > 0:
+            self.refused += 1
+            return "refused"
+        if (type(status) is int and status >= 500) or server_errors > 0:
+            self.errors += 1
+        if (isinstance(commit, (int, float)) and commit > self.slow_page_seconds * 1000) or response.get("complete") is False:
+            self.slow += 1
+        if self.errors >= SERVER_ERROR_LIMIT:
+            return "errors"
+        if self.slow >= SLOW_PAGE_LIMIT:
+            return "slow"
+        return None
+
+    def record(self) -> dict:
+        return {"pages": self.pages, "slow": self.slow, "refused": self.refused, "errors": self.errors}
+
+
+class SourceBackoff(Exception):
+    """LinkedIn refused, slowed down or answered with errors: the sitting ends here."""
+
+    def __init__(self, kind: str):
+        self.kind = kind if kind in {"refused", "slow", "errors"} else "errors"
+        super().__init__({
+            "refused": "LinkedIn refused a page, so this reading stopped. It rests before it reads again.",
+            "slow": "LinkedIn was answering slowly, so this reading stopped early.",
+            "errors": "LinkedIn was answering with errors, so this reading stopped early.",
+        }[self.kind])
+
+
+_CHECK_PAGE = re.compile(r"checkpoint|challenge|captcha|verif", re.IGNORECASE)
+_SIGN_IN_PAGE = re.compile(r"^/(?:login|signup|authwall|uas/login|m/login)", re.IGNORECASE)
+
+
+def _text(value) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def on_check_page(auth) -> bool:
+    """Whether the page is LinkedIn asking for a check, by its address or title."""
+    if not isinstance(auth, dict):
+        return False
+    return bool(_CHECK_PAGE.search(_text(auth.get("pathname"))) or _CHECK_PAGE.search(_text(auth.get("title"))))
+
+
+def refused_outright(response, auth) -> bool:
+    """LinkedIn answered the page itself with a refusal, and showed no check.
+
+    A page the browser marked as a challenge (a check page, a captcha, a
+    restriction notice) is sign-in trouble and needs the owner. A bare refusal
+    is not a sign-out: the sitting ends and LinkedIn rests, with no new
+    sign-in asked.
+    """
+    status = response.get("status") if isinstance(response, dict) else None
+    challenged = bool(auth.get("challenge")) if isinstance(auth, dict) else False
+    return status in REFUSAL_STATUSES and not challenged
+
+
+def trouble_from_auth(evidence) -> str:
+    """What kind of sign-in trouble a page showed, from its sanitized evidence.
+
+    A plain sign-in page is a sign-out. Anything else the browser marked as a
+    challenge (a check page, a captcha, an unusual-activity notice) is a check.
+    """
+    if isinstance(evidence, dict):
+        if evidence.get("challenge"):
+            if _SIGN_IN_PAGE.search(_text(evidence.get("pathname"))) and not on_check_page(evidence):
+                return "signed_out"
+            return "challenge"
+        if evidence.get("authenticated") and not evidence.get("identityMatched"):
+            return "different_account"
+    return "signed_out"
+
+
+def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: int, jobs_by_address: int,
+               seconds: float, pacer: Pacer | None, guard: ResponseGuard | None, browser, stop_reason: str,
+               trouble: str | None, left: dict | None = None) -> dict:
+    """What one sitting did, in numbers only: no page content, no address, no account name."""
+    pace = getattr(browser, "pace", None) if browser is not None else None
+    connection = getattr(browser, "connection", None) if browser is not None else None
+    environment = getattr(browser, "environment", None) if browser is not None else None
+    cloud = getattr(browser, "cloud", None) if browser is not None else None
+    record = {
+        "schemaVersion": RECORD_SCHEMA_VERSION,
+        "resultPages": counters.get("pages", 0),
+        "jobPages": counters.get("details", 0),
+        "jobsFromList": jobs_from_list,
+        "jobsByAddress": jobs_by_address,
+        "seconds": max(0, round(seconds)),
+        "allowance": allowance.record(),
+        "stopReason": stop_reason,
+        "trouble": trouble,
+        # What is still unread after this sitting: job pages, and searches with pages to go.
+        "left": left if isinstance(left, dict) else None,
+        "responses": guard.record() if guard else None,
+        **(pacer.record() if pacer else {"gaps": None, "longPauses": None}),
+        "onPage": pace if isinstance(pace, dict) else None,
+        "connection": connection if isinstance(connection, dict) else None,
+        "browser": environment if isinstance(environment, dict) else None,
+        "startSeconds": getattr(cloud, "start_seconds", None),
+    }
+    return record
