@@ -28,9 +28,20 @@ export function inPostingCheckScope(job: Pick<PostingFields, "status">) {
   return (POSTING_CHECK_STATUSES as readonly string[]).includes(job.status);
 }
 
+/**
+ * Every character `String.prototype.trim` removes. SQL that reads a role's source trims exactly these, so a query
+ * and the helpers below always agree on which roles are LinkedIn's or the owner's own.
+ */
+export const TRIMMED_CHARACTERS = " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
+/** A role's source as these rules compare it: without surrounding white space, in lower case. */
+function sourceName(job: Pick<PostingFields, "source">) {
+  return job.source.trim().toLowerCase();
+}
+
 /** LinkedIn postings need the hosted browser, so this check never fetches them. */
 export function isLinkedinPosting(job: Pick<PostingFields, "source" | "url">) {
-  if (job.source.trim().toLowerCase() === "linkedin") return true;
+  if (sourceName(job) === "linkedin") return true;
   try {
     return /(^|\.)linkedin\.com$/i.test(new URL(job.url).hostname);
   } catch {
@@ -39,7 +50,7 @@ export function isLinkedinPosting(job: Pick<PostingFields, "source" | "url">) {
 }
 
 export function isOwnerAddedRole(job: Pick<PostingFields, "source">) {
-  return job.source.trim().toLowerCase() === "manual";
+  return sourceName(job) === "manual";
 }
 
 export function postingLastSeenOpen(job: Pick<PostingFields, "postingSeenOpenAt" | "discoveredAt">) {

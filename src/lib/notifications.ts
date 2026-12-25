@@ -1,6 +1,5 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { getDb } from "@/db";
@@ -73,10 +72,25 @@ async function queue(store: Store, key: string, message: ComposedNotification | 
   if (!notificationsConfigured()) return;
   const [device] = await store.select({ id: pushDevices.id }).from(pushDevices).limit(1);
   if (!device) return;
+  // The time of the event, not the column default: now() is when the transaction began, which
+  // can be before a device turned notifications on, and that device would then miss this message.
+  const createdAt = sql<Date>`clock_timestamp()`;
   await store.insert(pushMessages).values("readyBy" in message
-    ? { messageKey: key, category: "search", requestId: message.requestId, readyBy: message.readyBy }
-    : { messageKey: key, category: message.category, title: message.title, body: message.body, url: message.url },
+    ? { messageKey: key, createdAt, category: "search", requestId: message.requestId, readyBy: message.readyBy }
+    : { messageKey: key, createdAt, category: message.category, title: message.title, body: message.body, url: message.url },
   ).onConflictDoNothing({ target: pushMessages.messageKey });
+}
+
+/**
+ * Adds a browser's device, or refreshes the keys of one already known. A new device is timed
+ * from this insert, not from the start of its transaction (the column default): a registration
+ * that waited for its turn must not be owed messages queued while it waited.
+ */
+export async function saveDevice(store: Store, subscription: { endpoint: string; p256dh: string; auth: string }, now: Date) {
+  const [device] = await store.insert(pushDevices).values({ ...subscription, createdAt: sql<Date>`clock_timestamp()` })
+    .onConflictDoUpdate({ target: pushDevices.endpoint, set: { p256dh: subscription.p256dh, auth: subscription.auth, updatedAt: now } })
+    .returning({ id: pushDevices.id, scope: pushDevices.scope });
+  return device;
 }
 
 /** A search's final chunk finished. Its message is composed once its roles are scored. */
@@ -92,13 +106,13 @@ export async function queueAnswerNotification(store: Store, requestId: string) {
 }
 
 export async function queueTailoringNotification(store: Store, tailoringId: string) {
-  const [row] = await store.select({ jobId: cvTailorings.jobId, cvVariantId: cvTailorings.cvVariantId, proposalMd: cvTailorings.proposalMd, changes: cvTailorings.changes, title: jobs.title, company: companies.name })
+  const [row] = await store.select({ changes: cvTailorings.changes, title: jobs.title, company: companies.name })
     .from(cvTailorings).innerJoin(jobs, eq(cvTailorings.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id))
     .where(eq(cvTailorings.id, tailoringId)).limit(1);
   if (!row) return;
-  // Keyed on the proposal's content, so a retried tool call does not notify twice.
-  const digest = createHash("sha256").update(JSON.stringify([row.jobId, row.cvVariantId, row.proposalMd, row.changes])).digest("hex").slice(0, 24);
-  await queue(store, `tailoring:${row.jobId}:${digest}`, tailoringNotification(tailoringId, row.changes.length, { title: row.title, company: row.company }));
+  // One message per saved proposal. A retried tool call saves no second proposal (the role
+  // already has one open), and a new proposal after a dismissed one is news even if it reads the same.
+  await queue(store, `tailoring:${tailoringId}`, tailoringNotification(tailoringId, row.changes.length, { title: row.title, company: row.company }));
 }
 
 /**
@@ -257,7 +271,9 @@ export async function dispatchNotifications(options: { now?: Date; fetcher?: typ
     } else {
       composed = message.title ? { category: message.category as NotificationCategory, title: message.title, body: message.body, url: message.url ?? "/" } : null;
     }
-    const age = now.getTime() - (message.category === "search" && message.readyBy ? message.readyBy.getTime() : message.createdAt.getTime());
+    // A search is timed from when its summary was due, on every attempt: after the first
+    // send its row carries the composed category, no longer "search".
+    const age = now.getTime() - (message.readyBy ?? message.createdAt).getTime();
     if (!composed || age > STALE_AFTER_MS) {
       await finish({ sentAt: now });
       continue;
