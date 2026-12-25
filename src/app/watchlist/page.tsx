@@ -7,6 +7,7 @@ import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { Markdown } from "@/components/markdown";
 import { watchlistRowId } from "@/components/reveal-row";
+import { WatchlistRows } from "@/components/watchlist-rows";
 import { hasDatabase } from "@/db";
 import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { getAppTimeZone, getSearchSettings } from "@/lib/data";
@@ -73,7 +74,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
     <AppBar title="Watchlist" back="/more" actions={<AddSource kind={kind} />} />
     <nav className="scroller" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} aria-current={kind === option.id ? "page" : undefined} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</nav>
     {!enabled && rows.length > 0 && <p className="wl-off"><CirclePause aria-hidden /><span>Searches skip these sites while “Watchlist sites” is off in <PlaceText text={WATCHLIST_SWITCH_LOCATION} />.</span></p>}
-    {visible.length ? <div>{visible.map((item) => {
+    {visible.length ? <WatchlistRows>{visible.map((item) => {
       const url = safeHttpUrl(item.url);
       const site = checks?.checks.get(item.id);
       const view = watchlistRowView({
@@ -101,6 +102,6 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
           <SourceEditor source={{ id: item.id, cadence: item.cadence }} />
         </div>
       </Disclosure>;
-    })}</div> : <EmptyState title="Nothing watched here">Add a careers page, job board search, or alert for your assistant to check.</EmptyState>}
+    })}</WatchlistRows> : <EmptyState title="Nothing watched here">Add a careers page, job board search, or alert for your assistant to check.</EmptyState>}
   </>;
 }
