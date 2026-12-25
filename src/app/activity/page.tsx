@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/empty-state";
 import { HashScroll } from "@/components/hash-scroll";
 import { Markdown } from "@/components/markdown";
 import { ResumeAssistant } from "@/components/resume-assistant";
+import { PlaceText } from "@/components/place-text";
 import { SearchNowAppBar } from "@/components/search-now";
 import { SubmitButton } from "@/components/submit-button";
 import { retryRequest } from "@/lib/actions";
@@ -105,7 +106,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search)].filter((note): note is string => Boolean(note));
         return <div className="run-row srow" key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
-          <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}>{note}</span>)}</span>
+          <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}</span>
         </div>;
       })}</div></div>
       {/* A plain link: a full page load, unaffected by client navigation that a refresh can cancel (DEV-140). It lands on the first new row. */}
@@ -121,7 +122,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
           <div className="title">{request.text}</div>
           <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {requestLabel(request)}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
           {request.status === "answered" && request.responseMd && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={request.responseMd} /></Disclosure>}
-          {request.status === "failed" && !cancelledByOwner(request) && request.errorMd && <p className="error tiny">{request.errorMd}</p>}
+          {request.status === "failed" && !cancelledByOwner(request) && request.errorMd && <p className="error tiny"><PlaceText text={request.errorMd} /></p>}
         </div>
         {request.status === "failed" && <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>}
       </div>)}</div></div> : <EmptyState title="No requests yet" />}

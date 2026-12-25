@@ -1,20 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Search } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
+import { PlaceText } from "@/components/place-text";
 import { ReviewError } from "@/components/search-review/review-form";
 import { queueSearchNow } from "@/lib/actions";
-import { SETUP_PLACE } from "@/lib/executor-options";
 import { Button } from "@/components/ui/button";
-
-/** The reason a search was refused, with the place to put it right as a link. */
-function Reason({ error }: { error: string }) {
-  const [before, after] = error.split(SETUP_PLACE);
-  return after === undefined ? error : <>{before}<Link className="link" href="/operator?tab=setup">{SETUP_PLACE}</Link>{after}</>;
-}
 
 /**
  * An app bar with the app's one Search now in it. Its error opens the page below, so the sticky bar keeps its height
@@ -44,6 +37,6 @@ export function SearchNowAppBar({ title, back, queued, running }: { title: strin
     <AppBar title={title} back={back} actions={queued
       ? <span className="pill brand"><Check aria-hidden />{running ? "Search running" : "Search queued"}</span>
       : <Button className="btn-secondary btn-sm" type="button" disabled={pending} onClick={start}><Search aria-hidden />{pending ? "Queueing…" : "Search now"}</Button>} />
-    <ReviewError error={error}><Reason error={error} /></ReviewError>
+    <ReviewError error={error}><PlaceText text={error} /></ReviewError>
   </>;
 }
