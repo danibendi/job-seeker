@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { agentTasks } from "@/db/schema";
 import { completeAgentTask, failAgentTask, recordWorkerContact, renewAgentTaskLease, updateAgentTaskProgress, waitAgentTaskForUser, WORKER_PAUSE_REASONS } from "@/lib/agent-tasks";
 import { unauthorized } from "@/lib/api-auth";
+import { scheduleNotificationDispatch } from "@/lib/notifications";
 import { authenticateWorker, readWorkerJson, workerError, WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { prepareWatchlistChecks } from "@/lib/watchlist-checks";
@@ -30,8 +31,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (params.operation === "progress") {
       const task = await getDb().transaction(async (tx) => {
         const updated = await updateAgentTaskProgress(id, grant, { ...input.checkpoint, ...(input.message ? { message: input.message } : {}) }, undefined, tx);
-        if (input.external_ref) await tx.update(agentTasks).set({ externalRef: input.external_ref }).where(eq(agentTasks.id, id));
-        return { ...updated, ...(input.external_ref ? { externalRef: input.external_ref } : {}) };
+        // A search review keeps no worker-supplied text: an external reference could carry review content.
+        const externalRef = updated.kind === "search_review" ? undefined : input.external_ref;
+        if (externalRef) await tx.update(agentTasks).set({ externalRef }).where(eq(agentTasks.id, id));
+        return { ...updated, ...(externalRef ? { externalRef } : {}) };
       });
       return Response.json({ task: publicAgentTask(task) });
     }
@@ -42,6 +45,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (params.operation === "complete") {
       if (!input.result) throw new WorkerHttpError("result is required", 400);
       const result = await completeAgentTask(id, grant, input.result);
+      scheduleNotificationDispatch();
       return Response.json({ task: publicAgentTask(result.task), replayed: result.replayed });
     }
     if (params.operation === "fail") {
@@ -50,6 +54,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const task = input.waiting_for_user
         ? await waitAgentTaskForUser(id, grant, { ...input.checkpoint, message: input.error }, undefined, undefined, { pauseWorker: input.pause_worker })
         : await failAgentTask(id, grant, input.error, { retryable: input.retryable ?? false, checkpoint: input.checkpoint });
+      scheduleNotificationDispatch();
       return Response.json({ task: publicAgentTask(task) });
     }
     return Response.json({ error: "Unknown operation" }, { status: 404 });

@@ -13,9 +13,11 @@ import { linkedinPolicy } from "@/lib/linkedin-store";
 import { linkedinSnapshotIsClosed } from "@/lib/linkedin-availability";
 import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } from "@/lib/public-source-fetch";
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
+import { searchReviewTaskContext } from "@/lib/search-review-store";
 import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
+import { queueTailoringNotification } from "@/lib/notifications";
 
 export type TaskTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 export type TaskRow = typeof agentTasks.$inferSelect;
@@ -150,11 +152,13 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     : [];
   let snapshot = null;
   if (task.snapshotId) [snapshot] = await tx.select().from(linkedinSnapshots).where(eq(linkedinSnapshots.id, task.snapshotId)).limit(1);
-  let request = null;
+  let request: unknown = null;
   let relatedJobs: unknown[] = [];
-  if (task.requestId) {
-    [request] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
-    if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(request?.jobId ? eq(jobs.id, request.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
+  if (task.kind === "search_review") ({ request, relatedJobs } = await searchReviewTaskContext(task, policy.settings, tx));
+  else if (task.requestId) {
+    const [stored] = await tx.select().from(requests).where(eq(requests.id, task.requestId)).limit(1);
+    request = stored ?? null;
+    if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(stored?.jobId ? eq(jobs.id, stored.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
   }
   const watchlist = task.kind === "search" ? await watchlistTaskContext(task, tx) : null;
   return {
@@ -241,6 +245,7 @@ export async function saveCvTailoring(task: TaskRow, input: z.infer<typeof cvTai
     const payload = { task_id: task.id, request_id: request.id, tailoring_id: tailoring.id, job_id: request.jobId, cv_variant_id: cv.id, changes: input.changes.length };
     await tx.insert(eventsOutbox).values({ type: "cv_tailoring_proposed", payload });
     await tx.insert(activityLog).values({ actor: "system", type: "cv_tailoring_proposed", jobId: request.jobId, message: `Proposed ${input.changes.length} CV ${input.changes.length === 1 ? "change" : "changes"} for this role.`, payload });
+    await queueTailoringNotification(tx, tailoring.id);
   }
   await tx.update(agentTasks).set({ checkpoint: { ...task.checkpoint, _server: { ...serverState, cvTailoring } }, updatedAt: new Date() }).where(eq(agentTasks.id, task.id));
   // The proposal and the request's outcome are published together: the role and

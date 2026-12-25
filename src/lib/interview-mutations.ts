@@ -42,7 +42,8 @@ function assertInterviewInput(scheduledAt: Date, timeZone: string) {
 export async function createInterviewRecord(input: CreateInterviewInput, actor: MutationActor) {
   assertInterviewInput(input.scheduledAt, input.timeZone);
   return getDb().transaction(async (tx) => {
-    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, input.jobId)).limit(1);
+    // Lock the role first, so the status synchronized below is the one it still has.
+    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, input.jobId)).limit(1).for("update");
     if (!job) throw new Error("Job not found");
     const [created] = await tx.insert(interviews).values({
       jobId: input.jobId,
@@ -82,12 +83,13 @@ export async function createInterviewRecord(input: CreateInterviewInput, actor: 
 
 export async function updateInterviewRecord(input: UpdateInterviewInput, actor: MutationActor) {
   return getDb().transaction(async (tx) => {
-    const [row] = await tx.select({ interview: interviews, jobStatus: jobs.status })
-      .from(interviews)
-      .innerJoin(jobs, eq(interviews.jobId, jobs.id))
-      .where(eq(interviews.id, input.interviewId))
-      .limit(1);
-    if (!row) throw new Error("Interview not found");
+    // Lock the role before the interview, in the same order as creating one, then read both fresh.
+    const [owner] = await tx.select({ jobId: interviews.jobId }).from(interviews).where(eq(interviews.id, input.interviewId)).limit(1);
+    if (!owner) throw new Error("Interview not found");
+    const [job] = await tx.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, owner.jobId)).limit(1).for("update");
+    const [current] = await tx.select().from(interviews).where(and(eq(interviews.id, input.interviewId), eq(interviews.jobId, owner.jobId))).limit(1).for("update");
+    if (!job || !current) throw new Error("Interview not found");
+    const row = { interview: current, jobStatus: job.status };
 
     const scheduledAt = input.scheduledAt ?? row.interview.scheduledAt;
     const timeZone = input.timeZone ?? row.interview.timeZone;

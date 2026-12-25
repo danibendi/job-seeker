@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Activity, BarChart3, Building2, ChevronRight, LogOut, Radar, SlidersHorizontal } from "lucide-react";
+import { Activity, BarChart3, Building2, ChevronRight, LogOut, Radar, SlidersHorizontal, Wrench } from "lucide-react";
 import { isOpenAccess } from "@/lib/open-access";
 
 export const metadata: Metadata = { title: "More" };
@@ -12,6 +12,7 @@ const destinations = [
   { href: "/agencies", label: "Agencies", detail: "Recruiters to work with", icon: Building2 },
   { href: "/watchlist", label: "Watchlist", detail: "Sites your assistant checks", icon: Radar },
   { href: "/settings", label: "Settings", detail: "Scope, pace, notifications", icon: SlidersHorizontal },
+  { href: "/operator", label: "Operator", detail: "Workers, tasks, limits", icon: Wrench },
 ];
 
 export default function MorePage() {

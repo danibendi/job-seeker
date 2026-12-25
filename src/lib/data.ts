@@ -1,6 +1,6 @@
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import "server-only";
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
 import {
   activityLog,
@@ -18,6 +18,7 @@ import {
   interviews,
   interviewers,
   jobs,
+  jobPostingOpens,
   jobStatusHistory,
   notificationPreferences,
   rejections,
@@ -32,13 +33,16 @@ import {
   getMostRecentElapsedDueOccurrence,
   interruptedRequestIdsFor,
   isInterruptedTask,
+  WORKER_OFFLINE_MS,
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
+import { APPLY_PROMPT_STATUSES } from "@/lib/review";
 import { getWorkspace } from "@/lib/workspace";
 import { DEFAULT_WORKSPACE, WORKSPACE_ID } from "@/lib/workspace-values";
 import { workerRegistry } from "@/lib/worker-auth";
+import { supportedExecutor } from "@/lib/executor-options";
 import { executorsWithOfflineUnpausedSibling, heldExecutors } from "@/lib/worker-pauses";
 
 export const DEFAULT_NOTIFICATION_PREFERENCES = {
@@ -205,8 +209,8 @@ async function loadAssistantStatus(
     latestLegacySearch[0]?.completedAt ?? latestLegacySearch[0]?.startedAt ?? null,
   ].filter((date): date is Date => Boolean(date));
   const lastSuccessfulSearchAt = searchDates.sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
-  const searchExecutor = executionRow?.searchExecutor ?? "unassigned";
-  const evaluationExecutor = executionRow?.evaluationExecutor ?? "unassigned";
+  const searchExecutor = supportedExecutor(executionRow?.searchExecutor);
+  const evaluationExecutor = supportedExecutor(executionRow?.evaluationExecutor);
 
   const status = computeAssistantStatus({
     assistantLabel,
@@ -227,10 +231,18 @@ async function loadAssistantStatus(
   return { status, lastSuccessfulSearchAt };
 }
 
+/** Whether Activity's status row offers Resume right now: a usage-limit pause is holding the assistant. */
+export async function isAssistantResumable() {
+  if (!hasDatabase()) return false;
+  const [settings, timeZone, workspace] = await Promise.all([getSearchSettings(), getAppTimeZone(), getWorkspace()]);
+  const { status } = await loadAssistantStatus(getDb(), { settings, timeZone, assistantLabel: workspace.assistantLabel, now: new Date() });
+  return status.resumable;
+}
+
 export async function getTodayData() {
   if (!hasDatabase()) return {
-    jobs: [], tailorings: [], interviews: [], followUps: [], failedRequests: [], pendingRequests: 0, recentFailure: null,
-    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0 }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
+    jobs: [], applyPrompts: [], tailorings: [], interviews: [], followUps: [], failedRequests: [], pendingRequests: 0, recentFailure: null,
+    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0, movedToClosed: 0 }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
     assistantStatus: defaultAssistantStatus(),
   };
   const db = getDb();
@@ -240,7 +252,7 @@ export async function getTodayData() {
   const followUpCutoff = new Date(now.getTime() - settings.followUpDays * 86_400_000);
   const inboxFilter = and(isNull(jobs.triagedAt), eq(jobs.status, "sourced"));
   const visibleFilter = and(inboxFilter, or(isNull(jobs.fitScore), gte(jobs.fitScore, settings.minimumFitScore)));
-  const [untriaged, reviewCount, totalCount, pendingTailorings, upcoming, failedRequests, pendingRequests, applicationCount, interviewCount, target, followUps, recentFailure] = await Promise.all([
+  const [untriaged, reviewCount, totalCount, pendingTailorings, upcoming, failedRequests, pendingRequests, applicationCount, interviewCount, target, followUps, recentFailure, applyPrompts, movedToClosed] = await Promise.all([
     db.select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(visibleFilter).orderBy(sql`${jobs.fitScore} desc nulls last`, asc(jobs.discoveredAt)).limit(40),
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(visibleFilter),
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inboxFilter),
@@ -253,6 +265,18 @@ export async function getTodayData() {
     db.select().from(weeklyTargets).where(sql`${weeklyTargets.weekStart} <= ${weekStart}::date`).orderBy(desc(weeklyTargets.weekStart)).limit(1),
     db.select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(and(eq(jobs.status, "applied"), lte(jobs.statusChangedAt, followUpCutoff), sql`not exists (select 1 from activity_log followup where followup.job_id = ${jobs.id} and followup.type = 'followup_completed' and followup.created_at > ${jobs.statusChangedAt})`)).orderBy(asc(jobs.statusChangedAt)).limit(10),
     db.select().from(automationRuns).where(and(eq(automationRuns.status, "failed"), gte(automationRuns.startedAt, new Date(now.getTime() - 48 * 3_600_000)))).orderBy(desc(automationRuns.startedAt)).limit(1),
+    // "Did you apply?": the same rule as applyPromptOpen in review.ts.
+    db.select({ job: { id: jobs.id, title: jobs.title }, company: { name: companies.name }, openedAt: jobPostingOpens.openedAt }).from(jobPostingOpens)
+      .innerJoin(jobs, eq(jobPostingOpens.jobId, jobs.id)).innerJoin(companies, eq(jobs.companyId, companies.id))
+      .where(and(
+        inArray(jobs.status, [...APPLY_PROMPT_STATUSES]),
+        lte(jobs.statusChangedAt, jobPostingOpens.openedAt),
+        or(isNull(jobs.triagedAt), lte(jobs.triagedAt, jobPostingOpens.openedAt)),
+        or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt)),
+      ))
+      .orderBy(desc(jobPostingOpens.openedAt)).limit(5),
+    // Roles a posting check moved in the past 7 days, including any brought back since.
+    db.select({ count: sql<number>`count(distinct ${jobStatusHistory.jobId})::int` }).from(jobStatusHistory).where(and(eq(jobStatusHistory.actor, "system"), eq(jobStatusHistory.toStatus, "archived"), gte(jobStatusHistory.createdAt, new Date(now.getTime() - 7 * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
@@ -264,6 +288,7 @@ export async function getTodayData() {
   });
   return {
     jobs: untriaged,
+    applyPrompts,
     tailorings: pendingTailorings,
     interviews: upcoming,
     followUps,
@@ -279,13 +304,15 @@ export async function getTodayData() {
       interviewing: interviewCount[0]?.count ?? 0,
       review: reviewCount[0]?.count ?? 0,
       hidden: Math.max(0, (totalCount[0]?.count ?? 0) - (reviewCount[0]?.count ?? 0)),
+      movedToClosed: movedToClosed[0]?.count ?? 0,
     },
   };
 }
 
 export async function getPipelineData() {
   if (!hasDatabase()) return [];
-  return getDb().select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(sql`${jobs.status} not in ('archived')`).orderBy(sql`${jobs.fitScore} desc nulls last`, desc(jobs.statusChangedAt));
+  // Archived roles stay hidden, except those a posting check moved: they show under Closed with Bring back.
+  return getDb().select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(sql`(${jobs.status} not in ('archived') or (${jobs.postingMovedReason} is not null and ${jobs.postingMovedAt} >= ${jobs.statusChangedAt}))`).orderBy(sql`${jobs.fitScore} desc nulls last`, desc(jobs.statusChangedAt));
 }
 
 export async function getJobDetail(id: string) {
@@ -320,7 +347,7 @@ export async function getJobDetail(id: string) {
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
 }
 
 export async function getInterviewCandidateJobs() {
@@ -423,24 +450,135 @@ function registeredWorkers() {
   }
 }
 
-export async function getActivityData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], interruptedTaskIds: [] as string[], interruptedRequestIds: [] as string[], runs: [], events: [], requests: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], lastSearchStartedAt: null, pendingAnalysisCount: 0, timeZone: DEFAULT_TIME_ZONE, settings: DEFAULT_SEARCH_SETTINGS, assistantStatus: defaultAssistantStatus() };
+/** Agent bookkeeping events that belong to the operator's task list, not the job seeker's timeline. */
+const OPERATOR_EVENT_PATTERNS = ["agent\\_task\\_%", "agent\\_worker\\_%"] as const;
+const OPERATOR_EVENT_TYPES = ["scheduled_search_occurrence"] as const;
+
+function jobSeekerTimelineFilter() {
+  return and(
+    ...OPERATOR_EVENT_PATTERNS.map((pattern) => sql`${activityLog.type} not like ${pattern}`),
+    notInArray(activityLog.type, [...OPERATOR_EVENT_TYPES]),
+  );
+}
+
+export type SearchHistoryRow = {
+  id: string;
+  status: string;
+  createdAt: Date;
+  leaseExpiresAt: Date | null;
+  result: Record<string, unknown> | null;
+  evaluations: { total: number; active: number; succeeded: number };
+  /** Why this search waits when its executor is paused or offline, else null. */
+  waitReason: string | null;
+};
+
+/**
+ * The job seeker's Activity: the assistant's status, the timeline without
+ * task and worker bookkeeping, her requests, and the latest `searchLimit`
+ * searches with their LinkedIn evaluations folded in.
+ */
+export async function getActivityData(searchLimit: number) {
+  if (!hasDatabase()) return { events: [], requests: [], workMoving: false, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
-  const [runs, events, pendingAnalysisCount, snapshot] = await Promise.all([
+  const [events, snapshot] = await Promise.all([
+    db.select({ entry: activityLog, job: { id: jobs.id, title: jobs.title }, company: { name: companies.name } }).from(activityLog).leftJoin(jobs, eq(activityLog.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).where(jobSeekerTimelineFilter()).orderBy(desc(activityLog.createdAt)).limit(120),
+    // Searches, requests and assistant status come from one snapshot so the
+    // header card never disagrees with rows below it.
+    // Keep queries inside the transaction sequential for postgres.js compatibility.
+    db.transaction(async (tx) => {
+      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result })
+        .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);
+      const shown = searchRows.slice(0, searchLimit);
+      const shownIds = shown.map((row) => row.id);
+      const evaluationRows = shownIds.length
+        ? await tx.select({ parentTaskId: agentTasks.parentTaskId, status: agentTasks.status, count: sql<number>`count(*)::int` })
+          .from(agentTasks).where(and(eq(agentTasks.kind, "linkedin_evaluate"), inArray(agentTasks.parentTaskId, shownIds)))
+          .groupBy(agentTasks.parentTaskId, agentTasks.status)
+        : [];
+      const requestRows = await tx.select({ request: requests, job: { id: jobs.id, title: jobs.title }, company: { name: companies.name } }).from(requests).leftJoin(jobs, eq(requests.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).orderBy(desc(requests.createdAt)).limit(40);
+      const runningTasks = await tx.select({
+        id: agentTasks.id,
+        kind: agentTasks.kind,
+        executor: agentTasks.executor,
+        status: agentTasks.status,
+        requestId: agentTasks.requestId,
+        claimedBy: agentTasks.claimedBy,
+        leaseExpiresAt: agentTasks.leaseExpiresAt,
+        startedAt: agentTasks.startedAt,
+        updatedAt: agentTasks.updatedAt,
+        createdAt: agentTasks.createdAt,
+      }).from(agentTasks).where(eq(agentTasks.status, "running")).orderBy(asc(agentTasks.startedAt));
+      const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(asc(agentWorkerPauses.pausedAt));
+      const workerContacts = await tx.select().from(agentWorkerContacts);
+      const queuedExecutors = await tx.selectDistinct({ executor: agentTasks.executor }).from(agentTasks).where(eq(agentTasks.status, "queued"));
+      const { status: assistantStatus } = await loadAssistantStatus(tx, {
+        settings,
+        timeZone,
+        assistantLabel: workspace.assistantLabel,
+        now,
+        sequential: true,
+        runningTasks,
+        workerPauses,
+        workerContacts,
+      });
+      return { searchRows, shown, evaluationRows, requestRows, runningTasks, workerPauses, workerContacts, queuedExecutors, assistantStatus };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" }),
+  ]);
+  const evaluations = new Map<string, SearchHistoryRow["evaluations"]>();
+  for (const row of snapshot.evaluationRows) {
+    if (!row.parentTaskId) continue;
+    const counts = evaluations.get(row.parentTaskId) ?? { total: 0, active: 0, succeeded: 0 };
+    counts.total += row.count;
+    if (["queued", "running", "waiting_for_user"].includes(row.status)) counts.active += row.count;
+    if (row.status === "succeeded") counts.succeeded += row.count;
+    evaluations.set(row.parentTaskId, counts);
+  }
+  // Why a queued search waits depends on its own executor: a paused or offline
+  // worker for another kind of work does not hold it.
+  const registry = registeredWorkers();
+  const held = new Set<string>(heldExecutors(snapshot.workerPauses, registry, snapshot.workerContacts, now));
+  const contactByWorker = new Map(snapshot.workerContacts.map((contact) => [contact.workerId, contact.lastSeenAt]));
+  const label = snapshot.assistantStatus.assistantLabel;
+  const waitReason = (executor: string) => {
+    const workers = registry.filter((worker) => worker.executor === executor);
+    if (!workers.length) return null;
+    if (held.has(executor)) return `${label} is paused`;
+    const online = workers.some((worker) => { const seen = contactByWorker.get(worker.id); return seen !== undefined && now.getTime() - seen.getTime() < WORKER_OFFLINE_MS; });
+    return online ? null : `${label} is offline`;
+  };
+  return {
+    events,
+    requests: snapshot.requestRows,
+    // Work is moving while a task runs or queued work has an online, unpaused worker to take it.
+    workMoving: snapshot.runningTasks.some((task) => !isInterruptedTask(task, now))
+      || snapshot.queuedExecutors.some(({ executor }) => registry.some((worker) => worker.executor === executor) && !held.has(executor) && waitReason(executor) === null),
+    interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
+    searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? waitReason(row.executor) : null })),
+    hasMoreSearches: snapshot.searchRows.length > searchLimit,
+    timeZone,
+    assistantStatus: snapshot.assistantStatus,
+  };
+}
+
+/**
+ * The operator's view: every recent task with its worker details, worker
+ * pauses, and the legacy run log of automation runs reported from outside.
+ */
+export async function getOperatorData() {
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  const db = getDb();
+  const now = new Date();
+  const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
+  const [runs, snapshot] = await Promise.all([
     db.select().from(automationRuns).orderBy(desc(automationRuns.startedAt)).limit(30),
-    db.select({ entry: activityLog, job: { id: jobs.id, title: jobs.title }, company: { name: companies.name } }).from(activityLog).leftJoin(jobs, eq(activityLog.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).orderBy(desc(activityLog.createdAt)).limit(120),
-    db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inArray(jobs.analysisStatus, ["pending", "in_progress", "failed"])),
-    // Tasks, pauses, contacts, requests and assistant status come from one
-    // snapshot so the header card never disagrees with rows below it.
+    // Tasks, pauses, contacts and assistant status come from one snapshot.
     // Keep queries inside the transaction sequential for postgres.js compatibility.
     db.transaction(async (tx) => {
       const tasks = await tx.select().from(agentTasks).orderBy(desc(agentTasks.createdAt)).limit(100);
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(agentWorkerPauses.pausedAt);
       const workerContacts = await tx.select().from(agentWorkerContacts);
-      const requestRows = await tx.select({ request: requests, job: { id: jobs.id, title: jobs.title }, company: { name: companies.name } }).from(requests).leftJoin(jobs, eq(requests.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).orderBy(desc(requests.createdAt)).limit(40);
-      const waitingRows = await tx.select({ count: sql<number>`count(*)::int` }).from(requests).where(inArray(requests.status, ["open", "in_progress"]));
       // Every task running (including interrupted), waiting for the owner, or
       // held by a paused worker stays reachable when newer tasks push it out
       // of the recent window.
@@ -455,50 +593,31 @@ export async function getActivityData() {
       const dismissedRequests = taskRequestIds.length
         ? await tx.select({ id: requests.id }).from(requests).where(and(inArray(requests.id, taskRequestIds), eq(requests.status, "dismissed")))
         : [];
-      const waitingRequests = waitingRows[0]?.count ?? 0;
-      const runningTasks = tasks.filter((task) => task.status === "running");
-      const { status: assistantStatus, lastSuccessfulSearchAt } = await loadAssistantStatus(tx, {
+      const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
         timeZone,
         assistantLabel: workspace.assistantLabel,
         now,
         sequential: true,
-        runningTasks,
+        runningTasks: tasks.filter((task) => task.status === "running"),
         workerPauses,
         workerContacts,
-        waitingRequests,
       });
-      return {
-        tasks,
-        workerPauses,
-        workerContacts,
-        requestRows,
-        dismissedRequestIds: dismissedRequests.map((row) => row.id),
-        assistantStatus,
-        lastSuccessfulSearchAt,
-      };
+      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
-  const { tasks, workerPauses, workerContacts, requestRows, dismissedRequestIds, assistantStatus, lastSuccessfulSearchAt } = snapshot;
+  const { tasks, workerPauses, workerContacts, dismissedRequestIds, assistantStatus } = snapshot;
   const registry = registeredWorkers();
-  const interruptedTaskIds = tasks.filter((task) => isInterruptedTask(task, now)).map((task) => task.id);
-  const interruptedRequestIds = interruptedRequestIdsFor(requestRows.map((row) => row.request), tasks, now);
   return {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
     dismissedRequestIds,
-    interruptedTaskIds,
-    interruptedRequestIds,
+    interruptedTaskIds: tasks.filter((task) => isInterruptedTask(task, now)).map((task) => task.id),
     runs,
-    events,
-    requests: requestRows,
     workerPauses,
     heldExecutors: heldExecutors(workerPauses, registry, workerContacts, now),
     offlineSiblingExecutors: executorsWithOfflineUnpausedSibling(workerPauses, registry, workerContacts, now),
     registeredExecutors: [...new Set(registry.map((worker) => worker.executor as string))],
-    lastSearchStartedAt: lastSuccessfulSearchAt,
-    pendingAnalysisCount: pendingAnalysisCount[0]?.count ?? 0,
     timeZone,
-    settings,
     assistantStatus,
   };
 }

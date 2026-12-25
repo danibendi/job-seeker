@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ashbyPostingHtml, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
+import { ashbyPostingHtml, classifyPostingPage, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
 import { assistantRoleId, comparableTitle, companyMatchesSite, titleOnlyRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
 
 describe("full-list sites are recognised by address", () => {
@@ -140,16 +140,74 @@ describe("Ashby job pages", () => {
     const listed = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, locationName: "London", descriptionHtml: description, applicationDeadline: null }), url, now);
     expect(listed).not.toBeNull();
     expect(inspectStaticVacancyHtml(listed!, "Design Operations Lead", "Northwind").applySignal).toBe(true);
-    const closed = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: false, descriptionHtml: description }), url, now);
-    expect(() => inspectStaticVacancyHtml(closed!, "Design Operations Lead", "Northwind")).toThrow();
-    for (const deadline of ["2020-01-01", "2026-12-02T09:00:00Z"]) {
-      const past = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description, applicationDeadline: deadline }), url, now);
-      expect(() => inspectStaticVacancyHtml(past!, "Design Operations Lead", "Northwind"), deadline).toThrow();
+    // A closed posting is refused outright, whatever its description says about applying.
+    const inviting = `${description}<p>We encourage everyone to apply. Apply now through the form below.</p>`;
+    for (const text of [description, inviting]) {
+      expect(() => ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: false, descriptionHtml: text }), url, now)).toThrow(/no longer accepting applications/);
+      for (const deadline of ["2020-01-01", "2026-12-02T09:00:00Z"]) {
+        expect(() => ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: text, applicationDeadline: deadline }), url, now), deadline).toThrow(/no longer accepting applications/);
+      }
     }
     const today = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description, applicationDeadline: "2026-12-02" }), url, now);
     expect(inspectStaticVacancyHtml(today!, "Design Operations Lead", "Northwind").applySignal).toBe(true);
+    // Data that says neither listed nor closed is refused too: such a posting is never saved
+    // on the strength of its own wording, which would otherwise pass as a way to apply.
+    for (const posting of [{}, { isListed: true, applicationDeadline: "" }, { isListed: true, applicationDeadline: "soon" }, { isListed: "yes" }, { isListed: true, applicationDeadline: "2026-02-30" }]) {
+      for (const text of [description, inviting]) {
+        expect(() => ashbyPostingHtml(page({ title: "Design Operations Lead", descriptionHtml: text, ...posting }), url, now), JSON.stringify(posting)).toThrow(/does not say whether it is accepting applications/);
+      }
+    }
+    // The same wording on an open posting changes nothing.
+    expect(inspectStaticVacancyHtml(ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: inviting }), url, now)!, "Design Operations Lead", "Northwind").applySignal).toBe(true);
     // The posting must be the one the address names.
     expect(ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description }), new URL("https://jobs.ashbyhq.com/northwind/other"), now)).toBeNull();
     expect(ashbyPostingHtml("<html>No data</html>")).toBeNull();
+  });
+
+  it("re-checks a saved Ashby role from the same data block, so a listed posting is seen open", () => {
+    const now = new Date("2026-12-02T18:00:00Z");
+    const check = (posting: Record<string, unknown>, at = url, title = "Design Operations Lead") =>
+      classifyPostingPage({ status: 200, contentType: "text/html", html: page({ descriptionHtml: description, ...posting }), redirected: false, url: at }, title, now);
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: null })).toBe("open");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-02" })).toBe("open");
+    // Unlisted or past its deadline: the posting this address names takes no applications.
+    expect(check({ title: "Design Operations Lead", isListed: false })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2020-01-01" })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-02T09:00:00Z" })).toBe("closed");
+    // A live role is never archived on data that does not say it is closed: a
+    // posting that omits isListed, or whose deadline is not a date, proves nothing.
+    expect(check({ title: "Design Operations Lead" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "to be confirmed" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-13-45" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: 20261202 })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: "true" })).toBe("unknown");
+    // A deadline counts only when it is a date or zoned timestamp that exists. What a lenient
+    // parser would accept (30 February, "0", 29 February in a common year) decides nothing.
+    for (const deadline of ["2026-02-30", "0", "2027-02-29T09:00:00Z", "2026-12-02T09:00:00", "2026-12-02 09:00:00Z", "2026-12-02T24:00:00Z", "2026-12-02T09:60:00Z", "2026-12-02T09:00:00+24:00", "Dec 1, 2026", "20261201", "2026-12-1"]) {
+      expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: deadline }), deadline).toBe("unknown");
+    }
+    // Dates and timestamps that do exist are compared exactly, zone and fraction included.
+    for (const [deadline, outcome] of [
+      ["2024-02-29", "closed"], ["2028-02-29T09:00:00Z", "open"], ["2026-12-02T17:59:59.999Z", "closed"], ["2026-12-02T18:00:00.001Z", "open"],
+      ["2026-12-02T19:30:00+02:00", "closed"], ["2026-12-03T00:30:00+02:00", "open"], ["2026-12-02T13:30:00-05:00", "open"], ["2026-12-02T18:30Z", "open"],
+      // Finer than a millisecond: still ahead until that instant has passed, and exactly now is passed.
+      ["2026-12-02T18:00:00.0009Z", "open"], ["2026-12-02T18:00:00.000000001Z", "open"], ["2026-12-02T17:59:59.9999Z", "closed"], ["2026-12-02T18:00:00.000000Z", "closed"],
+    ] as const) {
+      expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: deadline }), deadline).toBe(outcome);
+    }
+    // Explicitly unlisted, or past a dated deadline, is closed whatever the other field says.
+    expect(check({ title: "Design Operations Lead", isListed: false, applicationDeadline: "" })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", applicationDeadline: "2020-01-01" })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-03T09:00:00Z" })).toBe("open");
+    // A listed posting that no longer carries the saved title, another posting's
+    // data, or a page without the data block proves nothing: the role stays.
+    expect(check({ title: "Brand Designer", isListed: true })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: false }, new URL("https://jobs.ashbyhq.com/northwind/other"))).toBe("unknown");
+    expect(classifyPostingPage({ status: 200, contentType: "text/html", html: "<html><body><div id=\"root\"></div></body></html>", redirected: false, url }, "Design Operations Lead", now)).toBe("unknown");
+    // Without the address, or on another host, the raw page is judged as before.
+    expect(classifyPostingPage({ status: 200, contentType: "text/html", html: page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description }), redirected: false }, "Design Operations Lead", now)).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true }, new URL("https://careers.example/northwind/0d9c"))).toBe("unknown");
+    expect(classifyPostingPage({ status: 404, contentType: "text/html", html: "", redirected: false, url }, "Design Operations Lead", now)).toBe("closed");
   });
 });

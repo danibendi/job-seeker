@@ -157,7 +157,8 @@ const requiredTables = [
   "search_settings", "cv_documents", "digests", "activity_log", "events_outbox", "linkedin_snapshots",
   "linkedin_ingest_receipts", "agent_tasks", "agent_execution_settings", "agent_schedule_occurrences",
   "linkedin_search_runs", "linkedin_search_lanes", "linkedin_search_pages", "linkedin_search_details",
-  "agent_worker_pauses", "agent_worker_contacts", "watchlist_checks", "watchlist_roles",
+  "agent_worker_pauses", "agent_worker_contacts", "job_posting_opens", "search_reviews", "watchlist_checks", "watchlist_roles",
+  "push_devices", "push_messages",
 ];
 
 const singletonTables = new Set(["workspaces", "agent_execution_settings"]);
@@ -409,7 +410,8 @@ async function main() {
       interview: `/interviews/${data.interviews[0].id}`,
       cv: "/cv?variant=design-program-leadership",
       tailoring: `/cv?tailoring=${uuid(6, 1)}`,
-      activity: "/activity?tab=tasks",
+      activity: "/activity?tab=searches",
+      operator: "/operator",
       insights: "/insights",
       settings: "/settings?tab=schedule",
     },

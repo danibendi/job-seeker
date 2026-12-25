@@ -8,7 +8,7 @@ import { AppBar } from '@/components/app-bar';
 import { APPBAR_MEASURED_PROPERTY, watchAppBarHeight } from '@/components/app-bar-height';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-// In-page links such as Activity's "Held task" and "Parent search" jump to a task card.
+// In-page links such as "Held task" and "Parent search" on Operator → Tasks jump to a task card.
 // The sticky app bar must not cover the card's first line after the jump (DEV-179).
 const css = postcss.parse(readFileSync(new URL('../src/app/globals.css', import.meta.url), 'utf8'));
 

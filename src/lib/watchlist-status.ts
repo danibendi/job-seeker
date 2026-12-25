@@ -12,7 +12,7 @@ export const WATCHLIST_ROLE_DECISIONS = ["pending", "saved", "not_fit"] as const
 export type WatchlistRoleDecision = (typeof WATCHLIST_ROLE_DECISIONS)[number];
 
 /** Where the operator switch lives, named on the Watchlist when it is off. */
-export const WATCHLIST_SWITCH_LOCATION = "Settings → Schedule";
+export const WATCHLIST_SWITCH_LOCATION = "Operator → Setup";
 
 const CADENCE_DAYS: Record<WatchlistCadence, number> = { daily: 1, weekly: 7 };
 

@@ -69,7 +69,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
   const visible = rows.filter((row) => row.kind === kind).sort((a, b) => checkedOnce(b) - checkedOnce(a) || a.label.localeCompare(b.label));
   return <>
     <AppBar title="Watchlist" back="/more" actions={<AddSource kind={kind} />} />
-    <div className="scroller" role="tablist" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} role="tab" aria-selected={kind === option.id} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</div>
+    <nav className="scroller" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} aria-current={kind === option.id ? "page" : undefined} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</nav>
     {!enabled && rows.length > 0 && <p className="wl-off"><CirclePause aria-hidden /><span>Searches skip these sites while “Watchlist sites” is off in {WATCHLIST_SWITCH_LOCATION}.</span></p>}
     {visible.length ? <div>{visible.map((item) => {
       const url = safeHttpUrl(item.url);

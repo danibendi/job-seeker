@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ChevronRight, LayoutList, MoveRight, Search, SquareKanban } from "lucide-react";
 import { moveJob } from "@/lib/actions";
@@ -13,7 +13,8 @@ import { daysAgo, initials } from "@/lib/format";
 import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, type JobDestination } from "@/lib/job-workflow";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
-export type PipelineItem = { job: { id: string; title: string; fitScore: number | null; status: Status; statusChangedAt: Date; location: string | null; triagedAt: Date | null }; company: { name: string } };
+/** `posting` is the server-computed posting warning or Closed reason for the row, if any. */
+export type PipelineItem = { job: { id: string; title: string; fitScore: number | null; status: Status; statusChangedAt: Date; location: string | null; triagedAt: Date | null }; company: { name: string }; posting?: string | null };
 
 type Stage = { id: string; label: string; statuses: Status[]; where?: (item: PipelineItem) => boolean; targets?: JobDestination[] };
 const STAGES: Stage[] = [
@@ -25,7 +26,8 @@ const STAGES: Stage[] = [
   { id: "screening", label: "Screening", statuses: ["screening"], targets: ["screening"] },
   { id: "interviewing", label: "Interviewing", statuses: ["interviewing"], targets: ["interviewing"] },
   { id: "offer", label: "Offer", statuses: ["offer"], targets: ["offer"] },
-  { id: "closed", label: "Closed", statuses: ["rejected", "withdrawn", "irrelevant"], targets: ["rejected", "withdrawn", "irrelevant"] },
+  // Archived roles reach the client only when a posting check moved them (see getPipelineData).
+  { id: "closed", label: "Closed", statuses: ["rejected", "withdrawn", "irrelevant", "archived"], targets: ["rejected", "withdrawn", "irrelevant"] },
 ];
 const BOARD_STAGES = STAGES.filter((stage) => stage.id !== "active");
 const MIN_OPTIONS = [0, 50, 60, 70, 80, 90];
@@ -45,6 +47,17 @@ export function Pipeline({ items, initialStage, initialMin, initialView }: { ite
   const [query, setQuery] = useState("");
   const [moving, setMoving] = useState<{ item: PipelineItem; to: JobDestination } | null>(null);
   const [moveError, setMoveError] = useState("");
+  const tabs = useRef<HTMLDivElement>(null);
+
+  // Opened on a stage further along (Home links to Closed): bring its tab into view.
+  useEffect(() => {
+    const scroller = tabs.current;
+    const active = scroller?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!scroller || !active) return;
+    const overflow = active.offsetLeft + active.offsetWidth - (scroller.scrollLeft + scroller.clientWidth);
+    if (overflow > 0) scroller.scrollLeft += overflow + 16;
+    // Only on first render; later stage changes come from taps on visible tabs.
+  }, []);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -100,15 +113,21 @@ export function Pipeline({ items, initialStage, initialMin, initialView }: { ite
     </div>
 
     {view === "list" ? <>
-      <div className="scroller" role="tablist" aria-label="Stage">
+      <div className="scroller" role="tablist" aria-label="Stage" ref={tabs}>
         {STAGES.map((option) => <button key={option.id} role="tab" aria-selected={stage === option.id} type="button" className={`seg ${stage === option.id ? "active" : ""}`} onClick={() => sync({ stage: option.id })}>{option.label}<span className="count">{counts[option.id]}</span></button>)}
       </div>
       {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list">
-        {visible.map(({ job, company }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
+        {visible.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
           <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
           <span style={{ minWidth: 0 }}>
             <span className="title truncate">{job.title}</span>
-            <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" || stage === "closed" ? JOB_STATUS_LABELS[job.status] : daysAgo(job.statusChangedAt)}</span>
+            {stage === "closed" ? <>
+              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}</span>
+              <span className={`note truncate ${posting ? "warn" : ""}`}>{posting ?? JOB_STATUS_LABELS[job.status]}</span>
+            </> : <>
+              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? JOB_STATUS_LABELS[job.status] : daysAgo(job.statusChangedAt)}</span>
+              {posting && <span className="note warn truncate">{posting}</span>}
+            </>}
           </span>
           <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={job.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
         </Link>)}
@@ -164,6 +183,7 @@ function Board({ items, onMove }: { items: PipelineItem[]; onMove: (item: Pipeli
           return <article key={item.job.id} className={`board-card ${dragging === item.job.id ? "dragging" : ""}`} draggable={canMove} onDragStart={(event) => { event.dataTransfer.setData("text/job-id", item.job.id); event.dataTransfer.effectAllowed = "move"; setDragging(item.job.id); }} onDragEnd={reset}>
             <Link href={`/jobs/${item.job.id}`} className="title">{item.job.title}</Link>
             <span className="meta truncate">{item.company.name}{item.job.location ? ` · ${item.job.location}` : ""}</span>
+            {item.posting && <span className="note warn truncate">{item.posting}</span>}
             <Score value={item.job.fitScore} size="sm" />
             <div className="board-card-foot">
               <span className="faint tiny">{daysAgo(item.job.statusChangedAt)}</span>
