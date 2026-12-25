@@ -2244,6 +2244,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "signin_browser_until": {
+          "name": "signin_browser_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signin_connection": {
+          "name": "signin_connection",
+          "type": "varchar(8)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "rest_until": {
           "name": "rest_until",
           "type": "timestamp with time zone",
@@ -2503,6 +2515,12 @@
         "cost_usd": {
           "name": "cost_usd",
           "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "browser_closed": {
+          "name": "browser_closed",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         },

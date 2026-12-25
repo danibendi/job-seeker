@@ -38,6 +38,7 @@ import {
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { closedReviewTaskIds, reviewTaskTarget } from "@/lib/search-review";
+import { finishedLinkedinReadings } from "@/lib/linkedin-pacing-store";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { APPLY_PROMPT_STATUSES } from "@/lib/review";
@@ -584,7 +585,7 @@ export async function getActivityData(searchLimit: number) {
  * pauses, and the legacy run log of automation runs reported from outside.
  */
 export async function getOperatorData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus(), linkedinReadings: {} as Awaited<ReturnType<typeof finishedLinkedinReadings>> };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -625,10 +626,12 @@ export async function getOperatorData() {
         workerPauses,
         workerContacts,
       });
-      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), assistantStatus };
+      // Every finished LinkedIn reading of the listed searches, so one stays on show after its task is taken up again.
+      const linkedinReadings = await finishedLinkedinReadings(tx, tasks.filter((task) => task.kind === "search").map((task) => task.id));
+      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), assistantStatus, linkedinReadings };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
-  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus } = snapshot;
+  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus, linkedinReadings } = snapshot;
   const registry = registeredWorkers();
   return {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
@@ -642,5 +645,6 @@ export async function getOperatorData() {
     registeredExecutors: [...new Set(registry.map((worker) => worker.executor as string))],
     timeZone,
     assistantStatus,
+    linkedinReadings,
   };
 }

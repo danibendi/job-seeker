@@ -1,6 +1,5 @@
 import { formatShortDate } from "./format";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinLookbackDays } from "./linkedin-connection-state";
-import { paceFromTask } from "./linkedin-pacing";
 
 // Every line the app shows about what a search read on LinkedIn, or why it
 // left LinkedIn out, is worded here and nowhere else.
@@ -10,16 +9,30 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * How many days back a first pass looked, from its own record (1 to 30). A
+ * record from before the length was stored was a 30-day pass.
+ */
+function firstPassDays(backfill: unknown) {
+  const firstPass = record(backfill)?.lookback_seconds_at_start;
+  return typeof firstPass === "number" && Number.isFinite(firstPass) && firstPass >= 86_400 ? Math.min(30, Math.round(firstPass / 86_400)) : 30;
+}
+
+/** The first pass, named by the days it really covers, for the operator's coverage lines. */
+export function firstPassCoverageName(backfill: unknown) {
+  const days = firstPassDays(backfill);
+  return days === 1 ? "Initial search, past day" : `Initial search, past ${days} days`;
+}
+
+/**
  * Which days a search's LinkedIn read covered, in the app's own words: the first
- * read looks back 30 days (or the fewer days the installation sets), a daily
- * read one day, and after a gap it catches up, at most 30 days. Null for a
- * search that read no LinkedIn.
+ * read looks back as many days as the installation sets (14 unless it says
+ * otherwise, at most 30), a daily read one day, and after a gap it catches up,
+ * at most 30 days. Null for a search that read no LinkedIn.
  */
 export function linkedinReadLabel(result: Record<string, unknown> | null | undefined, timeZone: string) {
   const coverage = record(result?.linkedin_coverage);
   if (coverage?.phase === "bootstrap_30d") {
-    const firstPass = record(coverage.backfill)?.lookback_seconds_at_start;
-    const days = typeof firstPass === "number" && Number.isFinite(firstPass) && firstPass >= 86_400 ? Math.min(30, Math.round(firstPass / 86_400)) : 30;
+    const days = firstPassDays(coverage.backfill);
     return days === 1 ? "LinkedIn initial search: past day." : `LinkedIn initial search: past ${days} days.`;
   }
   if (coverage?.phase !== "daily_1d") return null;
@@ -54,6 +67,8 @@ export function linkedinSkippedLabel(linkedinSkipped: unknown, detail?: unknown,
   if (linkedinSkipped === "month_spent") return "LinkedIn skipped: this month's LinkedIn budget is used up.";
   // A planned reading that waited past its day, or whose schedule or source was switched off meanwhile.
   if (linkedinSkipped === "plan_changed") return "LinkedIn skipped: this reading is no longer planned.";
+  // LinkedIn was taken out of the search sources after this search was queued.
+  if (linkedinSkipped === "source_off") return "LinkedIn skipped: it is not one of your search sources.";
   const info = record(detail);
   if (linkedinSkipped === "read_recently") {
     const hours = typeof info?.hours === "number" && Number.isInteger(info.hours) && info.hours >= 1 && info.hours <= 24 ? info.hours : null;
@@ -83,19 +98,31 @@ function counted(count: number, one: string) {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
+/** One finished reading as it is on the record: which attempt of its task it was, and its numbers. */
+export type LinkedinReadingSummary = {
+  attempt: number;
+  resultPages: number | null;
+  jobPages: number | null;
+  seconds: number | null;
+  trafficMb: number | null;
+  costUsd: number | null;
+};
+
 /**
  * What one LinkedIn reading did and cost, for the operator's task list: pages
  * opened, minutes, and the megabytes and US dollars the browser provider
- * reported for it. Null for a task whose current attempt reported no reading.
+ * reported for it. A task that was taken up again has one line per reading,
+ * each named by its attempt (`several`). A reading that ended without its
+ * worker's numbers says so, because it counted as its whole allowance.
  */
-export function linkedinReadingLine(task: { result?: unknown; checkpoint?: unknown; attemptCount: number }) {
-  const reading = paceFromTask(task.result, task.checkpoint, task.attemptCount);
-  if (!reading || reading.resultPages === null || reading.jobPages === null) return null;
+export function linkedinReadingLine(reading: LinkedinReadingSummary, several = false) {
+  const name = several ? `LinkedIn reading (attempt ${reading.attempt})` : "LinkedIn reading";
+  if (reading.resultPages === null || reading.jobPages === null) return `${name}: no report from the worker; counted as its whole allowance.`;
   const parts = [counted(reading.resultPages, "result page"), counted(reading.jobPages, "job page")];
   if (reading.seconds !== null) parts.push(reading.seconds < 60 ? "under 1 min" : `${Math.round(reading.seconds / 60)} min`);
   if (reading.trafficMb !== null && reading.costUsd !== null) {
     const dollars = reading.costUsd > 0 && reading.costUsd < 0.005 ? "under $0.01" : `$${reading.costUsd.toFixed(2)}`;
     parts.push(`${Number(reading.trafficMb.toFixed(1))} MB`, dollars);
   } else parts.push("size and cost not reported");
-  return `LinkedIn reading: ${parts.join(", ")}.`;
+  return `${name}: ${parts.join(", ")}.`;
 }

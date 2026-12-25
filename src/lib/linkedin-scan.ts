@@ -31,12 +31,15 @@ import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { markLinkedinSignedOut } from "@/lib/linkedin-connection-store";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinCatchUpLookbackSeconds } from "@/lib/linkedin-connection-state";
 import { linkedinFirstPassSeconds } from "@/lib/linkedin-pacing";
-import { markSessionTrouble } from "@/lib/linkedin-pacing-store";
+import { lockLinkedinReading, markSessionTrouble } from "@/lib/linkedin-pacing-store";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 type Task = typeof agentTasks.$inferSelect;
 type Run = typeof linkedinSearchRuns.$inferSelect;
+
+/** Why a lane stopped for good: nothing a later reading does can take it further. */
+const TERMINAL_LANE_STOPS: readonly string[] = ["source_cap", "pagination_unverified"];
 
 /**
  * A look for new roles taken while the first pass is still unfinished. The
@@ -155,6 +158,13 @@ async function renderState(run: Run, tx: Tx) {
     && (trackBacklogCounts?.pending ?? 0) === 0
     && (trackUnavailableCounts?.unavailable ?? 0) === 0
     && !settlementBlocked;
+  // Whether a later reading could still do anything for this track: a lane
+  // that is neither read to its end nor stopped for good, or a description
+  // still waiting. A lane at the provider's cap or with unverified paging, and
+  // a description that could not be read, are gaps that stay; they are no work.
+  const actionable = lanes.some((lane) => !lane.exhausted && !TERMINAL_LANE_STOPS.includes(lane.stopReason ?? ""))
+    || (detailCounts?.pending ?? 0) > 0
+    || (trackBacklogCounts?.pending ?? 0) > 0;
   const lookbackSeconds = run.lookbackSeconds === null ? null : run.lookbackSeconds + elapsedSeconds;
   const gaps = [
     ...(run.stopReason ? [{ kind: "run_stopped", reason: run.stopReason }] : []),
@@ -180,6 +190,7 @@ async function renderState(run: Run, tx: Tx) {
     compatible_details_complete: compatibleDetailsComplete,
     complete,
     settled,
+    actionable,
     settlement_scope: "provider_visible_results",
     completeness_scope: "observed_lane_traversal",
     source_snapshot_guaranteed: false,
@@ -215,8 +226,16 @@ async function priorCompatibleRun(run: Run, tx: Tx) {
   return prior ?? null;
 }
 
-async function runIsSettled(run: Run, tx: Tx) {
-  return (await renderState(await refreshRunCompletion(run.id, tx), tx)).settled;
+/**
+ * Whether the first pass is still being read: it is neither settled nor left
+ * with nothing a reading could do. A first pass that ended with a gap that
+ * stays (a lane whose paging could not be verified, a description that could
+ * not be read) is over: its gaps stay on its record, and new roles are read as
+ * daily reads from then on.
+ */
+async function firstPassUnderWay(run: Run, tx: Tx) {
+  const state = await renderState(await refreshRunCompletion(run.id, tx), tx);
+  return !state.settled && state.actionable;
 }
 
 async function copyRunFrontier(run: Run, prior: Run, normalizedPlan: ReturnType<typeof normalizedLinkedinScanPlan>, tx: Tx) {
@@ -333,8 +352,8 @@ export async function getOrCreateLinkedinScanState(task: Task, input: LinkedinSc
       eq(linkedinSearchRuns.track, "backfill"),
     )).orderBy(desc(linkedinSearchRuns.createdAt)).limit(1);
     if (!bootstrap) throw new WorkerHttpError("Start the compatible first LinkedIn pass before looking for new roles", 409);
-    // While the first pass is unfinished this is an early look for new roles, not the daily read.
-    if (!(await runIsSettled(bootstrap, tx))) freshMode = LINKEDIN_EARLY_LOOK_MODE;
+    // While the first pass is still being read this is an early look for new roles, not the daily read.
+    if (await firstPassUnderWay(bootstrap, tx)) freshMode = LINKEDIN_EARLY_LOOK_MODE;
   }
 
   const taskStartedAt = task.startedAt ?? new Date();
@@ -458,6 +477,8 @@ export async function recordLinkedinScanStop(task: Task, input: LinkedinScanStop
   // the rest that follows does not depend on anything it reports later. The
   // reading is marked whichever connection it belonged to.
   if (input.reason === "authentication_required" || input.reason === "source_backoff") {
+    // The reading lock first, before the reading's row and the connection row (see lockLinkedinReading).
+    await lockLinkedinReading(tx);
     await markSessionTrouble(tx, task, input.reason, input.trouble ?? null, now);
   }
   // LinkedIn showed no signed-in account, a challenge or another account.
@@ -535,7 +556,9 @@ export async function linkedinCoverageForTaskCompletion(task: Task, tx: Tx) {
     fresh_details_complete: freshDetailsComplete,
     historical_backfill_complete: historicalBackfillComplete,
     historical_backfill_settled: historicalBackfillSettled,
-    complete: historicalBackfillComplete && (phase === "bootstrap_30d" || (freshObservationComplete && freshDetailsComplete)),
+    // Every track this task read counts: an early look that left result pages
+    // or descriptions unread is unfinished work, whatever the first pass did.
+    complete: historicalBackfillComplete && (!fresh || (freshObservationComplete && freshDetailsComplete)),
     completeness_scope: "observed_lane_traversal",
     source_snapshot_guaranteed: false,
     coverage_limitation: "LinkedIn offset results can change during traversal; finished pages do not prove all matching jobs were observed. Phase completeness requires enough budget to exhaust every lane and ingest every pending description within the provider's visible result cap.",

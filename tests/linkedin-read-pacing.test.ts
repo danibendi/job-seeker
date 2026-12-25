@@ -9,13 +9,18 @@ import {
   firstDayOfNextMonth,
   paceFromTask,
   readingCost,
+  readingEnding,
   restAfterRefusal,
   restAfterSignIn,
   sittingRecord,
   storedPace,
+  wakingHoursEnd,
   withStoredPace,
+  withoutStoredPace,
   zonedMinuteToUtc,
+  type LinkedinPacingSettings,
   type PacingInput,
+  type ReadPurpose,
   type SittingSummary,
 } from "@/lib/linkedin-pacing";
 
@@ -39,6 +44,19 @@ function input(now: string, changes: Partial<PacingInput> = {}): PacingInput {
   return { now: at(now), timeZone: zone, connectedAt: longAgo, restUntil: null, restCause: null, today: [], open: false, ...changes };
 }
 
+/**
+ * The decision for a reading. A reading that is granted must end by a fixed
+ * moment, the time of the grant plus its seconds: that is checked here for
+ * every grant, and the moment is then left out so a test names the numbers.
+ */
+function decide(rules: LinkedinPacingSettings, state: PacingInput, purpose: ReadPurpose) {
+  const decision = linkedinReadDecision(rules, state, purpose);
+  if (!decision.allowed) return decision;
+  const { deadlineAt, ...pace } = decision.pace;
+  expect(deadlineAt).toBe(new Date(state.now.getTime() + pace.maxSeconds * 1_000).toISOString());
+  return { allowed: true, pace };
+}
+
 /** A moment as the owner's clock shows it. */
 const helsinki = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, dateStyle: "short", timeStyle: "short", hourCycle: "h23" }).format(date);
 
@@ -55,7 +73,7 @@ describe("installation settings", () => {
       dailySittings: 2, dailyResultPages: 20, dailyJobPages: 40, dailySeconds: 3_600,
       sittingGapSeconds: 10_800, windowStartMinute: 480, windowEndMinute: 1_200,
       rampDays: 3, restDaysAfterCheck: [3, 7, 14], restDaysAfterSignOut: 1, restDaysAfterRefusal: 2,
-      firstPassDays: 30, monthlyUsd: 15,
+      firstPassDays: 14, monthlyUsd: 15,
     });
   });
 
@@ -127,34 +145,34 @@ describe("local time", () => {
 
 describe("whether LinkedIn may be read now", () => {
   it("allows the first sitting of the day at its full size", () => {
-    expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z"), "planned"))
+    expect(decide(settings, input("2026-12-10T09:00:00Z"), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_800 } });
   });
 
   it("never runs two sittings at once", () => {
     for (const purpose of ["planned", "search_now"] as const) {
-      expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z", { open: true }), purpose)).toEqual({ allowed: false, reason: "busy" });
+      expect(decide(settings, input("2026-12-10T09:00:00Z", { open: true }), purpose)).toEqual({ allowed: false, reason: "busy" });
     }
   });
 
   it("reads nothing during a rest, and says until when and why", () => {
     const resting = input("2026-12-10T09:00:00Z", { restUntil: at("2026-12-12T09:00:00Z"), restCause: "refused" });
     for (const purpose of ["planned", "search_now"] as const) {
-      expect(linkedinReadDecision(settings, resting, purpose)).toEqual({ allowed: false, reason: "resting", until: "2026-12-12T09:00:00.000Z", cause: "refused" });
+      expect(decide(settings, resting, purpose)).toEqual({ allowed: false, reason: "resting", until: "2026-12-12T09:00:00.000Z", cause: "refused" });
     }
-    expect(linkedinReadDecision(settings, { ...resting, restCause: "something else" }, "planned")).toMatchObject({ cause: "check" });
+    expect(decide(settings, { ...resting, restCause: "something else" }, "planned")).toMatchObject({ cause: "check" });
     // The rest is over: reading comes back, at half size for the ramp days.
-    expect(linkedinReadDecision(settings, { ...resting, now: at("2026-12-12T09:00:01Z") }, "planned"))
+    expect(decide(settings, { ...resting, now: at("2026-12-12T09:00:01Z") }, "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 5, maxJobPages: 10, maxSeconds: 900 } });
   });
 
   it("reads once a day at half size for three days after any sign-in", () => {
     const connectedAt = at("2026-12-10T08:00:00Z");
-    expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z", { connectedAt }), "planned"))
+    expect(decide(settings, input("2026-12-10T09:00:00Z", { connectedAt }), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 5, maxJobPages: 10, maxSeconds: 900 } });
     const oneDone = [sitting("2026-12-12T07:00:00Z", 15, { allowedResultPages: 5, allowedJobPages: 10, allowedSeconds: 900, resultPages: 2, jobPages: 3, leftJobPages: 40 })];
     for (const purpose of ["planned", "search_now"] as const) {
-      expect(linkedinReadDecision(settings, input("2026-12-12T15:00:00Z", { connectedAt, today: oneDone }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
+      expect(decide(settings, input("2026-12-12T15:00:00Z", { connectedAt, today: oneDone }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
     }
     expect(linkedinRamping(settings, { now: at("2026-12-13T07:59:59Z"), connectedAt, restUntil: null })).toBe(true);
     expect(linkedinRamping(settings, { now: at("2026-12-13T08:00:00Z"), connectedAt, restUntil: null })).toBe(false);
@@ -168,47 +186,47 @@ describe("whether LinkedIn may be read now", () => {
     const searchesLeft = [sitting("2026-12-10T07:00:00Z", 20, { leftSearches: 2 })];
     const unknown = [sitting("2026-12-10T07:00:00Z", 20, { leftJobPages: null, leftSearches: null })];
     const afternoon = "2026-12-10T12:00:00Z";
-    expect(linkedinReadDecision(settings, input(afternoon, { today: nothingLeft }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide(settings, input(afternoon, { today: nothingLeft }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
     // Not knowing what is left is not a reason to read more.
-    expect(linkedinReadDecision(settings, input(afternoon, { today: unknown }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
-    expect(linkedinReadDecision(settings, input(afternoon, { today: workLeft }), "planned"))
+    expect(decide(settings, input(afternoon, { today: unknown }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide(settings, input(afternoon, { today: workLeft }), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_800 } });
-    expect(linkedinReadDecision(settings, input(afternoon, { today: searchesLeft }), "planned")).toMatchObject({ allowed: true });
+    expect(decide(settings, input(afternoon, { today: searchesLeft }), "planned")).toMatchObject({ allowed: true });
     // The first sitting ended at 07:20; three hours later is 10:20.
-    expect(linkedinReadDecision(settings, input("2026-12-10T10:19:59Z", { today: workLeft }), "planned")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
-    expect(linkedinReadDecision(settings, input("2026-12-10T10:20:00Z", { today: workLeft }), "planned")).toMatchObject({ allowed: true });
+    expect(decide(settings, input("2026-12-10T10:19:59Z", { today: workLeft }), "planned")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
+    expect(decide(settings, input("2026-12-10T10:20:00Z", { today: workLeft }), "planned")).toMatchObject({ allowed: true });
   });
 
   it("lets a Search now use the second sitting for new roles, inside the same ceilings", () => {
     const nothingLeft = [sitting("2026-12-10T07:00:00Z", 20)];
-    expect(linkedinReadDecision(settings, input("2026-12-10T12:00:00Z", { today: nothingLeft }), "search_now")).toMatchObject({ allowed: true });
-    expect(linkedinReadDecision(settings, input("2026-12-10T08:00:00Z", { today: nothingLeft }), "search_now")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
+    expect(decide(settings, input("2026-12-10T12:00:00Z", { today: nothingLeft }), "search_now")).toMatchObject({ allowed: true });
+    expect(decide(settings, input("2026-12-10T08:00:00Z", { today: nothingLeft }), "search_now")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
     const two = [...nothingLeft, sitting("2026-12-10T12:00:00Z", 20)];
-    expect(linkedinReadDecision(settings, input("2026-12-10T17:00:00Z", { today: two }), "search_now")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide(settings, input("2026-12-10T17:00:00Z", { today: two }), "search_now")).toEqual({ allowed: false, reason: "daily_done" });
   });
 
   it("gives the second sitting only what the day has left", () => {
     const heavy = [sitting("2026-12-10T07:00:00Z", 28, { resultPages: 10, jobPages: 20, seconds: 2_400, leftJobPages: 30 })];
-    expect(linkedinReadDecision(settings, input("2026-12-10T12:00:00Z", { today: heavy }), "planned"))
+    expect(decide(settings, input("2026-12-10T12:00:00Z", { today: heavy }), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_200 } });
     const tight = { ...settings, dailyResultPages: 12, dailyJobPages: 25 };
-    expect(linkedinReadDecision(tight, input("2026-12-10T12:00:00Z", { today: heavy }), "planned"))
+    expect(decide(tight, input("2026-12-10T12:00:00Z", { today: heavy }), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 2, maxJobPages: 5, maxSeconds: 1_200 } });
     // Under five minutes, or no job pages, is not worth opening LinkedIn for.
-    expect(linkedinReadDecision({ ...settings, dailySeconds: 2_600 }, input("2026-12-10T12:00:00Z", { today: heavy }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
-    expect(linkedinReadDecision({ ...settings, dailyJobPages: 20 }, input("2026-12-10T12:00:00Z", { today: heavy }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide({ ...settings, dailySeconds: 2_600 }, input("2026-12-10T12:00:00Z", { today: heavy }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide({ ...settings, dailyJobPages: 20 }, input("2026-12-10T12:00:00Z", { today: heavy }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
   });
 
   it("reads nothing more on a day a reading ended without its worker's report", () => {
     // What that reading met is not known, so the day ends there, whoever asks.
     const silent = [sitting("2026-12-10T07:00:00Z", 30, { resultPages: null, jobPages: null, seconds: null, stopReason: "lease_expired", leftJobPages: null, leftSearches: null })];
     for (const purpose of ["planned", "search_now"] as const) {
-      expect(linkedinReadDecision(settings, input("2026-12-10T10:00:00Z", { today: silent }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
-      expect(linkedinReadDecision({ ...settings, dailySittings: 4 }, input("2026-12-10T17:00:00Z", { today: silent }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
+      expect(decide(settings, input("2026-12-10T10:00:00Z", { today: silent }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
+      expect(decide({ ...settings, dailySittings: 4 }, input("2026-12-10T17:00:00Z", { today: silent }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
     }
     expect(helsinki(nextLinkedinReadTime(settings, input("2026-12-10T10:00:00Z", { today: silent }), draws(0)))).toBe("11/12/2026, 08:00");
     // The next day starts afresh.
-    expect(linkedinReadDecision(settings, input("2026-12-11T07:00:00Z", { lastBeforeToday: silent[0] }), "planned"))
+    expect(decide(settings, input("2026-12-11T07:00:00Z", { lastBeforeToday: silent[0] }), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_800 } });
   });
 
@@ -217,41 +235,41 @@ describe("whether LinkedIn may be read now", () => {
     const fresh = input("2026-12-10T09:00:00Z", { connectedAt });
     // The smallest day an installation can set: one result page, one job page, five minutes.
     const smallest = { ...settings, dailyResultPages: 1, dailyJobPages: 1, dailySeconds: 300 };
-    expect(linkedinReadDecision(smallest, fresh, "planned")).toEqual({ allowed: true, pace: { maxResultPages: 1, maxJobPages: 1, maxSeconds: 300 } });
+    expect(decide(smallest, fresh, "planned")).toEqual({ allowed: true, pace: { maxResultPages: 1, maxJobPages: 1, maxSeconds: 300 } });
     // Half of a five-minute reading would be under the shortest reading: it stays five minutes and is still allowed.
     const short = { ...settings, sittingSeconds: 300 };
-    expect(linkedinReadDecision(short, fresh, "planned")).toEqual({ allowed: true, pace: { maxResultPages: 5, maxJobPages: 10, maxSeconds: 300 } });
-    expect(linkedinReadDecision({ ...short, sittingResultPages: 1, sittingJobPages: 1 }, fresh, "planned"))
+    expect(decide(short, fresh, "planned")).toEqual({ allowed: true, pace: { maxResultPages: 5, maxJobPages: 10, maxSeconds: 300 } });
+    expect(decide({ ...short, sittingResultPages: 1, sittingJobPages: 1 }, fresh, "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 1, maxJobPages: 1, maxSeconds: 300 } });
     // One reading a day while it lasts, whatever the day's ceilings would leave.
     const done = [sitting("2026-12-10T09:00:00Z", 5, { allowedResultPages: 1, allowedJobPages: 1, allowedSeconds: 300, resultPages: 1, jobPages: 1, leftSearches: 3 })];
-    expect(linkedinReadDecision(short, input("2026-12-10T15:00:00Z", { connectedAt, today: done }), "search_now")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide(short, input("2026-12-10T15:00:00Z", { connectedAt, today: done }), "search_now")).toEqual({ allowed: false, reason: "daily_done" });
   });
 
   it("stops for the month once its spending ceiling is reached", () => {
     for (const purpose of ["planned", "search_now"] as const) {
-      expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 15 }), purpose)).toEqual({ allowed: false, reason: "month_spent" });
-      expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 21.4 }), purpose)).toEqual({ allowed: false, reason: "month_spent" });
+      expect(decide(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 15 }), purpose)).toEqual({ allowed: false, reason: "month_spent" });
+      expect(decide(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 21.4 }), purpose)).toEqual({ allowed: false, reason: "month_spent" });
       // Checked before a reading starts: a month can pass its ceiling by one reading's cost.
-      expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 14.99 }), purpose)).toMatchObject({ allowed: true });
-      expect(linkedinReadDecision({ ...settings, monthlyUsd: null }, input("2026-12-10T09:00:00Z", { monthSpentUsd: 900 }), purpose)).toMatchObject({ allowed: true });
+      expect(decide(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 14.99 }), purpose)).toMatchObject({ allowed: true });
+      expect(decide({ ...settings, monthlyUsd: null }, input("2026-12-10T09:00:00Z", { monthSpentUsd: 900 }), purpose)).toMatchObject({ allowed: true });
     }
     // A rest is said first: it is the reason that matters to the owner.
-    expect(linkedinReadDecision(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 15, restUntil: at("2026-12-12T09:00:00Z"), restCause: "check" }), "planned")).toMatchObject({ reason: "resting" });
+    expect(decide(settings, input("2026-12-10T09:00:00Z", { monthSpentUsd: 15, restUntil: at("2026-12-12T09:00:00Z"), restCause: "check" }), "planned")).toMatchObject({ reason: "resting" });
   });
 
   it("reads nothing more on a day LinkedIn refused, slowed down or asked for a check", () => {
     for (const stopReason of ["source_backoff", "authentication_required"]) {
       const stopped = [sitting("2026-12-10T07:00:00Z", 6, { stopReason, trouble: "slow", leftJobPages: 30 })];
       for (const purpose of ["planned", "search_now"] as const) {
-        expect(linkedinReadDecision(settings, input("2026-12-10T15:00:00Z", { today: stopped }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
+        expect(decide(settings, input("2026-12-10T15:00:00Z", { today: stopped }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
       }
     }
     // A sitting broken by the browser provider counts as a sitting; a later one is still possible.
     const broken = [sitting("2026-12-10T07:00:00Z", 2, { stopReason: "browser_unavailable", resultPages: 1, jobPages: 0, leftJobPages: null, leftSearches: null })];
-    expect(linkedinReadDecision(settings, input("2026-12-10T08:00:00Z", { today: broken }), "search_now")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
-    expect(linkedinReadDecision(settings, input("2026-12-10T12:00:00Z", { today: broken }), "search_now")).toMatchObject({ allowed: true });
-    expect(linkedinReadDecision(settings, input("2026-12-10T12:00:00Z", { today: broken }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
+    expect(decide(settings, input("2026-12-10T08:00:00Z", { today: broken }), "search_now")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
+    expect(decide(settings, input("2026-12-10T12:00:00Z", { today: broken }), "search_now")).toMatchObject({ allowed: true });
+    expect(decide(settings, input("2026-12-10T12:00:00Z", { today: broken }), "planned")).toEqual({ allowed: false, reason: "daily_done" });
   });
 });
 
@@ -259,28 +277,58 @@ describe("waking hours and the day before", () => {
   it("starts and ends a planned reading inside waking hours; a Search now may come at any hour", () => {
     // 06:30 local, before the window opens at 08:00.
     const dawn = input("2026-12-10T04:30:00Z");
-    expect(linkedinReadDecision(settings, dawn, "planned")).toEqual({ allowed: false, reason: "outside_hours" });
-    expect(linkedinReadDecision(settings, dawn, "search_now")).toMatchObject({ allowed: true, pace: { maxSeconds: 1_800 } });
+    expect(decide(settings, dawn, "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    expect(decide(settings, dawn, "search_now")).toMatchObject({ allowed: true, pace: { maxSeconds: 1_800 } });
     // 19:40 local: 20 minutes of the window are left, and the reading gets no more.
-    expect(linkedinReadDecision(settings, input("2026-12-10T17:40:00Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_200 } });
+    expect(decide(settings, input("2026-12-10T17:40:00Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_200 } });
     // 19:57 local: too little left to read anything.
-    expect(linkedinReadDecision(settings, input("2026-12-10T17:57:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
-    expect(linkedinReadDecision(settings, input("2026-12-10T18:00:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
-    expect(linkedinReadDecision(settings, input("2026-12-10T21:30:00Z"), "search_now")).toMatchObject({ allowed: true });
+    expect(decide(settings, input("2026-12-10T17:57:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    expect(decide(settings, input("2026-12-10T18:00:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    expect(decide(settings, input("2026-12-10T21:30:00Z"), "search_now")).toMatchObject({ allowed: true });
   });
 
   it("counts what is left of waking hours to the second, and by the real clock on the day it changes", () => {
     // 19:54:59 local leaves 301 seconds; 19:55:59 leaves 241, under the shortest reading.
-    expect(linkedinReadDecision(settings, input("2026-12-10T17:54:59Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 301 } });
-    expect(linkedinReadDecision(settings, input("2026-12-10T17:55:59Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    expect(decide(settings, input("2026-12-10T17:54:59Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 301 } });
+    expect(decide(settings, input("2026-12-10T17:55:59Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
     // 29 March 2026, hours set to 00:00-03:30: at 02:50 the wall clock seems to
     // leave 40 minutes, but it jumps from 03:00 to 04:00, so ten minutes are left.
     const night = { ...settings, windowStartMinute: 0, windowEndMinute: 210 };
-    expect(linkedinReadDecision(night, input("2026-03-29T00:50:00Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 600 } });
-    expect(linkedinReadDecision(night, input("2026-03-29T00:56:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
-    expect(linkedinReadDecision(night, input("2026-03-29T01:00:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    expect(decide(night, input("2026-03-29T00:50:00Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 600 } });
+    expect(decide(night, input("2026-03-29T00:56:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    expect(decide(night, input("2026-03-29T01:00:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
     // The day the clocks go back, hours 08:00-20:00 are an ordinary twelve hours.
-    expect(linkedinReadDecision(settings, input("2026-10-25T17:40:00Z"), "planned")).toMatchObject({ allowed: true, pace: { maxSeconds: 1_200 } });
+    expect(decide(settings, input("2026-10-25T17:40:00Z"), "planned")).toMatchObject({ allowed: true, pace: { maxSeconds: 1_200 } });
+  });
+
+  it("goes by what the owner's clock shows in an hour it shows twice", () => {
+    // New York, 1 November 2026: the clock goes back from 02:00 to 01:00 at 06:00 UTC.
+    const newYork = "America/New_York";
+    const night = { ...settings, windowStartMinute: 90, windowEndMinute: 180 };
+    const local = (now: string) => input(now, { timeZone: newYork });
+    // 05:40 UTC is the first 01:40: inside. The hours end twenty minutes later, when the clock goes back to 01:00.
+    expect(wakingHoursEnd(night, local("2026-11-01T05:40:00Z"))).toEqual(at("2026-11-01T06:00:00Z"));
+    expect(decide(night, local("2026-11-01T05:40:00Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_200 } });
+    // 06:05 UTC is 01:05 for the second time: before 01:30, so outside.
+    expect(wakingHoursEnd(night, local("2026-11-01T06:05:00Z"))).toBeNull();
+    expect(decide(night, local("2026-11-01T06:05:00Z"), "planned")).toEqual({ allowed: false, reason: "outside_hours" });
+    // 06:40 UTC is the second 01:40: inside again, until 03:00, which is 08:00 UTC.
+    expect(wakingHoursEnd(night, local("2026-11-01T06:40:00Z"))).toEqual(at("2026-11-01T08:00:00Z"));
+    expect(decide(night, local("2026-11-01T06:40:00Z"), "planned")).toMatchObject({ allowed: true, pace: { maxSeconds: 1_800 } });
+    expect(decide(night, local("2026-11-01T07:50:00Z"), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 600 } });
+    expect(wakingHoursEnd(night, local("2026-11-01T08:00:00Z"))).toBeNull();
+    // An ordinary day: the end is the end the settings name.
+    expect(wakingHoursEnd(settings, input("2026-12-10T17:40:00Z"))).toEqual(at("2026-12-10T18:00:00Z"));
+    expect(wakingHoursEnd(settings, input("2026-12-10T04:30:00Z"))).toBeNull();
+  });
+
+  it("fixes the moment a reading must have ended when it is granted", () => {
+    // A planned reading at 19:55 local has five minutes: it ends with the waking hours, whenever the worker starts.
+    const late = linkedinReadDecision(settings, input("2026-12-10T17:55:00Z"), "planned");
+    expect(late).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 300, deadlineAt: "2026-12-10T18:00:00.000Z" } });
+    // A Search now has its full half hour from the grant.
+    const pressed = linkedinReadDecision(settings, input("2026-12-10T21:30:00Z"), "search_now");
+    expect(pressed).toMatchObject({ allowed: true, pace: { maxSeconds: 1_800, deadlineAt: "2026-12-10T22:00:00.000Z" } });
   });
 
   it("holds the gap across midnight", () => {
@@ -288,10 +336,10 @@ describe("waking hours and the day before", () => {
     const lateYesterday = sitting("2026-12-09T21:20:00Z", 20);
     const soonAfter = input("2026-12-09T23:00:00Z", { lastBeforeToday: lateYesterday });
     expect(localDay(soonAfter.now, zone)).toBe("2026-12-10");
-    expect(linkedinReadDecision(settings, soonAfter, "search_now")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
-    expect(linkedinReadDecision(settings, input("2026-12-10T00:45:00Z", { lastBeforeToday: lateYesterday }), "search_now")).toMatchObject({ allowed: true, pace: { maxJobPages: 20 } });
+    expect(decide(settings, soonAfter, "search_now")).toEqual({ allowed: false, reason: "read_recently", hours: 3 });
+    expect(decide(settings, input("2026-12-10T00:45:00Z", { lastBeforeToday: lateYesterday }), "search_now")).toMatchObject({ allowed: true, pace: { maxJobPages: 20 } });
     // Yesterday's reading does not count against today's allowance.
-    expect(linkedinReadDecision(settings, input("2026-12-10T08:00:00Z", { lastBeforeToday: lateYesterday }), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_800 } });
+    expect(decide(settings, input("2026-12-10T08:00:00Z", { lastBeforeToday: lateYesterday }), "planned")).toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_800 } });
   });
 });
 
@@ -475,7 +523,9 @@ describe("the record kept for each sitting", () => {
       browser: { timeZone: "Alex Example/Home", languages: ["en-GB", "Alex Example", "en-Alex", "zz-private", "EN", "en-gb", "fi"], window: { width: 1_440, height: "900" } },
       trouble: "Alex Example", attempt: "2", trafficMb: "lots", costUsd: -1,
     });
-    expect(odd).toMatchObject({ connectionCountry: null, trouble: null, attempt: null, trafficMb: null, costUsd: null });
+    // The reading ended at a back-off, and the trouble it names is no known word:
+    // the text is dropped and the back-off counts as the worst of its kind.
+    expect(odd).toMatchObject({ connectionCountry: null, stopReason: "source_backoff", trouble: "refused", attempt: null, trafficMb: null, costUsd: null });
     expect(odd?.record.connection).toEqual({ mode: null, country: null, addressStable: null });
     expect(odd?.record.browser).toEqual({ timeZone: null, languages: ["en-GB", "fi"], window: { width: 1_440 } });
     expect(JSON.stringify(odd)).not.toContain("Alex");
@@ -493,13 +543,51 @@ describe("the record kept for each sitting", () => {
   });
 
   it("knows a reading's cost only once the provider confirmed its browser stopped", () => {
-    // No browser was started: nothing was spent.
-    expect(readingCost({})).toEqual({ trafficMb: 0, costUsd: 0 });
-    expect(readingCost(null)).toEqual({ trafficMb: 0, costUsd: 0 });
-    expect(readingCost({ id: "b-1", status: "stopped", browserCost: 0.02, proxyCost: 0.05, proxyUsedMb: 10 })).toEqual({ trafficMb: 10, costUsd: 0.07 });
-    expect(readingCost({ id: "b-1", status: "running", browserCost: "0.02", proxyCost: "0.05", proxyUsedMb: "10" })).toEqual({ trafficMb: null, costUsd: null });
-    expect(readingCost({ id: "b-1", status: "stopped", browserCost: "0.02", proxyUsedMb: "10" })).toEqual({ trafficMb: 10, costUsd: null });
-    expect(readingCost({ id: "b-1", status: "stopped", browserCost: "free", proxyCost: "-1", proxyUsedMb: "1e9" })).toEqual({ trafficMb: null, costUsd: null });
+    const hosted = { browserOpened: true, local: false };
+    // The worker says no browser was started: nothing was spent.
+    expect(readingCost({}, { browserOpened: false, local: false })).toEqual({ trafficMb: 0, costUsd: 0 });
+    expect(readingCost(null, { browserOpened: false, local: false })).toEqual({ trafficMb: 0, costUsd: 0 });
+    // The operator's own local browser costs nothing, whatever else is missing.
+    expect(readingCost({}, { browserOpened: true, local: true })).toEqual({ trafficMb: 0, costUsd: 0 });
+    expect(readingCost({ id: "b-1", status: "stopped", browserCost: 0.02, proxyCost: 0.05, proxyUsedMb: 10 }, hosted)).toEqual({ trafficMb: 10, costUsd: 0.07 });
+    expect(readingCost({ id: "b-1", status: "running", browserCost: "0.02", proxyCost: "0.05", proxyUsedMb: "10" }, hosted)).toEqual({ trafficMb: null, costUsd: null });
+    expect(readingCost({ id: "b-1", status: "stopped", browserCost: "0.02", proxyUsedMb: "10" }, hosted)).toEqual({ trafficMb: 10, costUsd: null });
+    expect(readingCost({ id: "b-1", status: "stopped", browserCost: "free", proxyCost: "-1", proxyUsedMb: "1e9" }, hosted)).toEqual({ trafficMb: null, costUsd: null });
+    // A hosted browser that was started and whose stop was never confirmed left
+    // no figures: the cost is unknown, never nothing.
+    expect(readingCost({}, hosted)).toEqual({ trafficMb: null, costUsd: null });
+    expect(readingCost(null, hosted)).toEqual({ trafficMb: null, costUsd: null });
+    // So is a reading whose worker did not say whether it started a browser.
+    expect(readingCost({}, { browserOpened: null, local: false })).toEqual({ trafficMb: null, costUsd: null });
+  });
+
+  it("charges a reading whose browser's stop was not confirmed as unknown, and a local or browserless one as nothing", () => {
+    const opened = { ...pace, browserOpened: true, browserClosed: false };
+    expect(storedPace({ pace: opened, browser_usage: {}, status: "partial" }, 1)).toMatchObject({ browserOpened: true, browserClosed: false, trafficMb: null, costUsd: null });
+    expect(storedPace({ pace: { ...pace, browserOpened: false, browserClosed: true }, browser_usage: {} }, 1)).toMatchObject({ trafficMb: 0, costUsd: 0 });
+    expect(storedPace({ pace: { ...opened, browserClosed: true, connection: { mode: "local" } }, browser_usage: {} }, 1)).toMatchObject({ browserClosed: true, trafficMb: 0, costUsd: 0 });
+    // Only true and false are words for it.
+    expect(sittingRecord({ ...pace, browserOpened: "yes", browserClosed: 1 })).toMatchObject({ browserOpened: null, browserClosed: null });
+  });
+
+  it("pairs how a reading ended with the trouble it met, and takes the careful reading when they do not fit", () => {
+    expect(readingEnding("authentication_required", "different_account")).toEqual({ stopReason: "authentication_required", trouble: "different_account" });
+    expect(readingEnding("source_backoff", "slow")).toEqual({ stopReason: "source_backoff", trouble: "slow" });
+    expect(readingEnding("finished", null)).toEqual({ stopReason: "finished", trouble: null });
+    // A stop with no trouble named, or one that does not belong to it, is the worst of its kind.
+    expect(readingEnding("authentication_required", undefined)).toEqual({ stopReason: "authentication_required", trouble: "challenge" });
+    expect(readingEnding("authentication_required", "slow")).toEqual({ stopReason: "authentication_required", trouble: "challenge" });
+    expect(readingEnding("source_backoff", null)).toEqual({ stopReason: "source_backoff", trouble: "refused" });
+    expect(readingEnding("source_backoff", "challenge")).toEqual({ stopReason: "source_backoff", trouble: "refused" });
+    // A trouble named beside an untroubled ending makes the ending its kind of stop.
+    expect(readingEnding("finished", "challenge")).toEqual({ stopReason: "authentication_required", trouble: "challenge" });
+    expect(readingEnding("time_allowance", "errors")).toEqual({ stopReason: "source_backoff", trouble: "errors" });
+    // Only a word is a word: a list holding one is not.
+    expect(readingEnding("source_backoff", ["slow"])).toEqual({ stopReason: "source_backoff", trouble: "refused" });
+    expect(readingEnding("finished", ["refused"])).toEqual({ stopReason: "finished", trouble: null });
+    expect(readingEnding(["finished"], { trouble: "challenge" })).toEqual({ stopReason: "not_reported", trouble: null });
+    expect(sittingRecord({ ...pace, stopReason: "finished", trouble: ["refused"] })).toMatchObject({ stopReason: "finished", trouble: null });
+    expect(sittingRecord({ ...pace, stopReason: "authentication_required", trouble: ["challenge", "signed_out"] })?.record).toMatchObject({ stopReason: "authentication_required", trouble: "challenge" });
   });
 
   it("replaces every copy of the record a worker sends with the stored form", () => {
@@ -537,7 +625,25 @@ describe("the record kept for each sitting", () => {
     expect(paceFromTask(withStoredPace({ ...collection }, 1), earlier, 2)).toBeNull();
     // A record that was never stamped by the app belongs to no attempt.
     expect(paceFromTask({ pace }, { linkedin_collection_result: { pace } }, 1)).toBeNull();
-    // The stamp is the app's: an attempt a worker wrote into its record is replaced.
-    expect(withStoredPace({ pace: { ...pace, attempt: 7 } }, 2)).toMatchObject({ pace: { attempt: 2 } });
+    // The stamp is the app's. A record that comes in already stamped for another
+    // attempt is that attempt's reading handed back, and is no reading of this one.
+    expect(withStoredPace({ pace: { ...pace, attempt: 7 } }, 2)).toEqual({});
+    expect(withStoredPace({ pace: { ...pace, attempt: 2 } }, 2)).toMatchObject({ pace: { attempt: 2, resultPages: 4 } });
+  });
+
+  it("does not credit a retry with the reading its checkpoint carried over from the attempt before", () => {
+    const collection = { pace, browser_usage: {} };
+    // Attempt one stored its reading in the checkpoint; a worker that is stopped
+    // merges the checkpoint it was handed into the one it sends back.
+    const first = withStoredPace({ linkedin_collection_result: collection, message: "Synthetic progress" }, 1);
+    const echoed = withStoredPace({ ...first, shutdown: true }, 2);
+    expect(echoed).toEqual({ linkedin_collection_result: { browser_usage: {} }, message: "Synthetic progress", shutdown: true });
+    expect(paceFromTask(null, echoed, 2)).toBeNull();
+    expect(storedPace(first.linkedin_collection_result, 2)).toBeNull();
+    // What a new attempt is handed carries no reading at all.
+    expect(withoutStoredPace(first)).toEqual({ linkedin_collection_result: { browser_usage: {} }, message: "Synthetic progress" });
+    expect(withoutStoredPace({ pace, linkedin_collection: { pace, status: "partial" }, other: 1 })).toEqual({ linkedin_collection: { status: "partial" }, other: 1 });
+    const plain = { message: "Synthetic progress" };
+    expect(withoutStoredPace(plain)).toBe(plain);
   });
 });

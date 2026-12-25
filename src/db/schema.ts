@@ -655,6 +655,15 @@ export const linkedinConnection = pgTable("linkedin_connection", {
   // Latest time a hosted browser from the last session can still be running.
   // No new session starts before it, unless the worker confirmed the stop.
   signinCleanupUntil: timestamp("signin_cleanup_until", { withTimezone: true }),
+  // Latest time the browser of a claimed sign-in can still be running, as fixed
+  // when it was claimed. An owner Cancel does not shorten it: nothing is read
+  // before it unless the worker confirmed the browser stopped.
+  signinBrowserUntil: timestamp("signin_browser_until", { withTimezone: true }),
+  // The country of the home-type connection the worker confirmed for the
+  // sign-in that made this connection. Null on a connection made before
+  // readings were paced: such a connection is not read until the owner signs
+  // in again.
+  signinConnection: varchar("signin_connection", { length: 8 }),
   // No LinkedIn reading before this time, and why: "check" (LinkedIn asked for
   // a check or showed another account), "signed_out" or "refused".
   restUntil: timestamp("rest_until", { withTimezone: true }),
@@ -696,6 +705,10 @@ export const linkedinReadSessions = pgTable("linkedin_read_sessions", {
   // What the browser provider reported for this reading's browser; null when it never arrived.
   trafficMb: doublePrecision("traffic_mb"),
   costUsd: doublePrecision("cost_usd"),
+  // Whether the worker confirmed that the reading's browser stopped. Until it
+  // is true the browser profile counts as in use for the reading's time and a
+  // little longer.
+  browserClosed: boolean("browser_closed"),
   record: jsonb("record").$type<Record<string, unknown>>(),
 }, (table) => [
   index("linkedin_read_sessions_day_idx").on(table.localDate),

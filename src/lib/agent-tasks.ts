@@ -46,9 +46,9 @@ import { LINKEDIN_EARLY_LOOK_MODE, linkedinCoverageForTaskCompletion } from "@/l
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
-import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
-import { linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkip, type LinkedinSkipDetail } from "@/lib/linkedin-connection-state";
-import { linkedinPacingSettings, linkedinReadDecision, localDay, paceFromTask, withStoredPace, type LinkedinPace, type PacingInput, type ReadPurpose } from "@/lib/linkedin-pacing";
+import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, markLinkedinSignedOut, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
+import { linkedinReadable, linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkip, type LinkedinSkipDetail } from "@/lib/linkedin-connection-state";
+import { linkedinPacingSettings, linkedinReadDecision, localDay, paceFromTask, withStoredPace, withoutStoredPace, type LinkedinPace, type PacingInput, type ReadPurpose } from "@/lib/linkedin-pacing";
 import { clearPlannedLinkedinRead, closeLinkedinSession, decideLinkedinRead, linkedinSessionFor, lockLinkedinReading, openLinkedinSession, ownerTimeZone, plannedLinkedinReadTime, readPacingInput, readingHoldsProfile } from "@/lib/linkedin-pacing-store";
 import { linkedinSkippedLabel } from "@/lib/linkedin-search-labels";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
@@ -420,16 +420,47 @@ export async function enqueueLinkedInEvaluationTask(input: {
   });
 }
 
+/**
+ * Ends the LinkedIn reading of a task attempt, if it has one: on the worker's
+ * report, a failure, a wait, a cancellation or an expired lease. It takes the
+ * reading lock before it writes anything. A reading whose record says it
+ * stopped at a sign-in (a check, a sign-out, another account) signs the
+ * connection out here, exactly as the worker's own word of it would have: that
+ * word may never have arrived, and then this report is all there is.
+ */
+async function endLinkedinReading(
+  tx: AgentTaskTransaction,
+  task: Pick<typeof agentTasks.$inferSelect, "id" | "kind" | "attemptCount" | "payload">,
+  outcome: Parameters<typeof closeLinkedinSession>[2],
+  now: Date,
+) {
+  // A task that was given no reading takes no lock.
+  if (task.kind !== "search" || !(await linkedinSessionFor(tx, task))) return null;
+  await lockLinkedinReading(tx);
+  const settled = await closeLinkedinSession(tx, task, outcome, now);
+  if (settled?.stopReason === "authentication_required") {
+    const account = jsonRecord(task.payload.linkedinAccount);
+    // Only the connection this reading was admitted with; a no-op when the worker's own word already signed it out.
+    await markLinkedinSignedOut(tx, task.id, typeof account.connectedAt === "string" ? account.connectedAt : null, now);
+  }
+  return settled;
+}
+
 async function expireLeases(tx: AgentTaskTransaction, now: Date) {
   const expired = await tx.select().from(agentTasks).where(and(
     eq(agentTasks.status, "running"),
     lte(agentTasks.leaseExpiresAt, now),
   )).for("update", { skipLocked: true });
+  // An expired search may end a reading and an expired sign-in ends its
+  // session; both write the connection row. The reading lock comes first, as
+  // in every transaction that does, so this one cannot hold the row while it
+  // waits for the lock a planner holds.
+  if (expired.some((task) => task.kind === "search" || task.kind === "linkedin_signin")) await lockLinkedinReading(tx);
   for (const task of expired) {
     // A LinkedIn reading that broke off is not started again by itself: it
     // counted as that sitting, and the app decides when LinkedIn is read next.
     const failed = task.attemptCount >= task.maxAttempts || await linkedinOnlySitting(tx, task);
-    if (task.kind === "search") await closeLinkedinSession(tx, task, { checkpoint: task.checkpoint, fallbackStop: "lease_expired" }, now);
+    await endLinkedinReading(tx, task, { checkpoint: task.checkpoint, fallbackStop: "lease_expired" }, now);
     await tx.update(agentTasks).set({
       status: failed ? "failed" : "queued",
       claimedBy: null,
@@ -457,8 +488,13 @@ async function claimTask(store: AgentTaskTransaction, candidate: typeof agentTas
   const claimToken = randomBytes(32).toString("base64url");
   const grantedAt = input.now ?? new Date();
   const leaseExpiresAt = new Date(grantedAt.getTime() + leaseSeconds * 1_000);
+  // The reading record of the attempt before stays on that reading's own row;
+  // the worker that takes the task up again is not handed it, so it cannot
+  // send it back as its own.
+  const checkpoint = candidate.kind === "search" ? withoutStoredPace(changes.checkpoint ?? candidate.checkpoint) : changes.checkpoint;
   const [claimed] = await store.update(agentTasks).set({
     ...changes,
+    ...(checkpoint ? { checkpoint } : {}),
     executor: candidate.executor,
     externalRef: null,
     status: "running",
@@ -554,7 +590,7 @@ async function plannedReadingNoLongerDue(store: AgentTaskTransaction, candidate:
 }
 
 type SourcelessSearch = { reason: LinkedinSkip; detail: LinkedinSkipDetail | null; timeZone: string };
-type AdmittedSearch = { payload: Record<string, unknown>; noSource: SourcelessSearch | null; sitting: { purpose: ReadPurpose; pace: LinkedinPace } | null };
+type AdmittedSearch = { payload: Record<string, unknown>; noSource: SourcelessSearch | null; sitting: { purpose: ReadPurpose; pace: LinkedinPace; grantedAt: Date } | null };
 
 /**
  * Searches use LinkedIn only while the owner's account is connected, and only
@@ -563,7 +599,7 @@ type AdmittedSearch = { payload: Record<string, unknown>; noSource: SourcelessSe
  * opens no hosted browser; one with no other source is cancelled. A search that
  * may read LinkedIn is told how much in `linkedinPace`.
  */
-async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, now: Date): Promise<AdmittedSearch> {
+async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, payload: Record<string, unknown>, clock: () => Date): Promise<AdmittedSearch> {
   if (candidate.kind !== "search") return { payload, noSource: null, sitting: null };
   // Start from the sources the search asked for, so a retry after the owner
   // reconnects reads LinkedIn again.
@@ -573,12 +609,20 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
   // under one lock. The connection is read only once it is held, and that one
   // read decides the sources, the reading rules and the budget check.
   await lockLinkedinReading(store);
+  // The clock is read once the lock is held: the reading's time, and the end
+  // of the owner's waking hours, count from the moment it is granted, not from
+  // before a wait.
+  const now = clock();
   const noLongerDue = await plannedReadingNoLongerDue(store, candidate, now);
+  // LinkedIn is read only while it is one of the installation's search
+  // sources, whatever a search asked for when it was queued: taking LinkedIn
+  // out of the sources stops queued and retried searches reading it too.
+  const sourceOff = !(await readExecutionSettings(store)).searchSources.includes("linkedin");
   const connection = await readLinkedinConnection(store);
   const admission = linkedinSearchAdmission(requested, connection);
   const { linkedinSkipped: _skipped, linkedinSkippedDetail: _detail, linkedinAccount: _account, linkedinPace: _pace, ...rest } = payload;
   void _skipped; void _detail; void _account; void _pace;
-  let skipped: LinkedinSkip | null = noLongerDue ? "plan_changed" : admission.skipped;
+  let skipped: LinkedinSkip | null = noLongerDue ? "plan_changed" : sourceOff ? "source_off" : admission.skipped;
   let detail: LinkedinSkipDetail | null = null;
   let sitting: AdmittedSearch["sitting"] = null;
   let timeZone = DEFAULT_TIME_ZONE;
@@ -586,7 +630,7 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
     const purpose = readPurpose(payload);
     const { decision, input } = await decideLinkedinRead(store, connection, purpose, now);
     timeZone = input.timeZone;
-    if (decision.allowed) sitting = { purpose, pace: decision.pace };
+    if (decision.allowed) sitting = { purpose, pace: decision.pace, grantedAt: now };
     else {
       skipped = decision.reason;
       detail = decision.reason === "resting" ? { until: decision.until, cause: decision.cause }
@@ -771,7 +815,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         await holdForAccounting(error);
         continue;
       }
-      const admitted = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, now);
+      const admitted = await admitSearchSources(store, candidate, retainedBrowserUsage.payload, () => input.now ?? new Date());
       sitting = admitted.sitting;
       if (admitted.noSource) {
         await cancelSourcelessSearch(store, candidate, admitted.noSource, now);
@@ -790,7 +834,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
     }
     const claim = await claimTask(store, candidate, input, leaseSeconds, retainedBrowserUsage);
     // The sitting is on the record from the moment the worker holds the task.
-    if (claim && sitting) await openLinkedinSession(store, claim.task, sitting.purpose, sitting.pace, now);
+    if (claim && sitting) await openLinkedinSession(store, claim.task, sitting.purpose, sitting.pace, sitting.grantedAt);
     return { claim, pause: null };
   });
 }
@@ -826,7 +870,7 @@ export async function updateAgentTaskProgress(taskId: string, grant: AgentTaskGr
     // A search with other sources reports its LinkedIn stage's record here, before
     // the public stage starts: the sitting ends now, not when the whole search does.
     // Only what this call sent counts, never a record an earlier attempt left.
-    if (updated.kind === "search" && paceFromTask(null, checkpoint, updated.attemptCount)) await closeLinkedinSession(store, updated, { checkpoint, fallbackStop: "not_reported" }, now);
+    if (updated.kind === "search" && paceFromTask(null, checkpoint, updated.attemptCount)) await endLinkedinReading(store, updated, { checkpoint, fallbackStop: "not_reported" }, now);
     return publicTask(updated);
   });
 }
@@ -945,7 +989,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
-    if (updated.kind === "search") await closeLinkedinSession(store, updated, { result, checkpoint: updated.checkpoint, fallbackStop: "not_reported" }, now);
+    await endLinkedinReading(store, updated, { result, checkpoint: updated.checkpoint, fallbackStop: "not_reported" }, now);
     const continuing = (storedResult.linkedin_continuation as { resume?: boolean } | undefined)?.resume === true;
     if (updated.requestId && tailoring) {
       // save_cv_tailoring already published the outcome to the request; leave its timestamps alone.
@@ -1143,7 +1187,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       retry = false;
       maxAttempts = current.maxAttempts;
     }
-    if (current.kind === "search") await closeLinkedinSession(store, current, { checkpoint, fallbackStop: "not_reported" }, now);
+    await endLinkedinReading(store, current, { checkpoint, fallbackStop: "not_reported" }, now);
     const [updated] = await store.update(agentTasks).set({
       status: retry ? "queued" : "failed",
       payload,
@@ -1201,7 +1245,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     await endSigninForTask(store, updated, "failed", now);
-    if (updated.kind === "search") await closeLinkedinSession(store, updated, { checkpoint: mergedCheckpoint, fallbackStop: "not_reported" }, now);
+    await endLinkedinReading(store, updated, { checkpoint: mergedCheckpoint, fallbackStop: "not_reported" }, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, updated.executor === "hermes" ? "assistant" : "system", "agent_task_waiting_for_user", { task_id: updated.id, kind: updated.kind }, `${updated.kind.replaceAll("_", " ")} task needs input.`);
     if (options.pauseWorker) {
@@ -1306,7 +1350,7 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
 
 export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
-    const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt, attemptCount: agentTasks.attemptCount, checkpoint: agentTasks.checkpoint })
+    const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt, attemptCount: agentTasks.attemptCount, checkpoint: agentTasks.checkpoint, payload: agentTasks.payload })
       .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1).for("update");
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
@@ -1314,7 +1358,7 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
     await endSigninForTask(store, updated, "cancelled", now);
     if (before) await cancelSigninCleanup(store, before, now);
     // A reading the owner cancels still counted: its worker may have opened pages.
-    if (before?.kind === "search" && before.status === "running") await closeLinkedinSession(store, before, { checkpoint: before.checkpoint, fallbackStop: "cancelled" }, now);
+    if (before?.status === "running") await endLinkedinReading(store, before, { checkpoint: before.checkpoint, fallbackStop: "cancelled" }, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
     return publicTask(updated);
@@ -1450,8 +1494,9 @@ export async function runLinkedinReadTick(now = new Date(), random: () => number
     if (!search.schedule.enabled || !execution.searchSources.includes("linkedin")) return { state: "off", created: false };
     await lockLinkedinReading(store);
     const connection = await readLinkedinConnection(store);
-    if (connection?.status !== "connected" || !connection.accountName) {
-      // Nothing is planned while she is signed out; the next sign-in draws a new start.
+    if (!connection || !linkedinReadable(connection)) {
+      // Nothing is planned while she is signed out, or while her sign-in is one
+      // from before readings were paced; the next sign-in draws a new start.
       await clearPlannedLinkedinRead(store, now);
       return { state: "not_connected", created: false };
     }

@@ -11,7 +11,7 @@ import { assignableExecutors, selectableExecutors, supportedExecutor, type Worke
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
 import { linkedinContinuesLater } from "@/lib/linkedin-continuation";
-import { linkedinReadLabel, linkedinReadingLine, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
+import { firstPassCoverageName, linkedinReadLabel, linkedinReadingLine, linkedinSkippedNote, type LinkedinReadingSummary } from "@/lib/linkedin-search-labels";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -35,7 +35,8 @@ function trackCoverage(label: string, value: unknown) {
 function coverageSummary(task: AgentTaskRecord) {
   const coverage = record(task.result?.linkedin_coverage);
   if (!coverage || coverage.complete !== false) return [];
-  if (coverage.phase === "bootstrap_30d") return [trackCoverage("Initial 30 days", coverage.backfill)].filter((line): line is string => Boolean(line));
+  // An early look this task took for new roles is part of what it read, and of what it left.
+  if (coverage.phase === "bootstrap_30d") return [trackCoverage(firstPassCoverageName(coverage.backfill), coverage.backfill), trackCoverage("New roles", coverage.fresh)].filter((line): line is string => Boolean(line));
   if (coverage.phase === "daily_1d") return [trackCoverage("Past day", coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
 }
@@ -98,7 +99,7 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
 
 const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
 
-export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[] }) {
+export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds, linkedinReadings = {} }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[]; linkedinReadings?: Record<string, LinkedinReadingSummary[]> }) {
   const dismissed = new Set(dismissedRequestIds);
   const closedReviews = new Set(closedReviewTaskIds);
   const offered = selectableExecutors();
@@ -124,7 +125,9 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const children = evaluationsByParent.get(task.id) ?? [];
     const continuing = linkedinContinuesLater(task.result);
     const readLabel = linkedinReadLabel(task.result, timeZone);
-    const readingLine = task.kind === "search" ? linkedinReadingLine(task) : null;
+    // One line per finished reading of this task, from the readings' own record.
+    const readings = task.kind === "search" ? linkedinReadings[task.id] ?? [] : [];
+    const readingLines = readings.map((reading) => linkedinReadingLine(reading, readings.length > 1));
     // Not repeated when the error line below is the same reason (a search cancelled for having no other source).
     const skipped = task.payload.linkedinSkipped;
     const skippedNote = task.kind === "search" ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped, linkedinSkippedDetail: task.payload.linkedinSkippedDetail }, timeZone) : null;
@@ -140,7 +143,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       <div className="between"><strong>{taskTitle(task.kind)}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
       {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
-      {readingLine && <p className="small">{readingLine}</p>}
+      {readingLines.map((line) => <p className="small" key={line}>{line}</p>)}
       {skippedLabel && <p className="small">{skippedLabel}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}

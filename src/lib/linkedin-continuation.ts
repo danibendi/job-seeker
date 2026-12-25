@@ -48,8 +48,6 @@ export function linkedinContinuation(input: {
   const base = { phase, planHash: state.plan_hash, browserSpendUsd: spent, browserBudgetUsd: ceiling };
   if (coverage.complete === true) return { ...base, resume: false, reason: "complete" };
   if (state.policy_hash !== input.currentPolicyHash) return { ...base, resume: false, reason: "policy_changed" };
-  if (usage.status !== "stopped" || spent === null) return { ...base, resume: false, reason: "browser_usage_unconfirmed" };
-  if (spent >= ceiling) return { ...base, resume: false, reason: "browser_budget" };
   const gaps = Array.isArray(coverage.gaps) ? coverage.gaps.map(record) : [];
   // A source limit in one lane must not strand accessible pages or stored
   // detail IDs elsewhere. The collector retains terminal lane/detail gaps and
@@ -64,8 +62,14 @@ export function linkedinContinuation(input: {
   const counts = record(collection.collection);
   const advanced = Number(counts.page_receipts ?? 0) > 0 || Number(counts.detail_acknowledgements ?? 0) > 0
     || Number(counts.terminal_gap_receipts ?? 0) > 0;
-  if (!budgetStop || !advanced || collection.resume_required !== true) return { ...base, resume: false, reason: "no_resumable_progress" };
   // What is left is not read by a follow-up task: one task is one sitting, and
   // the app decides when LinkedIn is read again (src/lib/linkedin-pacing.ts).
-  return { ...base, resume: false, reason: "next_sitting" };
+  // So whether the next reading carries on does not depend on this task's own
+  // browser figures: a local browser has no provider receipt at all, and the
+  // per-task spending figure only says whether this same task may use a
+  // browser again, which it never does.
+  if (budgetStop && advanced && collection.resume_required === true) return { ...base, resume: false, reason: "next_sitting" };
+  if (usage.status !== "stopped" || spent === null) return { ...base, resume: false, reason: "browser_usage_unconfirmed" };
+  if (spent >= ceiling) return { ...base, resume: false, reason: "browser_budget" };
+  return { ...base, resume: false, reason: "no_resumable_progress" };
 }

@@ -57,9 +57,22 @@ export function normalizedAccountName(value: string) {
   return name.length >= 1 && name.length <= 200 ? name : null;
 }
 
+/**
+ * The connection a sign-in was made on, as its worker reports it: the
+ * two-letter country of the home-type connection the browser provider
+ * confirmed, or `local` for a browser on the operator's own computer, which
+ * the operator declared to be on the user's home connection.
+ */
+export function normalizedSigninConnection(value: unknown) {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return /^[a-z]{2}$/.test(text) || text === "local" ? text : null;
+}
+
 export type LinkedinConnectionRow = {
   status: string;
   accountName: string | null;
+  /** The connection the sign-in was made on (a country, or `local`); missing on a connection from before readings were paced. */
+  signinConnection?: string | null;
   signedOutAt: Date | null;
   signinTaskId: string | null;
   signinLiveUrl: string | null;
@@ -96,6 +109,23 @@ export function visibleSigninLink(row: LinkedinConnectionRow | null, task: Signi
   return isAllowedSigninLink(row.signinLiveUrl) ? { taskId: task.id, liveUrl: row.signinLiveUrl, expiresAt: row.signinExpiresAt } : null;
 }
 
+/**
+ * Whether the owner's connection may be read: connected, with the account
+ * name, by a sign-in whose worker said which home connection it used.
+ */
+export function linkedinReadable(row: Pick<LinkedinConnectionRow, "status" | "accountName" | "signinConnection"> | null) {
+  return row?.status === "connected" && Boolean(row.accountName) && Boolean(row.signinConnection);
+}
+
+/**
+ * A connection that needs the owner to sign in again: LinkedIn signed her out,
+ * or the sign-in was made before readings were paced, so nothing says which
+ * connection it used. Both are shown and treated as signed out.
+ */
+export function linkedinSignedOut(row: Pick<LinkedinConnectionRow, "status" | "accountName" | "signinConnection"> | null) {
+  return row?.status === "signed_out" || (row?.status === "connected" && !linkedinReadable(row));
+}
+
 export function linkedinCardState(input: { row: LinkedinConnectionRow | null; task: SigninTaskRef | null; lastReadAt: Date | null; now: Date }): LinkedinCardState {
   const { row, task, now } = input;
   const link = visibleSigninLink(row, task, now);
@@ -109,8 +139,8 @@ export function linkedinCardState(input: { row: LinkedinConnectionRow | null; ta
     return { kind: "opening", taskId: task.id };
   }
   const attemptFailed = row?.signinOutcome === "failed";
-  if (row?.status === "connected" && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
-  if (row?.status === "signed_out") return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed };
+  if (row && linkedinReadable(row) && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
+  if (row && linkedinSignedOut(row)) return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed };
   if (row?.signinOutcome === "expired" && (row.signinExpiresAt ?? row.signinEndedAt)) {
     return { kind: "window_closed", closedAt: (row.signinExpiresAt ?? row.signinEndedAt) as Date };
   }
@@ -137,14 +167,14 @@ export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: Sign
  * Search skips LinkedIn unless the owner's account is connected. Returns the
  * sources a claimed search may use and the account name it must see.
  */
-export function linkedinSearchAdmission(sources: readonly string[], row: { status: string; accountName: string | null; connectedAt?: Date | null } | null) {
+export function linkedinSearchAdmission(sources: readonly string[], row: { status: string; accountName: string | null; signinConnection?: string | null; connectedAt?: Date | null } | null) {
   if (!sources.includes("linkedin")) return { sources: [...sources], skipped: null, expectedName: null, connectedAt: null };
-  if (row?.status === "connected" && row.accountName) {
+  if (row && linkedinReadable(row)) {
     return { sources: [...sources], skipped: null, expectedName: row.accountName, connectedAt: row.connectedAt?.toISOString() ?? null };
   }
   return {
     sources: sources.filter((source) => source !== "linkedin"),
-    skipped: (row?.status === "signed_out" ? "signed_out" : "not_connected") as LinkedinSkipReason,
+    skipped: (linkedinSignedOut(row) ? "signed_out" : "not_connected") as LinkedinSkipReason,
     expectedName: null,
     connectedAt: null,
   };
@@ -162,7 +192,7 @@ export function requestedSearchSources(payload: Record<string, unknown>) {
 /** Why a search left LinkedIn out because of the connection. */
 export type LinkedinSkipReason = "signed_out" | "not_connected";
 /** Why a search left LinkedIn out because of how much, and when, LinkedIn is read (src/lib/linkedin-pacing.ts). */
-export const LINKEDIN_PACING_SKIPS = ["daily_done", "resting", "read_recently", "busy", "outside_hours", "month_spent", "plan_changed"] as const;
+export const LINKEDIN_PACING_SKIPS = ["daily_done", "resting", "read_recently", "busy", "outside_hours", "month_spent", "plan_changed", "source_off"] as const;
 export type LinkedinPacingSkip = (typeof LINKEDIN_PACING_SKIPS)[number];
 export type LinkedinSkip = LinkedinSkipReason | LinkedinPacingSkip;
 /** What a pacing reason needs to be put in words: when a rest ends and why, or how long the gap is. */

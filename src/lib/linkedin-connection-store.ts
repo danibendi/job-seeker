@@ -5,13 +5,15 @@ import { getDb } from "@/db";
 import { activityLog, agentTasks, eventsOutbox, linkedinConnection } from "@/db/schema";
 import {
   isAllowedSigninLink,
+  linkedinSignedOut,
   LINKEDIN_SIGNIN_CANCEL_STOP_MS,
   LINKEDIN_SIGNIN_STOP_GRACE_MS,
   linkedinSigninWindowSeconds,
   normalizedAccountName,
+  normalizedSigninConnection,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
-import { closePlannedReadingsAnsweredBySignIn, restAfterLinkedinSignIn } from "@/lib/linkedin-pacing-store";
+import { closePlannedReadingsAnsweredBySignIn, lockLinkedinReading, restAfterLinkedinSignIn } from "@/lib/linkedin-pacing-store";
 import { queueLinkedinSignedOutNotification } from "@/lib/notifications";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { WorkerHttpError } from "@/lib/worker-auth";
@@ -62,7 +64,10 @@ export async function endSigninForTask(tx: Tx, task: Pick<TaskRow, "id" | "kind"
  * A cancelled session's browser: none if no worker ever claimed it; a live
  * worker stops it within its next lease renewal. A worker that stopped renewing
  * keeps the full deadline, because its browser may still run until the provider
- * closes it.
+ * closes it. This shortens only the wait before a new sign-in, whose worker
+ * stops whatever browser the cancelled one left. A reading stops nothing, so it
+ * goes by `signinBrowserUntil`, which no Cancel shortens: a worker that held a
+ * live lease a moment ago may have died since.
  */
 export async function cancelSigninCleanup(tx: Tx, task: Pick<TaskRow, "id" | "kind" | "startedAt" | "status" | "leaseExpiresAt">, now = new Date()) {
   if (task.kind !== "linkedin_signin") return;
@@ -78,7 +83,7 @@ export async function cancelSigninCleanup(tx: Tx, task: Pick<TaskRow, "id" | "ki
 
 /** A claimed session may run a hosted browser until this deadline unless the worker reports its stop. */
 export async function startSigninCleanup(tx: Tx, taskId: string, until: Date, now = new Date()) {
-  await tx.update(linkedinConnection).set({ signinCleanupUntil: until, updatedAt: now })
+  await tx.update(linkedinConnection).set({ signinCleanupUntil: until, signinBrowserUntil: until, updatedAt: now })
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, taskId)));
 }
 
@@ -97,8 +102,11 @@ export async function eraseExpiredSigninLink(db: ReturnType<typeof getDb>) {
  * locked second, the same order as owner Cancel. Waiting on that lock can
  * outlast the lease, so the lease is checked again with database time.
  */
-async function requireCurrentSession(tx: Tx, task: TaskRow) {
+async function requireCurrentSession(tx: Tx, task: TaskRow, options: { endsSession?: boolean } = {}) {
   if (task.kind !== "linkedin_signin") throw new WorkerHttpError("Capability is not available for this task kind", 403);
+  // The end of a sign-in changes what may be read and when, so it takes the
+  // reading lock, before the connection row as everywhere else.
+  if (options.endsSession) await lockLinkedinReading(tx);
   const row = await lockLinkedinConnection(tx);
   if (row.signinTaskId !== task.id || row.signinOutcome !== null) throw new WorkerHttpError("This LinkedIn sign-in is no longer current", 409);
   const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, task.id));
@@ -129,12 +137,18 @@ export async function openLinkedinSignin(task: TaskRow, input: { live_url: strin
  * The worker reports how the session ended, after it has stopped the browser.
  * Only a session that saw exactly one signed-in account can connect.
  */
-export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "connected" | "expired" | "failed"; account_name?: string }, tx: Tx) {
-  const row = await requireCurrentSession(tx, task);
+export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "connected" | "expired" | "failed"; account_name?: string; connection?: string }, tx: Tx) {
+  const row = await requireCurrentSession(tx, task, { endsSession: true });
   const now = new Date();
   if (input.outcome === "connected") {
     const accountName = normalizedAccountName(input.account_name ?? "");
     if (!accountName) throw new WorkerHttpError("A connected sign-in needs the account name LinkedIn showed", 400);
+    // Only a sign-in made on the home connection connects: the worker names
+    // the country the provider confirmed for its browser, or says the browser
+    // is the operator's own local one. A worker from before readings were
+    // paced says neither, and its sign-in connects nothing.
+    const signinConnection = normalizedSigninConnection(input.connection);
+    if (!signinConnection) throw new WorkerHttpError("A connected sign-in needs the home connection it was made on", 400);
     // A sign-in seen after the window closed saves nothing. The worker may
     // report a little after the window while it stops the browser.
     // Only an opened window gets the stop grace, as in the reader's settlement.
@@ -142,7 +156,7 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
       .from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID));
     if (!onTime?.ok) {
       await endLinkedinSignin(tx, task.id, "expired", now);
-      await tx.update(linkedinConnection).set({ signinCleanupUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
+      await tx.update(linkedinConnection).set({ signinCleanupUntil: null, signinBrowserUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
       return { status: row.status, outcome: "expired" };
     }
     // Signing in again after LinkedIn signed her out, asked for a check or showed
@@ -152,8 +166,8 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
     const running = row.restUntil && row.restUntil > now ? { until: row.restUntil, cause: row.restCause } : null;
     const kept = rest && (!running || rest.until > running.until) ? rest : running;
     await tx.update(linkedinConnection).set({
-      status: "connected", accountName, connectedAt: now, signedOutAt: null,
-      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, signinCleanupUntil: null,
+      status: "connected", accountName, signinConnection, connectedAt: now, signedOutAt: null,
+      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, signinCleanupUntil: null, signinBrowserUntil: null,
       restUntil: kept?.until ?? null, restCause: kept?.cause ?? null, nextReadAt: null, updatedAt: now,
     }).where(eq(linkedinConnection.id, WORKSPACE_ID));
     await closePlannedReadingsAnsweredBySignIn(tx, now);
@@ -164,7 +178,7 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
   }
   await endLinkedinSignin(tx, task.id, input.outcome, now);
   // The worker reports only after it confirmed the browser stopped.
-  await tx.update(linkedinConnection).set({ signinCleanupUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
+  await tx.update(linkedinConnection).set({ signinCleanupUntil: null, signinBrowserUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
   await tx.insert(activityLog).values({
     actor: "system", type: input.outcome === "expired" ? "linkedin_signin_expired" : "linkedin_signin_failed", payload: { task_id: task.id },
     message: input.outcome === "expired" ? "The LinkedIn sign-in closed before anyone signed in. Nothing was saved." : "The LinkedIn sign-in could not be completed.",
@@ -195,12 +209,15 @@ export async function markLinkedinSignedOut(tx: Tx, taskId: string, connectedAt:
   return true;
 }
 
-/** Owner-facing: true when Home should ask the owner to sign in to LinkedIn again. */
+/**
+ * Owner-facing: true when Home should ask the owner to sign in to LinkedIn
+ * again: LinkedIn signed her out, or her sign-in is from before readings were
+ * paced and is not read.
+ */
 export async function linkedinSignInNeeded(db: ReturnType<typeof getDb>, sources: readonly string[]) {
   if (!sources.includes("linkedin")) return false;
-  const [row] = await db.select({ status: linkedinConnection.status }).from(linkedinConnection)
-    .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "signed_out"))).limit(1);
-  return Boolean(row);
+  const row = await readLinkedinConnection(db);
+  return linkedinSignedOut(row);
 }
 
 /**

@@ -31,7 +31,7 @@ export type LinkedinPacingSettings = {
   restDaysAfterCheck: number[];
   restDaysAfterSignOut: number;
   restDaysAfterRefusal: number;
-  /** How far back the first pass looks. */
+  /** How far back the first pass looks, in days: 14 unless the installation sets 1 to 30. */
   firstPassDays: number;
   /** Most that a calendar month of reading may cost, in US dollars; null only when the installation says "off". */
   monthlyUsd: number | null;
@@ -52,7 +52,7 @@ export const LINKEDIN_PACING_DEFAULTS: LinkedinPacingSettings = {
   restDaysAfterCheck: [3, 7, 14],
   restDaysAfterSignOut: 1,
   restDaysAfterRefusal: 2,
-  firstPassDays: 30,
+  firstPassDays: 14,
   monthlyUsd: 15,
 };
 
@@ -225,7 +225,12 @@ export type PacingInput = {
 
 /** A planned reading is the daily one the app starts itself; "search_now" is the owner pressing Search now. */
 export type ReadPurpose = "planned" | "search_now";
-export type LinkedinPace = { maxResultPages: number; maxJobPages: number; maxSeconds: number };
+/**
+ * What one reading is allowed. `deadlineAt` is the moment it must have ended,
+ * fixed when the reading is granted: the worker counts its time from the
+ * grant, not from when it gets round to starting.
+ */
+export type LinkedinPace = { maxResultPages: number; maxJobPages: number; maxSeconds: number; deadlineAt: string };
 export type ReadRefusal =
   | { reason: "busy" }
   | { reason: "resting"; until: string; cause: RestCause }
@@ -286,7 +291,7 @@ function backedOffToday(today: SittingSummary[]) {
 function remaining(settings: LinkedinPacingSettings, input: PacingInput) {
   const { sitting, day } = limits(settings, linkedinRamping(settings, input));
   const spent = used(input.today);
-  const pace = {
+  const pace: Omit<LinkedinPace, "deadlineAt"> = {
     maxResultPages: Math.min(sitting.resultPages, day.resultPages - spent.resultPages),
     maxJobPages: Math.min(sitting.jobPages, day.jobPages - spent.jobPages),
     maxSeconds: Math.min(sitting.seconds, day.seconds - spent.seconds),
@@ -300,13 +305,42 @@ function leftUnread(sitting: SittingSummary | undefined) {
   return Boolean(sitting && ((sitting.leftJobPages ?? 0) > 0 || (sitting.leftSearches ?? 0) > 0));
 }
 
-/** Whole seconds from `now` to the real end of the owner's waking hours today; negative outside them. */
-function secondsLeftInWindow(settings: LinkedinPacingSettings, input: Pick<PacingInput, "now" | "timeZone">) {
-  const day = localDay(input.now, input.timeZone);
+const MINUTE_MS = 60_000;
+
+/** What the owner's clock shows at `instant`, as minutes after her midnight. */
+function localMinute(instant: number, timeZone: string) {
+  const shown = zonedDateParts(new Date(instant), timeZone);
+  return shown.hour * 60 + shown.minute;
+}
+
+/** How far the owner's clock is ahead of UTC in the minute `instant` falls in. */
+function zoneOffsetMs(instant: number, timeZone: string) {
+  const minute = Math.floor(instant / MINUTE_MS) * MINUTE_MS;
+  const shown = zonedDateParts(new Date(minute), timeZone);
+  return Date.parse(`${shown.date}T00:00:00Z`) + (shown.hour * 60 + shown.minute) * MINUTE_MS - minute;
+}
+
+function insideWakingHours(settings: LinkedinPacingSettings, instant: number, timeZone: string) {
+  const minute = localMinute(instant, timeZone);
+  return minute >= settings.windowStartMinute && minute < settings.windowEndMinute;
+}
+
+/**
+ * The first moment after `now` at which the owner's clock is outside her
+ * waking hours, or null when it already is. It goes by what her clock shows:
+ * on the day clocks go back an hour is shown twice, so the hours can end and
+ * begin again, and the end that counts is the next one.
+ */
+export function wakingHoursEnd(settings: LinkedinPacingSettings, input: Pick<PacingInput, "now" | "timeZone">) {
   const now = input.now.getTime();
-  const start = zonedMinuteToUtc(day, settings.windowStartMinute, input.timeZone).getTime();
-  const end = zonedMinuteToUtc(day, settings.windowEndMinute, input.timeZone).getTime();
-  return now >= start && now < end ? Math.floor((end - now) / 1_000) : -1;
+  if (!insideWakingHours(settings, now, input.timeZone)) return null;
+  // No clock change before the usual end: that end is the one.
+  const usual = zonedMinuteToUtc(localDay(input.now, input.timeZone), settings.windowEndMinute, input.timeZone).getTime();
+  if (usual > now && zoneOffsetMs(now, input.timeZone) === zoneOffsetMs(usual - MINUTE_MS, input.timeZone)) return new Date(usual);
+  // A clock change lies between: look minute by minute. A day and two hours covers any day.
+  let at = Math.floor(now / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
+  for (let tries = 0; tries < 26 * 60 && insideWakingHours(settings, at, input.timeZone); tries += 1) at += MINUTE_MS;
+  return new Date(at);
 }
 
 /** This month's readings have reached the ceiling the installation set. */
@@ -337,12 +371,16 @@ export function linkedinReadDecision(settings: LinkedinPacingSettings, input: Pa
   if (previous && sittingEnd(previous).getTime() + settings.sittingGapSeconds * 1_000 > input.now.getTime()) {
     return { allowed: false, reason: "read_recently", hours: Math.round(settings.sittingGapSeconds / 3_600) };
   }
+  const now = input.now.getTime();
+  const granted = (maxSeconds: number): ReadDecision => (
+    { allowed: true, pace: { ...pace, maxSeconds, deadlineAt: new Date(now + maxSeconds * 1_000).toISOString() } });
   if (purpose === "planned") {
-    const left = secondsLeftInWindow(settings, input);
+    const end = wakingHoursEnd(settings, input);
+    const left = end ? Math.floor((end.getTime() - now) / 1_000) : -1;
     if (left < MIN_SITTING_SECONDS) return { allowed: false, reason: "outside_hours" };
-    return { allowed: true, pace: { ...pace, maxSeconds: Math.min(pace.maxSeconds, left) } };
+    return granted(Math.min(pace.maxSeconds, left));
   }
-  return { allowed: true, pace };
+  return granted(pace.maxSeconds);
 }
 
 /**
@@ -436,6 +474,28 @@ export function restAfterRefusal(settings: LinkedinPacingSettings, now: Date): {
 const STOP_REASONS = ["finished", "page_allowance", "job_allowance", "time_allowance", "source_backoff", "authentication_required",
   "connection_refused", "configuration_required", "browser_unavailable", "app_api_error", "cancelled", "lease_expired", "not_reported"] as const;
 
+/** The troubles that end a reading at a sign-in stop, and those that end it at a back-off. */
+const SIGN_IN_TROUBLES: readonly string[] = ["challenge", "different_account", "signed_out"];
+const BACK_OFF_TROUBLES: readonly string[] = ["refused", "slow", "errors"];
+
+/**
+ * How a reading ended and what trouble it met, as a pair that fits. A sign-in
+ * stop goes with a check, another account or a sign-out; a back-off with a
+ * refusal, slow answers or errors; any other ending with no trouble. Where the
+ * worker's two words do not fit, or one is missing or is not a word at all,
+ * the more careful reading wins: a named trouble makes the ending its kind of
+ * stop, and a stop with no fitting trouble counts as the worst of its kind (a
+ * check, a refusal).
+ */
+export function readingEnding(stop: unknown, named: unknown): { stopReason: string; trouble: LinkedinTrouble | null } {
+  const stopReason = typeof stop === "string" && (STOP_REASONS as readonly string[]).includes(stop) ? stop : "not_reported";
+  const trouble = typeof named === "string" && (LINKEDIN_TROUBLES as readonly string[]).includes(named) ? named as LinkedinTrouble : null;
+  if (stopReason === "authentication_required") return { stopReason, trouble: trouble && SIGN_IN_TROUBLES.includes(trouble) ? trouble : "challenge" };
+  if (stopReason === "source_backoff") return { stopReason, trouble: trouble && BACK_OFF_TROUBLES.includes(trouble) ? trouble : "refused" };
+  if (trouble) return { stopReason: SIGN_IN_TROUBLES.includes(trouble) ? "authentication_required" : "source_backoff", trouble };
+  return { stopReason, trouble: null };
+}
+
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -467,6 +527,9 @@ export type SittingRecord = {
   /** Megabytes and US dollars the browser provider reported for this reading; null when they never arrived. */
   trafficMb: number | null;
   costUsd: number | null;
+  /** Whether the reading started a browser, and whether the worker confirmed it stopped; null when the worker did not say. */
+  browserOpened: boolean | null;
+  browserClosed: boolean | null;
   /** The task attempt the app stamped on the record when it stored it; null on a record as a worker sent it. */
   attempt: number | null;
   /** The numbers kept with the sitting. Never page content, an address, or an account name. */
@@ -495,14 +558,18 @@ function amount(value: unknown, maximum: number) {
 
 /**
  * Megabytes and dollars for one reading, from the usage the browser provider
- * reported when the browser stopped. A reading that started no browser cost
- * nothing; one whose figures are missing or unreadable has no known cost.
+ * reported when the browser stopped. A reading costs nothing only when its
+ * worker says so: it started no browser, or it used the operator's own local
+ * browser. Otherwise the cost is known once the provider confirmed the stop
+ * and named its figures; a browser that was started and has no such figures
+ * (its stop was not confirmed, say) has no known cost, which is never counted
+ * as nothing.
  */
-export function readingCost(usage: unknown): { trafficMb: number | null; costUsd: number | null } {
+export function readingCost(usage: unknown, reading: { browserOpened: boolean | null; local: boolean }): { trafficMb: number | null; costUsd: number | null } {
+  if (reading.browserOpened === false || reading.local) return { trafficMb: 0, costUsd: 0 };
   const source = object(usage);
-  if (!source || typeof source.id !== "string" || !source.id) return { trafficMb: 0, costUsd: 0 };
   // Figures are final only once the provider confirmed the browser stopped.
-  if (source.status !== "stopped") return { trafficMb: null, costUsd: null };
+  if (!source || typeof source.id !== "string" || !source.id || source.status !== "stopped") return { trafficMb: null, costUsd: null };
   const browser = amount(source.browserCost, 1_000), traffic = amount(source.proxyCost, 1_000), megabytes = amount(source.proxyUsedMb, 1_000_000);
   return {
     trafficMb: megabytes === null ? null : Math.round(megabytes * 1_000) / 1_000,
@@ -518,8 +585,9 @@ export function readingCost(usage: unknown): { trafficMb: number | null; costUsd
 export function sittingRecord(pace: unknown): SittingRecord | null {
   const source = object(pace);
   if (!source || source.schemaVersion !== 1) return null;
-  const stopReason = (STOP_REASONS as readonly string[]).includes(String(source.stopReason)) ? String(source.stopReason) : "not_reported";
-  const trouble = (LINKEDIN_TROUBLES as readonly string[]).includes(String(source.trouble)) ? source.trouble as LinkedinTrouble : null;
+  const { stopReason, trouble } = readingEnding(source.stopReason, source.trouble);
+  const browserOpened = typeof source.browserOpened === "boolean" ? source.browserOpened : null;
+  const browserClosed = typeof source.browserClosed === "boolean" ? source.browserClosed : null;
   const left = object(source.left);
   const connection = object(source.connection);
   const browser = object(source.browser);
@@ -538,10 +606,11 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
     leftJobPages: count(left?.jobPages), leftSearches: count(left?.searches, 1_000),
     connectionCountry: country,
     trafficMb: amount(source.trafficMb, 1_000_000), costUsd: amount(source.costUsd, 1_000),
+    browserOpened, browserClosed,
     attempt: attempt && attempt >= 1 ? attempt : null,
     record: {
       schemaVersion: 1,
-      resultPages, jobPages, seconds, stopReason, trouble,
+      resultPages, jobPages, seconds, stopReason, trouble, browserOpened, browserClosed,
       jobsFromList: count(source.jobsFromList, 1_000), jobsByAddress: count(source.jobsByAddress, 1_000),
       allowance: numbers(source.allowance, ["resultPages", "jobPages", "seconds"]),
       left: numbers(source.left, ["jobPages", "searches"]),
@@ -560,6 +629,8 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
   };
 }
 
+const PACE_HOLDERS = ["linkedin_collection", "linkedin_collection_result"] as const;
+
 /**
  * The record of one reading as the app stores it: the worker's numbers reduced
  * to the known ones, the megabytes and dollars the provider reported for its
@@ -568,12 +639,35 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
  */
 export function storedPace(collection: unknown, attempt: number): Record<string, unknown> | null {
   const source = object(collection);
-  const reduced = sittingRecord(source?.pace);
+  const sent = object(source?.pace);
+  // A record the app already stamped for another attempt is that attempt's
+  // reading coming back (a worker repeating the checkpoint it was handed), not
+  // a reading of this one.
+  if (sent && "attempt" in sent && sent.attempt !== attempt) return null;
+  const reduced = sittingRecord(sent);
   if (!reduced) return null;
-  return { ...reduced.record, attempt, ...readingCost(source?.browser_usage) };
+  const local = object(reduced.record.connection)?.mode === "local";
+  return { ...reduced.record, attempt, ...readingCost(source?.browser_usage, { browserOpened: reduced.browserOpened, local }) };
 }
 
-const PACE_HOLDERS = ["linkedin_collection", "linkedin_collection_result"] as const;
+/**
+ * A checkpoint as it is handed to the worker that takes the task up again:
+ * without the reading record of the attempt before, which is on the reading's
+ * own row and is nothing the new attempt did.
+ */
+export function withoutStoredPace<T extends Record<string, unknown>>(value: T): T {
+  const strip = (holder: Record<string, unknown>) => {
+    const { pace: _pace, ...rest } = holder;
+    void _pace;
+    return rest;
+  };
+  let next: Record<string, unknown> = "pace" in value ? strip(value) : value;
+  for (const key of PACE_HOLDERS) {
+    const inner = object(next[key]);
+    if (inner && "pace" in inner) next = { ...next, [key]: strip(inner) };
+  }
+  return next as T;
+}
 
 /**
  * What a worker sent (a result or a checkpoint) with every copy of its reading

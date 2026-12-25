@@ -11,6 +11,7 @@ import {
   localDay,
   nextLinkedinReadTime,
   paceFromTask,
+  readingEnding,
   restAfterRefusal,
   restAfterSignIn,
   type LinkedinPace,
@@ -37,16 +38,22 @@ type TaskRef = { id: string; attemptCount: number };
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 /**
- * A reading that ended without its worker's report may have left its browser
- * running. The worker gives the hosted browser the reading's time plus a few
- * minutes; until that has passed, the profile counts as in use.
+ * A reading whose worker did not confirm that its browser stopped may have
+ * left it running: the reading ended without a report, or the report says the
+ * stop was not confirmed. The worker gives the hosted browser the reading's
+ * time plus a few minutes; until that has passed, the profile counts as in use.
  */
 const UNCONFIRMED_BROWSER_GRACE_SECONDS = 6 * 60;
 
 /**
- * One reading at a time, whoever asks: a worker's claim and the planner take
- * this lock before they look at the record, and hold it to the end of their
- * transaction. It is taken after any task row lock and before the connection row.
+ * One reading at a time, whoever asks. Whatever decides, starts or ends a
+ * reading holds this lock to the end of its transaction: a worker's claim, the
+ * planner, the end of a reading (its report, failure, wait, cancellation or
+ * expired lease), a worker's word of trouble and a finished sign-in. The order
+ * is always the same, so none of them can wait on another in a circle: a task
+ * row first (when the transaction locks one), then this lock, then the reading
+ * rows and the connection row. No transaction asks for this lock after it has
+ * written a reading row or the connection row.
  */
 export async function lockLinkedinReading(tx: Tx) {
   // Readings and sign-ins share one browser profile, so both take this lock
@@ -69,18 +76,23 @@ function summary(row: Session): SittingSummary {
   };
 }
 
+const TROUBLE_STOPS: readonly string[] = ["authentication_required", "source_backoff"];
+
 /**
  * Ends one sitting. Trouble the worker recorded while it was reading stands,
- * whatever it or its cleanup said afterwards; without the worker's own word a
- * sign-in stop counts as a check and a back-off as a refusal, the worse of
- * each. A refusal starts a rest. Without numbers the sitting counts as its
- * whole allowance.
+ * whatever it or its cleanup said afterwards; otherwise the worker's final
+ * record says how the reading ended, and without one, how the task ended.
+ * Without the worker's own word a sign-in stop counts as a check and a
+ * back-off as a refusal, the worse of each. A refusal starts a rest, once.
+ * Without numbers the sitting counts as its whole allowance, and the browser
+ * counts as closed only if the worker said it confirmed that, or that it
+ * started none.
  */
 async function settleSession(tx: Tx, session: Session, outcome: { record: SittingRecord | null; fallbackStop: string; endedAt: Date }, now: Date, settings: LinkedinPacingSettings) {
   const { record } = outcome;
-  const stopReason = session.stopReason ?? record?.stopReason ?? outcome.fallbackStop;
-  const trouble = session.trouble ?? record?.trouble
-    ?? (stopReason === "authentication_required" ? "challenge" : stopReason === "source_backoff" ? "refused" : null);
+  const toldAlready = session.stopReason !== null && TROUBLE_STOPS.includes(session.stopReason);
+  const { stopReason, trouble } = toldAlready ? readingEnding(session.stopReason, session.trouble)
+    : record ? readingEnding(record.stopReason, record.trouble) : readingEnding(outcome.fallbackStop, null);
   await tx.update(linkedinReadSessions).set({
     endedAt: outcome.endedAt,
     resultPages: record?.resultPages ?? null, jobPages: record?.jobPages ?? null, seconds: record?.seconds ?? null,
@@ -88,12 +100,13 @@ async function settleSession(tx: Tx, session: Session, outcome: { record: Sittin
     leftJobPages: record?.leftJobPages ?? null, leftSearches: record?.leftSearches ?? null,
     connectionCountry: record?.connectionCountry ?? null,
     trafficMb: record?.trafficMb ?? null, costUsd: record?.costUsd ?? null,
+    // A reading that started no browser has none to close.
+    browserClosed: record?.browserOpened === false ? true : record?.browserClosed ?? null,
     record: record?.record ?? null,
   }).where(eq(linkedinReadSessions.id, session.id));
   // The rest for a refusal starts once: at the worker's first word of it, or here.
-  const restStarted = session.stopReason === "source_backoff" && (session.trouble ?? "refused") === "refused";
-  if (stopReason === "source_backoff" && trouble === "refused" && !restStarted) await startRefusalRest(tx, now, settings);
-  return { stopReason, trouble };
+  if (!toldAlready && stopReason === "source_backoff" && trouble === "refused") await startRefusalRest(tx, now, settings);
+  return { stopReason, trouble, toldAlready };
 }
 
 /** LinkedIn refused a page: nothing is read for the configured days. A longer rest already running is never shortened. */
@@ -127,20 +140,22 @@ async function closeAbandonedSessions(tx: Tx, now: Date, settings: LinkedinPacin
 
 /**
  * Whether the browser profile is in use or may be: a reading is running, or
- * one ended without its worker's report and its browser may not have closed.
- * Take `lockLinkedinReading` first.
+ * one ended and its worker did not confirm that its browser stopped (it sent
+ * no report, or its report says the stop was not confirmed). Such a browser
+ * can run until the reading's time is up and a little longer, whatever else
+ * the worker reported. Take `lockLinkedinReading` first.
  */
 export async function readingHoldsProfile(tx: Tx, now: Date, settings: LinkedinPacingSettings = linkedinPacingSettings()) {
   await closeAbandonedSessions(tx, now, settings);
   const [held] = await tx.select({ id: linkedinReadSessions.id }).from(linkedinReadSessions).where(sql`${linkedinReadSessions.endedAt} is null
-    or (${linkedinReadSessions.record} is null and ${linkedinReadSessions.startedAt} + make_interval(secs => ${linkedinReadSessions.allowedSeconds} + ${UNCONFIRMED_BROWSER_GRACE_SECONDS}) > ${now.toISOString()}::timestamptz)`).limit(1);
+    or (${linkedinReadSessions.browserClosed} is not true and ${linkedinReadSessions.startedAt} + make_interval(secs => ${linkedinReadSessions.allowedSeconds} + ${UNCONFIRMED_BROWSER_GRACE_SECONDS}) > ${now.toISOString()}::timestamptz)`).limit(1);
   return Boolean(held);
 }
 
 /** Everything the rules need to decide about a reading at `now`. Queries run one at a time, as the driver needs inside a transaction. */
 export async function readPacingInput(
   tx: Tx,
-  connection: Pick<Connection, "connectedAt" | "restUntil" | "restCause" | "signinTaskId" | "signinOutcome" | "signinCleanupUntil"> | null,
+  connection: Pick<Connection, "connectedAt" | "restUntil" | "restCause" | "signinTaskId" | "signinOutcome" | "signinCleanupUntil" | "signinBrowserUntil"> | null,
   now: Date,
   settings: LinkedinPacingSettings = linkedinPacingSettings(),
 ): Promise<PacingInput> {
@@ -149,13 +164,19 @@ export async function readPacingInput(
   const day = localDay(now, timeZone);
   const today = await tx.select().from(linkedinReadSessions).where(eq(linkedinReadSessions.localDate, day)).orderBy(asc(linkedinReadSessions.startedAt));
   const [earlier] = await tx.select().from(linkedinReadSessions).where(lt(linkedinReadSessions.localDate, day)).orderBy(desc(linkedinReadSessions.startedAt)).limit(1);
-  // This calendar month's spending. A reading whose cost never arrived counts as a cautious fixed amount.
-  const [month] = await tx.select({ spent: sql<number>`coalesce(sum(coalesce(${linkedinReadSessions.costUsd}, ${LINKEDIN_UNREPORTED_READING_USD})), 0)::float8` })
+  // This calendar month's spending, added up in whole ten-thousandths of a
+  // dollar (the precision costs are recorded at), so ten readings of ten cents
+  // are exactly one dollar. A reading whose cost never arrived counts as a
+  // cautious fixed amount.
+  const [month] = await tx.select({ spent: sql<string>`coalesce(sum(round(coalesce(${linkedinReadSessions.costUsd}, ${LINKEDIN_UNREPORTED_READING_USD}::float8)::numeric * 10000)), 0)::bigint` })
     .from(linkedinReadSessions).where(and(gte(linkedinReadSessions.localDate, `${day.slice(0, 8)}01`), lt(linkedinReadSessions.localDate, firstDayOfNextMonth(day))));
   // A sign-in uses the same browser profile as a reading, so the two never
   // overlap: not while a sign-in is queued or open, and not while its browser
-  // may still be closing.
-  let signingIn = Boolean(connection?.signinCleanupUntil && connection.signinCleanupUntil > now);
+  // may still be running. An owner Cancel lets a new sign-in start sooner (its
+  // worker stops what the cancelled one left), but a reading stops nothing, so
+  // it waits for the time the cancelled sign-in's browser was given.
+  let signingIn = Boolean((connection?.signinCleanupUntil && connection.signinCleanupUntil > now)
+    || (connection?.signinBrowserUntil && connection.signinBrowserUntil > now));
   if (!signingIn && connection?.signinTaskId && connection.signinOutcome === null) {
     const [signin] = await tx.select({ status: agentTasks.status }).from(agentTasks).where(eq(agentTasks.id, connection.signinTaskId)).limit(1);
     signingIn = signin?.status === "queued" || signin?.status === "running";
@@ -168,7 +189,7 @@ export async function readPacingInput(
     today: today.map(summary),
     lastBeforeToday: earlier ? summary(earlier) : null,
     open: reading || signingIn,
-    monthSpentUsd: Number(month?.spent ?? 0),
+    monthSpentUsd: Number(month?.spent ?? 0) / 10_000,
   };
 }
 
@@ -210,10 +231,38 @@ export async function closeLinkedinSession(
   const [session] = await tx.select().from(linkedinReadSessions)
     .where(and(eq(linkedinReadSessions.taskId, task.id), eq(linkedinReadSessions.attempt, task.attemptCount), isNull(linkedinReadSessions.endedAt)))
     .for("update").limit(1);
-  if (!session) return null;
-  const settled = await settleSession(tx, session, { record: paceFromTask(outcome.result, outcome.checkpoint, task.attemptCount), fallbackStop: outcome.fallbackStop, endedAt: now }, now, settings);
+  const record = paceFromTask(outcome.result, outcome.checkpoint, task.attemptCount);
+  if (!session) {
+    // The reading's record arrived earlier (a search with other sources sends
+    // it before they start). Trouble that a later report names still counts.
+    if (!record || !TROUBLE_STOPS.includes(record.stopReason) || !record.trouble) return null;
+    const first = await markSessionTrouble(tx, task, record.stopReason as "authentication_required" | "source_backoff", record.trouble, now, settings);
+    return first ? { stopReason: record.stopReason, trouble: record.trouble, toldAlready: false } : null;
+  }
+  const settled = await settleSession(tx, session, { record, fallbackStop: outcome.fallbackStop, endedAt: now }, now, settings);
   await tx.update(linkedinConnection).set({ nextReadAt: null, updatedAt: now }).where(eq(linkedinConnection.id, WORKSPACE_ID));
   return settled;
+}
+
+/**
+ * The finished readings of these tasks, oldest first within each task: one per
+ * attempt that read LinkedIn, with the numbers on its own row. The operator's
+ * task list shows them, so a reading stays visible after its task is taken up again.
+ */
+export async function finishedLinkedinReadings(tx: Tx, taskIds: readonly string[]) {
+  const byTask: Record<string, Array<{ attempt: number; resultPages: number | null; jobPages: number | null; seconds: number | null; trafficMb: number | null; costUsd: number | null }>> = {};
+  if (!taskIds.length) return byTask;
+  const rows = await tx.select({
+    taskId: linkedinReadSessions.taskId, attempt: linkedinReadSessions.attempt,
+    resultPages: linkedinReadSessions.resultPages, jobPages: linkedinReadSessions.jobPages, seconds: linkedinReadSessions.seconds,
+    trafficMb: linkedinReadSessions.trafficMb, costUsd: linkedinReadSessions.costUsd,
+  }).from(linkedinReadSessions)
+    .where(and(inArray(linkedinReadSessions.taskId, [...taskIds]), sql`${linkedinReadSessions.endedAt} is not null`))
+    .orderBy(asc(linkedinReadSessions.attempt));
+  for (const { taskId, ...reading } of rows) {
+    if (taskId) (byTask[taskId] ??= []).push(reading);
+  }
+  return byTask;
 }
 
 /**
@@ -225,13 +274,21 @@ export async function closeLinkedinSession(
  * afterwards. The first trouble recorded stands.
  */
 export async function markSessionTrouble(tx: Tx, task: TaskRef, stop: "authentication_required" | "source_backoff", trouble: LinkedinTrouble | null, now: Date, settings: LinkedinPacingSettings = linkedinPacingSettings()) {
-  const [session] = await tx.update(linkedinReadSessions).set({
-    stopReason: sql`coalesce(${linkedinReadSessions.stopReason}, ${stop})`,
-    ...(trouble ? { trouble: sql`coalesce(${linkedinReadSessions.trouble}, ${trouble})` } : {}),
-  }).where(and(eq(linkedinReadSessions.taskId, task.id), eq(linkedinReadSessions.attempt, task.attemptCount), isNull(linkedinReadSessions.endedAt)))
-    .returning({ stopReason: linkedinReadSessions.stopReason, trouble: linkedinReadSessions.trouble });
-  // With no word on what kind of back-off it was, it counts as a refusal.
-  if (session?.stopReason === "source_backoff" && (session.trouble ?? "refused") === "refused") await startRefusalRest(tx, now, settings);
+  // With no word on what kind it was, a sign-in stop counts as a check and a
+  // back-off as a refusal; that is written down now, so a later word cannot
+  // make it milder.
+  const ending = readingEnding(stop, trouble);
+  // Only the first word of trouble changes anything, in one step: the row is
+  // marked only while it carries no trouble, so a repeat of the same call, or a
+  // second kind of trouble, marks nothing and starts nothing. A reading whose
+  // report already arrived is marked too: trouble seen as the browser closed
+  // still counts.
+  const [first] = await tx.update(linkedinReadSessions).set({ stopReason: ending.stopReason, trouble: ending.trouble })
+    .where(and(eq(linkedinReadSessions.taskId, task.id), eq(linkedinReadSessions.attempt, task.attemptCount),
+      sql`(${linkedinReadSessions.stopReason} is null or ${linkedinReadSessions.stopReason} not in ('authentication_required', 'source_backoff'))`))
+    .returning({ id: linkedinReadSessions.id });
+  if (first && ending.stopReason === "source_backoff" && ending.trouble === "refused") await startRefusalRest(tx, now, settings);
+  return Boolean(first);
 }
 
 /**

@@ -22,6 +22,29 @@ describe('partial task UI temporary browser fixture', () => {
     expect(html).toContain('Backfill: 0/1 lanes touched · 1 untouched · 5 details pending');
   });
 
+  it('shows each LinkedIn reading of a search, and names the first pass by its real length', () => {
+    const date = new Date('2026-12-20T10:00:00Z');
+    const id = '33333333-3333-4333-8333-333333333333';
+    const track = { lanes: [{ touched_in_run: true }, { touched_in_run: false }], pending_detail_count: 3, backlog_pending_detail_count: 0 };
+    const task = { id, kind: 'search', executor: 'codex', status: 'succeeded', attemptCount: 2, maxAttempts: 3, checkpoint: {}, result: { status: 'partial', summary: 'Synthetic result.', linkedin_coverage: { complete: false, phase: 'bootstrap_30d', backfill: { ...track, lookback_seconds_at_start: 14 * 86_400 }, fresh: { ...track, pending_detail_count: 1 } } }, createdAt: date, updatedAt: date, availableAt: date, startedAt: date, completedAt: date, requestId: null, snapshotId: null, parentTaskId: null, resultHash: null, claimedBy: 'synthetic-worker', leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null, dedupeKey: 'fixture-readings', payload: {} } as AgentTaskRecord;
+    const readings = { [id]: [
+      { attempt: 1, resultPages: 1, jobPages: 0, seconds: 42, trafficMb: 1.2, costUsd: 0.02 },
+      { attempt: 2, resultPages: null, jobPages: null, seconds: null, trafficMb: null, costUsd: null },
+    ] };
+    const html = renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" linkedinReadings={readings} />);
+    // A task that was taken up again keeps the reading of its earlier attempt on show.
+    expect(html).toContain('LinkedIn reading (attempt 1): 1 result page, 0 job pages, under 1 min, 1.2 MB, $0.02.');
+    expect(html).toContain('LinkedIn reading (attempt 2): no report from the worker; counted as its whole allowance.');
+    // The first pass is named by the days it covers, and its early look for new roles is listed beside it.
+    expect(html).toContain('Initial search, past 14 days: 1/2 lanes touched · 1 untouched · 3 details pending');
+    expect(html).toContain('New roles: 1/2 lanes touched · 1 untouched · 1 details pending');
+    expect(html).not.toContain('Initial 30 days');
+    // One reading needs no attempt number; a search with none shows no line.
+    const one = renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" linkedinReadings={{ [id]: readings[id].slice(0, 1) }} />);
+    expect(one).toContain('LinkedIn reading: 1 result page, 0 job pages, under 1 min, 1.2 MB, $0.02.');
+    expect(renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" />)).not.toContain('LinkedIn reading');
+  });
+
   it('offers no retry for a search review task once its review is closed', () => {
     const date = new Date('2026-12-20T09:00:00Z');
     const taskId = '77777777-7777-4777-8777-777777777777';

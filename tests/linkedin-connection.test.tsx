@@ -73,8 +73,11 @@ describe("LinkedIn card state", () => {
     expect(state(null)).toEqual({ kind: "not_connected", attemptFailed: false });
     expect(state(row({ signinTaskId: TASK, signinExpiresAt: minutes(30) }), { ...running, status: "queued", leaseExpiresAt: null })).toEqual({ kind: "opening", taskId: TASK });
     expect(state(row({ signinTaskId: TASK, signinLiveUrl: LINK, signinReadyAt: now, signinExpiresAt: minutes(30) }), running)).toMatchObject({ kind: "ready", liveUrl: LINK });
-    expect(state(row({ status: "connected", accountName: "Alex Morgan" }), null, minutes(-60))).toMatchObject({ kind: "connected", accountName: "Alex Morgan" });
+    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" }), null, minutes(-60))).toMatchObject({ kind: "connected", accountName: "Alex Morgan" });
     expect(state(row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60) }))).toMatchObject({ kind: "signed_out" });
+    // Connected by a sign-in from before readings were paced: nothing says which connection it used, so she is asked to sign in again.
+    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinConnection: null }))).toEqual({ kind: "signed_out", signedOutAt: null, attemptFailed: false });
+    expect(state(row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ kind: "signed_out" });
     expect(state(row({ signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) }))).toMatchObject({ kind: "window_closed" });
     expect(state(row({ signinTaskId: TASK, signinOutcome: "failed" }))).toEqual({ kind: "not_connected", attemptFailed: true });
   });
@@ -85,7 +88,7 @@ describe("LinkedIn card state", () => {
   });
 
   it("keeps a connected account when a switch attempt timed out", () => {
-    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) })).kind).toBe("connected");
+    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz", signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) })).kind).toBe("connected");
   });
 
   it("ends a session whose task stopped or whose window passed", () => {
@@ -108,13 +111,17 @@ describe("LinkedIn card state", () => {
 
 describe("searches and the LinkedIn connection", () => {
   it("reads LinkedIn only while connected, and names the account to expect", () => {
-    expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan" })))
+    expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" })))
       .toEqual({ sources: ["linkedin", "public"], skipped: null, expectedName: "Alex Morgan", connectedAt: null });
     const connectedAt = new Date("2026-11-30T08:00:00Z");
-    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan", connectedAt }).connectedAt).toBe(connectedAt.toISOString());
+    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan", signinConnection: "zz", connectedAt }).connectedAt).toBe(connectedAt.toISOString());
     expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "signed_out", accountName: "Alex Morgan" })))
       .toEqual({ sources: ["public"], skipped: "signed_out", expectedName: null, connectedAt: null });
     expect(linkedinSearchAdmission(["linkedin", "public"], null)).toEqual({ sources: ["public"], skipped: "not_connected", expectedName: null, connectedAt: null });
+    // A sign-in from before readings were paced names no connection: it is treated as signed out, and its account is not read.
+    expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan", signinConnection: null })))
+      .toEqual({ sources: ["public"], skipped: "signed_out", expectedName: null, connectedAt: null });
+    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan" }).skipped).toBe("signed_out");
     expect(linkedinSearchAdmission(["linkedin"], row({ status: "signed_out" })).sources).toEqual([]);
     expect(linkedinSearchAdmission(["public"], null)).toEqual({ sources: ["public"], skipped: null, expectedName: null, connectedAt: null });
     // A retry starts again from the sources the search asked for.
@@ -131,7 +138,7 @@ describe("searches and the LinkedIn connection", () => {
       const kept = sourcelessSearchPayload(stored, admission.skipped!);
       expect(kept).toEqual({ purpose: "search_now", sources: ["linkedin"], execution: { sources: ["linkedin"], maxPages: 5 }, requestedSources: ["linkedin"], linkedinSkipped: skipped });
       // A retry starts from what it asked for: LinkedIn again once connected, cancelled again while it is not.
-      expect(linkedinSearchAdmission(requestedSearchSources(kept), row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ sources: ["linkedin"], skipped: null, expectedName: "Alex Morgan" });
+      expect(linkedinSearchAdmission(requestedSearchSources(kept), row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" }))).toMatchObject({ sources: ["linkedin"], skipped: null, expectedName: "Alex Morgan" });
       expect(linkedinSearchAdmission(requestedSearchSources(kept), connection)).toMatchObject({ sources: [], skipped });
     }
     // An owner Retry drops the old reason and keeps what the search asked for and its spend so far.

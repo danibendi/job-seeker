@@ -17,11 +17,10 @@ describe("durable collection continuation", () => {
     expect(linkedinContinuesLater({ linkedin_continuation: { resume: false, reason: "source_gap" } })).toBe(false);
     expect(linkedinContinuesLater(null)).toBe(false);
   });
-  it("stops after completion, policy change, uncertain cleanup, or a source gap", () => {
+  it("stops after completion, policy change, or a source gap", () => {
     for (const mutate of [
       (x: ReturnType<typeof example>) => { x.coverage.complete = true; },
       (x: ReturnType<typeof example>) => { x.currentPolicyHash = "changed"; },
-      (x: ReturnType<typeof example>) => { x.result.browser_usage.status = "active"; },
       (x: ReturnType<typeof example>) => { x.result.provider_blocked = true; },
       (x: ReturnType<typeof example>) => { x.coverage.gaps[0].reason = "authentication_required"; },
     ]) {
@@ -56,17 +55,45 @@ describe("durable collection continuation", () => {
     value.result.resume_required = false;
     expect(linkedinContinuation(value)).toMatchObject({ reason: "no_resumable_progress" });
   });
-  it("uses the daily cash ceiling and refuses unconfirmed cost", () => {
+  it("says the next reading carries on whatever this task's own browser figures are", () => {
+    // What a reading left is read by a later reading, never by this task again.
+    // So that does not depend on this task's browser: one that used the
+    // operator's own local browser has no provider figures at all...
+    const local = example();
+    (local.result as Record<string, unknown>).browser_usage = {};
+    (local.result as Record<string, unknown>).pace = { schemaVersion: 1, attempt: 1, stopReason: "job_allowance", left: { jobPages: 6, searches: 1 } };
+    local.coverage.gaps = [];
+    expect(linkedinContinuation(local)).toMatchObject({ resume: false, reason: "next_sitting", browserSpendUsd: null });
+    expect(linkedinContinuesLater({ linkedin_continuation: linkedinContinuation(local) })).toBe(true);
+    // ...one whose hosted browser did not confirm it stopped has none that are final...
+    const unconfirmed = example();
+    unconfirmed.result.browser_usage.status = "active";
+    expect(linkedinContinuation(unconfirmed)).toMatchObject({ resume: false, reason: "next_sitting" });
+    // ...and one that spent more than the task's own browser figure still left work for the next reading.
+    const spent = example();
+    spent.payload.browserSpendUsd = 1.95;
+    expect(linkedinContinuation(spent)).toMatchObject({ resume: false, reason: "next_sitting", browserBudgetUsd: 2 });
+  });
+  it("names the task's browser figures only when no reading is waiting to carry on", () => {
     const value = example();
     value.coverage = { ...value.coverage, phase: "daily_1d", fresh: value.coverage.backfill } as typeof value.coverage;
     // A search queued with the earlier ceiling keeps the figure stored with it.
     (value.payload as Record<string, unknown>).browserBudgetsUsd = { daily_1d: 0.10 };
-    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_budget", browserBudgetUsd: 0.10 });
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "next_sitting", browserBudgetUsd: 0.10 });
     delete (value.payload as Record<string, unknown>).browserBudgetsUsd;
     expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "next_sitting", browserBudgetUsd: 2 });
+    // Nothing was left that a reading could resume: the figures are what is said.
+    value.result.resume_required = false;
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "no_resumable_progress", browserBudgetUsd: 2 });
     value.payload.browserSpendUsd = 1.95;
     expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_budget", browserBudgetUsd: 2 });
+    (value.payload as Record<string, unknown>).browserBudgetsUsd = { daily_1d: 0.10 };
+    value.payload.browserSpendUsd = 0.05;
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_budget", browserBudgetUsd: 0.10 });
     value.result.browser_usage.proxyCost = "";
+    expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_usage_unconfirmed" });
+    value.result.browser_usage.proxyCost = "0.09";
+    value.result.browser_usage.status = "active";
     expect(linkedinContinuation(value)).toMatchObject({ resume: false, reason: "browser_usage_unconfirmed" });
   });
 });
