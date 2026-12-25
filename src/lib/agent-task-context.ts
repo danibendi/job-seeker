@@ -57,27 +57,44 @@ function plainRecord(value: unknown) {
 /**
  * A search payload as a model sees it. `sources` and `execution.sources` name
  * only the active sources. What the search first asked for (`requestedSources`)
- * and why LinkedIn was skipped (`linkedinSkipped`) are left out, and so is the
- * LinkedIn account when the model does not read LinkedIn: a model told that
- * LinkedIn was wanted may go and look for it. The stored payload, which the
- * worker claims and retries from, keeps every field. Other kinds are unchanged.
+ * is always left out, and so is every top-level key whose name starts with
+ * `linkedin` (why LinkedIn was skipped, the account, and any later LinkedIn
+ * field) unless the model reads LinkedIn: a model told that LinkedIn was wanted
+ * may go and look for it. The stored payload, which the worker claims and
+ * retries from, keeps every field. Other kinds are unchanged.
  */
 export function modelPayloadView(task: TaskContextInput, payload: Record<string, unknown>) {
   if (task.kind !== "search") return payload;
   const active = modelSearchSources(task);
-  const { requestedSources: _requested, linkedinSkipped: _skipped, linkedinAccount, ...view } = payload;
-  void _requested; void _skipped;
-  const visible: Record<string, unknown> = linkedinActiveForModel(task) && linkedinAccount !== undefined ? { ...view, linkedinAccount } : view;
+  const keepLinkedin = linkedinActiveForModel(task);
+  const visible = Object.fromEntries(Object.entries(payload).filter(([key]) => key !== "requestedSources" && (keepLinkedin || !key.startsWith("linkedin"))));
   if (Array.isArray(visible.sources)) visible.sources = [...active];
   const execution = plainRecord(visible.execution);
   if (execution && Array.isArray(execution.sources)) visible.execution = { ...execution, sources: [...active] };
   return visible;
 }
 
-/** The task as a model sees it: its payload through `modelPayloadView`. */
+const EARLIER_LINKEDIN_CHECKPOINT_KEYS = new Set(["linkedin_collection", "linkedin_collection_result"]);
+
+/**
+ * A search checkpoint as a model sees it. When LinkedIn is not active for the
+ * model and no LinkedIn stage is recorded for the current attempt, an earlier
+ * attempt's `linkedin_collection` and `linkedin_collection_result` are left
+ * out. Everything else stays, and so do those keys when the stage ran for this
+ * attempt: the public stage that follows it needs them. Other kinds are unchanged.
+ */
+export function modelCheckpointView(task: TaskContextInput, checkpoint: Record<string, unknown>) {
+  if (task.kind !== "search" || linkedinActiveForModel(task)) return checkpoint;
+  if (plainRecord(checkpoint.linkedin_collection)?.attempt === task.attemptCount) return checkpoint;
+  if (![...EARLIER_LINKEDIN_CHECKPOINT_KEYS].some((key) => key in checkpoint)) return checkpoint;
+  return Object.fromEntries(Object.entries(checkpoint).filter(([key]) => !EARLIER_LINKEDIN_CHECKPOINT_KEYS.has(key)));
+}
+
+/** The task as a model sees it: its payload and checkpoint through the model views. */
 export function modelTaskView<T extends TaskContextInput>(task: T): T {
   const payload = modelPayloadView(task, task.payload);
-  return payload === task.payload ? task : { ...task, payload };
+  const checkpoint = task.checkpoint ? modelCheckpointView(task, task.checkpoint) : task.checkpoint;
+  return payload === task.payload && checkpoint === task.checkpoint ? task : { ...task, payload, checkpoint };
 }
 
 /** The search's stored request as a model sees it: its payload names the same active sources as the task. */

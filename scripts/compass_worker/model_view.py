@@ -3,7 +3,7 @@
 The worker itself keeps the whole claimed payload: retries and its own routing
 start from ``requestedSources``. A model sees only the sources active for this
 run, so it is never told that LinkedIn was wanted when LinkedIn is not one of
-them. The same rule lives in ``src/lib/agent-task-context.ts`` for the task
+them, neither by the payload nor by an earlier attempt's checkpoint. The same rule lives in ``src/lib/agent-task-context.ts`` for the task
 context the app serves to a model.
 """
 
@@ -53,17 +53,19 @@ def model_payload(task: Mapping[str, Any]) -> Any:
     """A search payload as a model sees it; other kinds are returned unchanged.
 
     ``sources`` and ``execution.sources`` name only the active sources.
-    ``requestedSources`` and ``linkedinSkipped`` are left out, and so is
-    ``linkedinAccount`` when the model does not read LinkedIn.
+    ``requestedSources`` is always left out, and so is every top-level key
+    whose name starts with ``linkedin`` (``linkedinSkipped``,
+    ``linkedinAccount`` and any later one) unless the model reads LinkedIn.
     """
     payload = task.get("payload", {})
     if task.get("kind") != "search" or not isinstance(payload, dict):
         return payload
     active = model_sources(task)
-    hidden = {"requestedSources", "linkedinSkipped"}
-    if not linkedin_active_for_model(task):
-        hidden.add("linkedinAccount")
-    view = {key: value for key, value in payload.items() if key not in hidden}
+    keep_linkedin = linkedin_active_for_model(task)
+    view = {
+        key: value for key, value in payload.items()
+        if key != "requestedSources" and (keep_linkedin or not key.startswith("linkedin"))
+    }
     if isinstance(view.get("sources"), list):
         view["sources"] = list(active)
     execution = view.get("execution")
@@ -72,10 +74,32 @@ def model_payload(task: Mapping[str, Any]) -> Any:
     return view
 
 
+_EARLIER_LINKEDIN_CHECKPOINT_KEYS = ("linkedin_collection", "linkedin_collection_result")
+
+
+def model_checkpoint(task: Mapping[str, Any]) -> Any:
+    """A search checkpoint as a model sees it; other kinds are returned unchanged.
+
+    When LinkedIn is not active for the model and no LinkedIn stage is recorded
+    for the current attempt, an earlier attempt's ``linkedin_collection`` and
+    ``linkedin_collection_result`` are left out. Everything else stays, and so
+    do those keys when the stage ran for this attempt: the public stage that
+    follows it needs them.
+    """
+    checkpoint = task.get("checkpoint")
+    if task.get("kind") != "search" or not isinstance(checkpoint, dict) or linkedin_active_for_model(task):
+        return checkpoint
+    stage = checkpoint.get("linkedin_collection")
+    if isinstance(stage, dict) and stage.get("attempt") == _attempt(task):
+        return checkpoint
+    return {key: value for key, value in checkpoint.items() if key not in _EARLIER_LINKEDIN_CHECKPOINT_KEYS}
+
+
 __all__ = [
     "LINKEDIN_INACTIVE_INSTRUCTION",
     "linkedin_active_for_model",
     "linkedin_stage_finished",
+    "model_checkpoint",
     "model_payload",
     "model_sources",
 ]

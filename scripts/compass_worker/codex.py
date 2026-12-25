@@ -21,6 +21,7 @@ from .model_view import (
     LINKEDIN_INACTIVE_INSTRUCTION,
     linkedin_active_for_model,
     linkedin_stage_finished,
+    model_checkpoint,
     model_payload,
 )
 from .runner import AdapterResult, TaskControl
@@ -463,7 +464,7 @@ class CodexAdapter:
             "task_id": claim.id,
             "kind": claim.task.get("kind"),
             "payload": model_payload(claim.task),
-            "checkpoint": claim.task.get("checkpoint"),
+            "checkpoint": model_checkpoint(claim.task),
             "attempt": claim.task.get("attemptCount", claim.task.get("attempt_count")),
         }
         return (

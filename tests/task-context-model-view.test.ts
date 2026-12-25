@@ -8,7 +8,10 @@ vi.mock("@/lib/linkedin-store", () => ({ linkedinPolicy: vi.fn(async () => ({ po
 const taskId = "22222222-2222-4222-8222-222222222222";
 const requestId = "55555555-5555-4555-8555-555555555555";
 
-type Scenario = { name: string; task: Record<string, unknown>; request: Record<string, unknown>; checkpoint?: Record<string, unknown>; active: string[]; linkedinForModel: boolean };
+type Scenario = { name: string; task: Record<string, unknown>; request: Record<string, unknown>; checkpoint?: Record<string, unknown>; active: string[]; linkedinForModel: boolean; linkedinCheckpointForModel: boolean };
+
+// A LinkedIn stage recorded by an earlier attempt (this task is on attempt 2).
+const earlierAttempt = { linkedin_collection: { attempt: 1, collected: true }, linkedin_collection_result: { collection: { pages: 2 } }, message: "Synthetic progress" };
 
 function searchPayload(sources: string[], extra: Record<string, unknown> = {}) {
   return { candidateId: "candidate-synthetic", sources: [...sources], budgets: { maxPages: 10 }, execution: { executor: "codex", sources: [...sources], maxPages: 10 }, ...extra };
@@ -17,25 +20,30 @@ function searchPayload(sources: string[], extra: Record<string, unknown> = {}) {
 const scenarios: Scenario[] = [
   {
     name: "LinkedIn requested but not connected",
-    task: searchPayload(["public"], { requestedSources: ["linkedin", "public"], linkedinSkipped: "not_connected" }),
+    task: searchPayload(["public"], { requestedSources: ["linkedin", "public"], linkedinSkipped: "not_connected", linkedinPace: { synthetic: true } }),
+    checkpoint: earlierAttempt,
     request: searchPayload(["linkedin", "public"]),
     active: ["public"],
     linkedinForModel: false,
+    linkedinCheckpointForModel: false,
   },
   {
     name: "LinkedIn active for the model",
-    task: searchPayload(["linkedin", "public"], { requestedSources: ["linkedin", "public"], linkedinAccount: { expectedName: "Synthetic Owner", connectedAt: "2030-01-01T00:00:00.000Z" } }),
+    task: searchPayload(["linkedin", "public"], { requestedSources: ["linkedin", "public"], linkedinPace: { synthetic: true }, linkedinAccount: { expectedName: "Synthetic Owner", connectedAt: "2030-01-01T00:00:00.000Z" } }),
+    checkpoint: earlierAttempt,
     request: searchPayload(["linkedin", "public"]),
     active: ["linkedin", "public"],
     linkedinForModel: true,
+    linkedinCheckpointForModel: true,
   },
   {
     name: "LinkedIn already read by the worker's fixed code",
-    task: searchPayload(["linkedin", "public"], { requestedSources: ["linkedin", "public"], linkedinAccount: { expectedName: "Synthetic Owner", connectedAt: "2030-01-01T00:00:00.000Z" } }),
-    checkpoint: { linkedin_collection: { attempt: 2, collected: true } },
+    task: searchPayload(["linkedin", "public"], { requestedSources: ["linkedin", "public"], linkedinPace: { synthetic: true }, linkedinAccount: { expectedName: "Synthetic Owner", connectedAt: "2030-01-01T00:00:00.000Z" } }),
+    checkpoint: { linkedin_collection: { attempt: 2, collected: true }, linkedin_collection_result: { collection: { pages: 2 } }, public_search_remaining_budget: { remaining: { maxPages: 8 } } },
     request: searchPayload(["linkedin", "public"]),
     active: ["public"],
     linkedinForModel: false,
+    linkedinCheckpointForModel: true,
   },
   {
     name: "LinkedIn never requested",
@@ -43,6 +51,7 @@ const scenarios: Scenario[] = [
     request: searchPayload(["public"]),
     active: ["public"],
     linkedinForModel: false,
+    linkedinCheckpointForModel: false,
   },
 ];
 
@@ -72,14 +81,25 @@ function database(request: Record<string, unknown>, cvText = "Synthetic CV") {
 
 type ModelPayload = { sources?: unknown; execution?: { sources?: unknown }; requestedSources?: unknown; linkedinSkipped?: unknown; linkedinAccount?: unknown };
 
-function expectModelView(view: { task: { payload: ModelPayload }; request: { payload: ModelPayload }; instructions: string[] }, scenario: Scenario) {
+function expectModelView(view: { task: { payload: ModelPayload; checkpoint: Record<string, unknown> }; request: { payload: ModelPayload }; instructions: string[] }, scenario: Scenario) {
   for (const payload of [view.task.payload, view.request.payload]) {
     expect(payload).not.toHaveProperty("requestedSources");
     expect(payload).not.toHaveProperty("linkedinSkipped");
     expect(payload.sources).toEqual(scenario.active);
     expect(payload.execution?.sources).toEqual(scenario.active);
   }
-  expect("linkedinAccount" in view.task.payload).toBe(scenario.linkedinForModel && "linkedinAccount" in scenario.task);
+  // Every top-level payload key named linkedin… follows LinkedIn, including ones this code does not know.
+  for (const key of Object.keys(scenario.task).filter((name) => name.startsWith("linkedin"))) {
+    expect(key in view.task.payload).toBe(scenario.linkedinForModel);
+  }
+  // An earlier attempt's LinkedIn checkpoint is hidden once LinkedIn is inactive; this attempt's stays.
+  const checkpoint = scenario.checkpoint ?? {};
+  for (const key of ["linkedin_collection", "linkedin_collection_result"].filter((name) => name in checkpoint)) {
+    expect(key in view.task.checkpoint).toBe(scenario.linkedinCheckpointForModel);
+  }
+  for (const key of Object.keys(checkpoint).filter((name) => !name.startsWith("linkedin_collection"))) {
+    expect(view.task.checkpoint[key]).toEqual(checkpoint[key]);
+  }
   const instructions = view.instructions.join("\n");
   if (scenario.linkedinForModel) {
     expect(instructions).toContain("get_linkedin_scan_state");
@@ -109,6 +129,7 @@ describe("task context as a model sees it", () => {
     expectModelView(context, scenario);
     // The stored task, which the worker claims and retries from, keeps every field.
     expect(task.payload).toEqual(scenario.task);
+    expect(task.checkpoint).toEqual(scenario.checkpoint ?? {});
   });
 
   it.each(scenarios)("paged context: $name", async (scenario) => {
@@ -124,10 +145,14 @@ describe("task context as a model sees it", () => {
     expect(core.instructions).toEqual(manifest.instructions);
     expectModelView({ task: taskSection, request: requestSection, instructions: core.instructions }, scenario);
     expect(task.payload).toEqual(scenario.task);
+    expect(task.checkpoint).toEqual(scenario.checkpoint ?? {});
   });
 
   it("gives a skipped and an unrequested LinkedIn the same model view", async () => {
-    const [skipped, absent] = [scenarios[0], scenarios[3]];
+    // Only an earlier attempt's LinkedIn stage in the checkpoint, which the model view hides.
+    const { message: _message, ...linkedinOnly } = earlierAttempt;
+    void _message;
+    const [skipped, absent] = [{ ...scenarios[0], checkpoint: linkedinOnly }, scenarios[3]];
     const skippedContext = await getTaskContext(taskRow(skipped), database(skipped.request)) as Record<string, unknown>;
     const absentContext = await getTaskContext(taskRow(absent), database(absent.request)) as Record<string, unknown>;
     const comparable = (context: Record<string, unknown>) => ({ ...context, serverNowUtc: null });

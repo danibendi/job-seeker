@@ -13,7 +13,7 @@ from scripts.compass_worker.client import TaskClaim
 from scripts.compass_worker.codex import CodexAdapter
 from scripts.compass_worker.hermes import HermesKanbanAdapter
 from scripts.compass_worker.linkedin import SearchRoutingAdapter
-from scripts.compass_worker.model_view import LINKEDIN_INACTIVE_INSTRUCTION, model_payload
+from scripts.compass_worker.model_view import LINKEDIN_INACTIVE_INSTRUCTION, model_checkpoint, model_payload
 from scripts.compass_worker.runner import AdapterResult
 from tests.python.test_api_adapter import Control as ApiControl
 from tests.python.test_api_adapter import Mcp as ApiMcp
@@ -51,6 +51,12 @@ ACTIVE = payload_with(
 )
 # LinkedIn never asked for: the claim leaves the payload as it was queued.
 ABSENT = payload_with(["public"])
+# A LinkedIn stage recorded by an earlier attempt (these claims are on attempt 2).
+EARLIER_ATTEMPT = {
+    "linkedin_collection": {"attempt": 1, "collected": True},
+    "linkedin_collection_result": {"collection": {"pages": 2}},
+    "message": "Synthetic progress",
+}
 
 
 def prompt_parts(prompt: str) -> tuple[str, dict]:
@@ -98,6 +104,34 @@ class CodexPromptViewTest(unittest.TestCase):
 
     def test_a_skipped_and_an_unrequested_linkedin_look_the_same_to_the_model(self) -> None:
         skipped = self.prompt(search_claim(copy.deepcopy(SKIPPED)))
+        absent = self.prompt(search_claim(copy.deepcopy(ABSENT)))
+        self.assertEqual(skipped, absent)
+
+    def test_any_linkedin_payload_key_follows_linkedin(self) -> None:
+        # linkedinPace stands for a LinkedIn field this code does not know yet.
+        inactive = search_claim({**copy.deepcopy(SKIPPED), "linkedinPace": {"synthetic": True}})
+        _, data = self.prompt(inactive)
+        self.assertEqual([key for key in data["payload"] if key.startswith("linkedin")], [])
+        self.assertIn("linkedinPace", inactive.task["payload"])
+        active = search_claim({**copy.deepcopy(ACTIVE), "linkedinPace": {"synthetic": True}})
+        _, data = self.prompt(active)
+        self.assertEqual(data["payload"]["linkedinPace"], {"synthetic": True})
+        self.assertIn("linkedinAccount", data["payload"])
+
+    def test_an_earlier_attempts_linkedin_checkpoint_is_hidden_once_linkedin_is_inactive(self) -> None:
+        claim = search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(EARLIER_ATTEMPT))
+        instructions, data = self.prompt(claim)
+        self.assertEqual(data["checkpoint"], {"message": "Synthetic progress"})
+        self.assertNotIn("The worker's LinkedIn stage has run", instructions)
+        # The worker's own claim keeps the stored checkpoint.
+        self.assertEqual(claim.task["checkpoint"], EARLIER_ATTEMPT)
+        # While the model reads LinkedIn itself, the checkpoint is shown whole.
+        active = search_claim(copy.deepcopy(ACTIVE), checkpoint=copy.deepcopy(EARLIER_ATTEMPT))
+        self.assertEqual(self.prompt(active)[1]["checkpoint"], EARLIER_ATTEMPT)
+
+    def test_a_skipped_linkedin_with_an_earlier_stage_looks_like_none(self) -> None:
+        stage_only = {key: value for key, value in EARLIER_ATTEMPT.items() if key != "message"}
+        skipped = self.prompt(search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(stage_only)))
         absent = self.prompt(search_claim(copy.deepcopy(ABSENT)))
         self.assertEqual(skipped, absent)
 
@@ -159,6 +193,10 @@ class RoutedSearchViewTest(unittest.TestCase):
         self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, instructions)
         self.assertIn("The worker's LinkedIn stage has run for this search.", instructions)
         self.assertNotIn(COLLECTION_SENTENCE, instructions)
+        # This attempt's LinkedIn stage stays in the checkpoint the public stage is shown.
+        self.assertEqual(data["checkpoint"], staged["checkpoint"])
+        for key in ("linkedin_collection", "linkedin_collection_result", "public_search_remaining_budget"):
+            self.assertIn(key, data["checkpoint"])
 
     def test_a_finished_stage_hides_linkedin_even_if_sources_still_name_it(self) -> None:
         task = search_claim(copy.deepcopy(ACTIVE), checkpoint={"linkedin_collection": {"attempt": 2, "stage_finished": True}}).task
@@ -167,6 +205,7 @@ class RoutedSearchViewTest(unittest.TestCase):
         self.assertEqual(view["execution"]["sources"], ["public"])
         self.assertNotIn("linkedinAccount", view)
         # A stage from an earlier attempt does not count.
+        self.assertEqual(model_checkpoint(task), task["checkpoint"])
         earlier = search_claim(copy.deepcopy(ACTIVE), checkpoint={"linkedin_collection": {"attempt": 1, "collected": True}}).task
         self.assertEqual(model_payload(earlier)["sources"], ["linkedin", "public"])
 
