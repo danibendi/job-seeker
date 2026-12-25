@@ -367,7 +367,7 @@ export async function bringBackJob(form: FormData) {
     // As with undo: put it back in the bucket it came from (to review, or saved for later).
     const triage = move?.fromTriaged == null ? {} : { triagedAt: move.fromTriaged ? current.triagedAt ?? now : null };
     await tx.update(jobs).set({ status: restored, statusChangedAt: now, postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now, ...triage }).where(eq(jobs.id, jobId));
-    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: "archived", toStatus: restored, note: "Brought back", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: "archived", toStatus: restored, note: "Brought back", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     await emitOwnerEvent(tx, "job_brought_back", { job_id: jobId, to_status: restored, moved_reason: current.postingMovedReason }, "Brought this role back from Closed.", jobId);
   });
   revalidatePath("/");

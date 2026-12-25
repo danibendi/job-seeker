@@ -64,7 +64,8 @@ async function claimCheck(job: Candidate, now: Date, timeZone: string) {
 async function moveInTransaction(tx: Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0], current: Candidate & { triagedAt: Date | null }, reason: PostingMoveReason, now: Date) {
   const note = reason === "posting_closed" ? "Posting closed" : `Not seen open for ${POSTING_NOT_SEEN_MOVE_DAYS} days`;
   await tx.update(jobs).set({ status: "archived", statusChangedAt: now, postingMovedAt: now, postingMovedReason: reason }).where(eq(jobs.id, current.id));
-  await tx.insert(jobStatusHistory).values({ jobId: current.id, fromStatus: current.status, toStatus: "archived", note, fromTriaged: Boolean(current.triagedAt), actor: "system" });
+  // Dated by a clock read with the role's row locked, not by the transaction's start, so it sorts after a move that finished first.
+  await tx.insert(jobStatusHistory).values({ jobId: current.id, fromStatus: current.status, toStatus: "archived", note, fromTriaged: Boolean(current.triagedAt), actor: "system", createdAt: new Date() });
   await tx.insert(activityLog).values({
     actor: "system", type: "posting_moved", jobId: current.id,
     message: reason === "posting_closed" ? `Moved ${current.title} to Closed: the posting had closed.` : `Moved ${current.title} to Closed: not seen open for ${POSTING_NOT_SEEN_MOVE_DAYS} days.`,
