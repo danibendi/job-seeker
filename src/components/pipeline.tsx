@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ChevronRight, LayoutList, MoveRight, Search, SquareKanban } from "lucide-react";
 import { moveJob } from "@/lib/actions";
 import { Score } from "@/components/score";
@@ -11,9 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/input";
 import { daysAgo, initials } from "@/lib/format";
 import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, type JobDestination } from "@/lib/job-workflow";
+import { passesFitFilter, pipelineSearch, pipelineViewFromSearch } from "@/lib/pipeline-view";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
-export type PipelineItem = { job: { id: string; title: string; fitScore: number | null; status: Status; statusChangedAt: Date; location: string | null; triagedAt: Date | null }; company: { name: string } };
+/** `posting` is the server-computed posting warning or Closed reason for the row, if any. */
+export type PipelineItem = { job: { id: string; title: string; fitScore: number | null; status: Status; statusChangedAt: Date; location: string | null; triagedAt: Date | null }; company: { name: string }; posting?: string | null };
 
 type Stage = { id: string; label: string; statuses: Status[]; where?: (item: PipelineItem) => boolean; targets?: JobDestination[] };
 const STAGES: Stage[] = [
@@ -25,7 +28,8 @@ const STAGES: Stage[] = [
   { id: "screening", label: "Screening", statuses: ["screening"], targets: ["screening"] },
   { id: "interviewing", label: "Interviewing", statuses: ["interviewing"], targets: ["interviewing"] },
   { id: "offer", label: "Offer", statuses: ["offer"], targets: ["offer"] },
-  { id: "closed", label: "Closed", statuses: ["rejected", "withdrawn", "irrelevant"], targets: ["rejected", "withdrawn", "irrelevant"] },
+  // Archived roles reach the client only when a posting check moved them (see getPipelineData).
+  { id: "closed", label: "Closed", statuses: ["rejected", "withdrawn", "irrelevant", "archived"], targets: ["rejected", "withdrawn", "irrelevant"] },
 ];
 const BOARD_STAGES = STAGES.filter((stage) => stage.id !== "active");
 const MIN_OPTIONS = [0, 50, 60, 70, 80, 90];
@@ -37,19 +41,38 @@ const destinationsOf = (item: PipelineItem) => jobDestinations(item.job.status, 
 const dropTarget = (item: PipelineItem, stage: Stage) => stage.targets?.find((to) => canReachDestination(item.job.status, Boolean(item.job.triagedAt), to)) ?? null;
 const currentLabel = (item: PipelineItem) => item.job.status === "sourced" ? (item.job.triagedAt ? "Saved for later" : "To review") : JOB_STATUS_LABELS[item.job.status];
 
-export function Pipeline({ items, initialStage, initialMin, initialView }: { items: PipelineItem[]; initialStage: string; initialMin: number; initialView: "list" | "board" }) {
-  const [stage, setStage] = useState(STAGES.some((option) => option.id === initialStage) ? initialStage : "active");
-  const [min, setMin] = useState(initialMin);
-  const [customMin, setCustomMin] = useState(!MIN_OPTIONS.includes(initialMin));
-  const [view, setView] = useState<"list" | "board">(initialView);
+/**
+ * `minimumFitScore` is the search's minimum, which a link to To review without `min` uses. The
+ * starting view comes from the address the browser shows, not from the server's render: sync()
+ * rewrites the address in place, and Back restores the page Next.js rendered for the address the
+ * page was first opened at, while useSearchParams follows the rewritten address.
+ */
+export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; minimumFitScore: number }) {
+  const searchParams = useSearchParams();
+  const [initial] = useState(() => pipelineViewFromSearch(searchParams, minimumFitScore));
+  const [stage, setStage] = useState(STAGES.some((option) => option.id === initial.stage) ? initial.stage : "active");
+  const [min, setMin] = useState(initial.min);
+  const [customMin, setCustomMin] = useState(!MIN_OPTIONS.includes(initial.min));
+  const [view, setView] = useState<"list" | "board">(initial.view);
   const [query, setQuery] = useState("");
   const [moving, setMoving] = useState<{ item: PipelineItem; to: JobDestination } | null>(null);
   const [moveError, setMoveError] = useState("");
+  const tabs = useRef<HTMLDivElement>(null);
+
+  // Opened on a stage further along (Home links to Closed): bring its tab into view.
+  useEffect(() => {
+    const scroller = tabs.current;
+    const active = scroller?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!scroller || !active) return;
+    const overflow = active.offsetLeft + active.offsetWidth - (scroller.scrollLeft + scroller.clientWidth);
+    if (overflow > 0) scroller.scrollLeft += overflow + 16;
+    // Only on first render; later stage changes come from taps on visible tabs.
+  }, []);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return items
-      .filter((item) => (item.job.fitScore ?? 0) >= min)
+      .filter((item) => passesFitFilter(item.job.fitScore, min))
       .filter((item) => !needle || item.job.title.toLowerCase().includes(needle) || item.company.name.toLowerCase().includes(needle) || (item.job.location ?? "").toLowerCase().includes(needle));
   }, [items, min, query]);
   const counts = useMemo(() => Object.fromEntries(STAGES.map((option) => [option.id, filtered.filter((item) => matches(option, item)).length])), [filtered]);
@@ -60,11 +83,7 @@ export function Pipeline({ items, initialStage, initialMin, initialView }: { ite
     const nextMin = next.min ?? min;
     const nextView = next.view ?? view;
     setStage(nextStage); setMin(nextMin); setView(nextView);
-    const params = new URLSearchParams();
-    if (nextStage !== "active") params.set("stage", nextStage);
-    if (nextMin > 0) params.set("min", String(nextMin));
-    if (nextView === "board") params.set("view", "board");
-    const search = params.toString();
+    const search = pipelineSearch({ stage: nextStage, min: nextMin, view: nextView });
     window.history.replaceState(null, "", search ? `?${search}` : window.location.pathname);
   }
 
@@ -100,15 +119,21 @@ export function Pipeline({ items, initialStage, initialMin, initialView }: { ite
     </div>
 
     {view === "list" ? <>
-      <div className="scroller" role="tablist" aria-label="Stage">
+      <div className="scroller" role="tablist" aria-label="Stage" ref={tabs}>
         {STAGES.map((option) => <button key={option.id} role="tab" aria-selected={stage === option.id} type="button" className={`seg ${stage === option.id ? "active" : ""}`} onClick={() => sync({ stage: option.id })}>{option.label}<span className="count">{counts[option.id]}</span></button>)}
       </div>
       {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list">
-        {visible.map(({ job, company }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
+        {visible.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
           <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
           <span style={{ minWidth: 0 }}>
             <span className="title truncate">{job.title}</span>
-            <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" || stage === "closed" ? JOB_STATUS_LABELS[job.status] : daysAgo(job.statusChangedAt)}</span>
+            {stage === "closed" ? <>
+              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}</span>
+              <span className={`note truncate ${posting ? "warn" : ""}`}>{posting ?? JOB_STATUS_LABELS[job.status]}</span>
+            </> : <>
+              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? JOB_STATUS_LABELS[job.status] : daysAgo(job.statusChangedAt)}</span>
+              {posting && <span className="note warn truncate">{posting}</span>}
+            </>}
           </span>
           <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={job.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
         </Link>)}
@@ -164,6 +189,7 @@ function Board({ items, onMove }: { items: PipelineItem[]; onMove: (item: Pipeli
           return <article key={item.job.id} className={`board-card ${dragging === item.job.id ? "dragging" : ""}`} draggable={canMove} onDragStart={(event) => { event.dataTransfer.setData("text/job-id", item.job.id); event.dataTransfer.effectAllowed = "move"; setDragging(item.job.id); }} onDragEnd={reset}>
             <Link href={`/jobs/${item.job.id}`} className="title">{item.job.title}</Link>
             <span className="meta truncate">{item.company.name}{item.job.location ? ` · ${item.job.location}` : ""}</span>
+            {item.posting && <span className="note warn truncate">{item.posting}</span>}
             <Score value={item.job.fitScore} size="sm" />
             <div className="board-card-foot">
               <span className="faint tiny">{daysAgo(item.job.statusChangedAt)}</span>
