@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -34,12 +34,17 @@ import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-stor
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
+import { queueAnswerNotification, queueTailoringNotification, queueWatchlistNotification, scheduleNotificationDispatch } from "@/lib/notifications";
 import { bearerIsValid, unauthorized } from "@/lib/api-auth";
 import { readWorkerJson, WorkerHttpError } from "@/lib/worker-auth";
 import { MAX_OWNER_MCP_BODY_BYTES, toolInputLimit } from "@/lib/mcp-limits";
 import { makeDedupeKey } from "@/lib/format";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 import { aggregateFeedbackReasons } from "@/lib/feedback-summary";
+import { countApplicationsByWeek, isoWeekStart } from "@/lib/data-extra";
+import { getAppTimeZone } from "@/lib/data";
+import { startOfWeek } from "@/lib/time";
+import { addDays, targetForWeek } from "@/lib/weekly-progress";
 import { availableJobTransitions, canTransitionJob } from "@/lib/job-workflow";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { loadEffectiveSearchPolicy } from "@/lib/search-settings-store";
@@ -299,7 +304,7 @@ const handler = createMcpHandler((server) => {
   }, async (input) => {
     const db = getDb();
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).for("no key update").limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       if (!canTransitionJob(current.status, input.status)) {
         if (current.status === input.status) return;
@@ -339,8 +344,10 @@ const handler = createMcpHandler((server) => {
       const issue = tailoringChangesIssue(cv.contentMd, input.changes);
       if (issue) throw new Error(issue);
       const [created] = await tx.insert(cvTailorings).values({ jobId: input.job_id, cvVariantId: cv.id, proposalMd: input.proposal_md, changes: input.changes.map((change) => ({ ...change, decision: "pending" as const })), baseContentMd: cv.contentMd, sourceVersion: cv.version }).returning({ id: cvTailorings.id });
+      await queueTailoringNotification(tx, created.id);
       return created;
     });
+    scheduleNotificationDispatch();
     return result({ tailoring_id: tailoring.id, status: "proposed" });
   });
 
@@ -382,10 +389,19 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("record_watchlist_check", {
     title: "Record watchlist check",
-    description: "Record findings from a watchlist re-check.",
-    inputSchema: z.object({ id: z.string().uuid(), findings_md: z.string() }),
+    description: "Record findings from a watchlist re-check. Set has_news to false when the check found nothing new; otherwise changed, nonblank findings notify the owner's phone when Watchlist findings is switched on.",
+    inputSchema: z.object({ id: z.string().uuid(), findings_md: z.string(), has_news: z.boolean().optional() }),
   }, async (input) => {
-    await getDb().update(watchlistItems).set({ lastCheckedAt: new Date(), lastFindingsMd: input.findings_md }).where(eq(watchlistItems.id, input.id));
+    const notify = await getDb().transaction(async (tx) => {
+      const [previous] = await tx.select({ findings: watchlistItems.lastFindingsMd }).from(watchlistItems).where(eq(watchlistItems.id, input.id)).limit(1).for("update");
+      if (!previous) return false;
+      const checkedAt = new Date();
+      await tx.update(watchlistItems).set({ lastCheckedAt: checkedAt, lastFindingsMd: input.findings_md }).where(eq(watchlistItems.id, input.id));
+      const news = input.has_news !== false && input.findings_md.trim() !== "" && input.findings_md.trim() !== (previous.findings ?? "").trim();
+      if (news) await queueWatchlistNotification(tx, input.id, input.findings_md, checkedAt);
+      return news;
+    });
+    if (notify) scheduleNotificationDispatch();
     return result({ id: input.id, checked: true });
   });
 
@@ -441,8 +457,13 @@ const handler = createMcpHandler((server) => {
     description: "Answer an open assistant request.",
     inputSchema: z.object({ request_id: z.string().uuid(), response_md: z.string() }),
   }, async (input) => {
-    const answered = await getDb().update(requests).set({ status: "answered", responseMd: input.response_md, errorMd: null, answeredAt: new Date(), updatedAt: new Date() }).where(and(eq(requests.id, input.request_id), ne(requests.status, "dismissed"), sql`not exists (select 1 from agent_tasks where request_id = ${requests.id})`));
-    if (!answered.count) throw new Error("Request not found, dismissed by the owner, or owned by a managed task; use the task worker contract");
+    const answered = await getDb().transaction(async (tx) => {
+      const rows = await tx.update(requests).set({ status: "answered", responseMd: input.response_md, errorMd: null, answeredAt: new Date(), updatedAt: new Date() }).where(and(eq(requests.id, input.request_id), ne(requests.status, "dismissed"), sql`not exists (select 1 from agent_tasks where request_id = ${requests.id})`)).returning({ id: requests.id });
+      if (rows.length) await queueAnswerNotification(tx, input.request_id);
+      return rows.length;
+    });
+    if (!answered) throw new Error("Request not found, dismissed by the owner, or owned by a managed task; use the task worker contract");
+    scheduleNotificationDispatch();
     return result({ request_id: input.request_id, status: "answered" });
   });
 
@@ -461,7 +482,7 @@ const handler = createMcpHandler((server) => {
     inputSchema: z.object({ limit: z.number().int().min(1).max(100).default(20) }),
   }, async ({ limit }) => {
     const db = getDb();
-    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt)).limit(limit);
+    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt), asc(eventsOutbox.id)).limit(limit);
     if (!rows.length) return result({ events: [] });
     const claimedAt = new Date();
     await db.update(eventsOutbox).set({ claimedAt }).where(and(inArray(eventsOutbox.id, rows.map((row) => row.id)), isNull(eventsOutbox.ackedAt)));
@@ -587,7 +608,7 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_feedback_summary", {
     title: "Get feedback summary",
-    description: "Aggregate the owner's verdicts and reason taxonomy; repeated reasons are the search learning signal.",
+    description: "Aggregate the owner's verdicts and pass reasons, as shown in Insights. Managed searches do not read these reasons.",
     inputSchema: z.object({ since: z.string().optional() }),
   }, async (input) => {
     const since = optionalDate(input.since) ?? new Date(0);
@@ -642,7 +663,7 @@ const handler = createMcpHandler((server) => {
     const db = getDb();
     const occurredAt = new Date(input.occurred_at);
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).for("no key update").limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       await tx.insert(rejections).values({ jobId: input.job_id, occurredAt, stage: input.stage, reasonCategory: input.reason_category, reasonDetail: input.reason_detail, learningMd: input.learning_md, responseNeeded: input.response_needed }).onConflictDoUpdate({
         target: rejections.jobId,
@@ -803,17 +824,20 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_metrics", {
     title: "Get metrics",
-    description: "Return funnel and target metrics for a week or the current week.",
-    inputSchema: z.object({ week: z.string().optional() }),
+    description: "Return applications, targets and feedback for a week (a yyyy-mm-dd date from 2000-01-01 to 2999-12-31, normalised to its Monday in the workspace time zone) or the current week, as Insights shows them, plus the funnel. funnel counts all jobs by their current status now; it is not historical for the requested week. applications_target is the applications goal in force (null when none or 0). target is the stored weekly target row in force, including conversationsTarget; its applicationsTarget may be 0, which means no applications goal.",
+    inputSchema: z.object({ week: z.iso.date().refine((value) => value >= "2000-01-01" && value <= "2999-12-31", "Week must fall between 2000 and 2999.").optional() }),
   }, async (input) => {
-    const week = input.week ?? new Date(Date.now() - ((new Date().getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+    const timeZone = await getAppTimeZone();
+    const week = input.week ? startOfWeek(new Date(`${input.week}T12:00:00Z`), "UTC") : startOfWeek(new Date(), timeZone);
+    const end = addDays(week, 7);
     const db = getDb();
-    const [funnel, target, feedbackMix] = await Promise.all([
+    const [funnel, targets, applications, feedbackMix] = await Promise.all([
       db.select({ status: jobs.status, count: sql<number>`count(*)::int` }).from(jobs).groupBy(jobs.status),
-      db.select().from(weeklyTargets).where(eq(weeklyTargets.weekStart, week)).limit(1),
-      db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(gte(feedback.createdAt, new Date(`${week}T00:00:00Z`))).groupBy(feedback.verdict),
+      db.select({ id: weeklyTargets.id, weekStart: isoWeekStart, applicationsTarget: weeklyTargets.applicationsTarget, conversationsTarget: weeklyTargets.conversationsTarget }).from(weeklyTargets).where(lte(weeklyTargets.weekStart, week)).orderBy(desc(weeklyTargets.weekStart)).limit(1),
+      countApplicationsByWeek(db, week, end, timeZone),
+      db.select({ verdict: feedback.verdict, count: sql<number>`count(*)::int` }).from(feedback).where(and(gte(feedback.createdAt, sql`(${week}::date::timestamp at time zone ${timeZone})`), lt(feedback.createdAt, sql`(${end}::date::timestamp at time zone ${timeZone})`))).groupBy(feedback.verdict),
     ]);
-    return result({ week, target: target[0] ?? null, funnel, feedback: feedbackMix });
+    return result({ week, time_zone: timeZone, applications: applications.get(week) ?? 0, applications_target: targetForWeek(targets, week), target: targets[0] ?? null, funnel, feedback: feedbackMix });
   });
 }, { serverInfo: { name: "jobhunt", version: "1.0.0" }, ...toolInputLimit });
 

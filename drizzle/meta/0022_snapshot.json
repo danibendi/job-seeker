@@ -1,5 +1,5 @@
 {
-  "id": "be8d1904-9fa7-4ee7-a360-7c4ab8cd7de3",
+  "id": "c8574bb8-649b-44de-af66-45ad4adde9a1",
   "prevId": "199b4737-55e0-4c1f-94a7-58adf6528ba3",
   "version": "7",
   "dialect": "postgresql",
@@ -1684,6 +1684,52 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.job_posting_opens": {
+      "name": "job_posting_opens",
+      "schema": "",
+      "columns": {
+        "job_id": {
+          "name": "job_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "opened_at": {
+          "name": "opened_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "job_posting_opens_job_id_jobs_id_fk": {
+          "name": "job_posting_opens_job_id_jobs_id_fk",
+          "tableFrom": "job_posting_opens",
+          "tableTo": "jobs",
+          "columnsFrom": [
+            "job_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.job_status_history": {
       "name": "job_status_history",
       "schema": "",
@@ -1915,48 +1961,6 @@
         },
         "triaged_at": {
           "name": "triaged_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_checked_at": {
-          "name": "posting_checked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_check_result": {
-          "name": "posting_check_result",
-          "type": "varchar(20)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_check_claimed_at": {
-          "name": "posting_check_claimed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_seen_open_at": {
-          "name": "posting_seen_open_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_moved_at": {
-          "name": "posting_moved_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_moved_reason": {
-          "name": "posting_moved_reason",
-          "type": "varchar(20)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "posting_brought_back_at": {
-          "name": "posting_brought_back_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

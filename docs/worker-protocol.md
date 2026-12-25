@@ -115,7 +115,7 @@ The Codex CLI adapter's strict model-output schema is an internal transport. Its
 
 The default policy allows three total attempts. Retryable ordinary failure and expired-lease recovery requeue immediately until the cap. `waiting_for_user: true` does not retry automatically. A human Retry action grants a new three-attempt budget.
 
-With `waiting_for_user: true`, a worker may add `"pause_worker": "usage_limit"` or `"pause_worker": "login_required"` when its own provider access is exhausted or signed out, so every later task would fail the same way. In the same transaction the app holds the task and pauses that worker: later claims by the same worker credential return no task, and queued work keeps its executor and waits. The owner resumes the worker from **Activity → Tasks** or the owner MCP `resume_agent_worker` tool, then retries the held task. `pause_worker` without `waiting_for_user` is rejected. Other workers are unaffected. Terminal calls are not automatically replayed after an ambiguous network failure; the worker first reads durable state or leaves the attempt for lease recovery.
+With `waiting_for_user: true`, a worker may add `"pause_worker": "usage_limit"` or `"pause_worker": "login_required"` when its own provider access is exhausted or signed out, so every later task would fail the same way. In the same transaction the app holds the task and pauses that worker: later claims by the same worker credential return no task, and queued work keeps its executor and waits. The owner resumes the worker from **Operator → Tasks** or the owner MCP `resume_agent_worker` tool, then retries the held task. For a `usage_limit` pause only, **Resume** on Activity's status row lifts every usage-limit pause and requeues each eligible held task in one transaction; a held task the retry rules refuse (for example unconfirmed LinkedIn browser usage) stays on hold for review in **Operator → Tasks**. `pause_worker` without `waiting_for_user` is rejected. Other workers are unaffected. Terminal calls are not automatically replayed after an ambiguous network failure; the worker first reads durable state or leaves the attempt for lease recovery.
 
 LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress delays, at most three consecutive no-progress failures, and at most 20 sessions in one task failure-recovery history. Continuation children retain spend and progress checks. The current protocol does not claim a single count bound across every successful continuation child.
 
@@ -151,6 +151,10 @@ Home and Activity derive assistant availability from these contact timestamps al
 - Offline and paused availability are evaluated per configured executor: an executor is reported as offline only when none of its registered workers has contacted the app in the last 15 minutes, and as paused only when it has no usable unpaused online worker. A paused worker that continues polling remains paused rather than offline.
 - A running task whose lease has already expired is presented read-only as interrupted (and its linked request as waiting) until `expireLeases` recovers it on the next claim.
 - A scheduled search is reported as missed once an hour has passed after its due time without a matching `agent_schedule_occurrences` row or a subsequent successful search; offline takes precedence over a missed search.
+
+## Notifications
+
+Completion, a proposal saved with `save_cv_tailoring`, final failure, waiting for a person and a worker pause can each cause the app to send the owner a phone notification after its transaction commits. Each is keyed to the task and attempt, so a replayed or retried call never repeats a message. Workers take no part: nothing in this protocol changes, and a worker must not try to notify the owner itself.
 
 ## Saved-posting re-checks
 

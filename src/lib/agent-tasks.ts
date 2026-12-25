@@ -45,9 +45,17 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import {
+  queueAnswerNotification,
+  queueFailedTaskNotification,
+  queuePausedWorkerNotification,
+  queueSearchNotification,
+  queueWaitingTaskNotification,
+} from "@/lib/notifications";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
+import { supportedExecutor } from "@/lib/executor-options";
 
 type Database = ReturnType<typeof getDb>;
 export type AgentTaskTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -156,7 +164,9 @@ async function emitTaskEvent(
 
 async function readExecutionSettings(tx: AgentTaskTransaction): Promise<AgentExecutionSettingsRecord> {
   const [row] = await tx.select().from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1);
-  return row ?? { ...DEFAULT_EXECUTION_SETTINGS, searchSources: [...DEFAULT_EXECUTION_SETTINGS.searchSources], updatedAt: new Date(0) };
+  if (!row) return { ...DEFAULT_EXECUTION_SETTINGS, searchSources: [...DEFAULT_EXECUTION_SETTINGS.searchSources], updatedAt: new Date(0) };
+  // A stored executor this installation no longer offers runs on the default one.
+  return { ...row, searchExecutor: supportedExecutor(row.searchExecutor), evaluationExecutor: supportedExecutor(row.evaluationExecutor) };
 }
 
 export async function getAgentExecutionSettings(tx?: AgentTaskTransaction) {
@@ -383,6 +393,7 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
+    if (failed) await queueFailedTaskNotification(tx, task, "The worker stopped responding before it finished.");
   }
 }
 
@@ -515,6 +526,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
           .where(eq(requests.id, candidate.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
+        await queueWaitingTaskNotification(store, candidate, message, false);
       }
     }
     const claimToken = randomBytes(32).toString("base64url");
@@ -679,6 +691,8 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       { task_id: updated.id, kind: updated.kind, request_id: updated.requestId, ...(partialSearch ? { partial: true } : {}) },
       continuing ? "Search chunk completed; collection will continue from its saved position." : partialSearch ? "Search finished with incomplete coverage." : `Completed ${updated.kind.replaceAll("_", " ")} task.`,
     );
+    if (!continuing && updated.kind === "search" && updated.requestId) await queueSearchNotification(store, updated.requestId, now);
+    if (updated.kind === "question" && updated.requestId) await queueAnswerNotification(store, updated.requestId);
     return { task: publicTask(updated), replayed: false };
   });
 }
@@ -873,6 +887,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
         total_sessions: recovery.totalSessions,
       } } : {}),
     }, retry ? `Queued ${updated.kind.replaceAll("_", " ")} task for another attempt.` : `${updated.kind.replaceAll("_", " ")} task failed.`);
+    if (!retry) await queueFailedTaskNotification(store, updated, error);
     return publicTask(updated);
   });
 }
@@ -905,6 +920,11 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
         .onConflictDoUpdate({ target: agentWorkerPauses.workerId, set: { executor: updated.executor, reason: options.pauseWorker, taskId: updated.id, pausedAt: now } });
       await emitTaskEvent(store, "system", "agent_worker_paused", { worker_id: grant.workerId, executor: updated.executor, reason: options.pauseWorker, task_id: updated.id },
         `Paused the ${executorLabel(updated.executor)} worker: ${pauseReasonLabel(options.pauseWorker)}. It takes no new tasks until you resume it.`);
+      // The pause is the problem to report; the task it holds is part of it.
+      await queuePausedWorkerNotification(store, { workerId: grant.workerId, reason: options.pauseWorker, pausedAt: now });
+    } else {
+      const { message } = mergedCheckpoint as Record<string, unknown>;
+      await queueWaitingTaskNotification(store, updated, typeof message === "string" ? message : "", hasAuthenticationStop(mergedCheckpoint));
     }
     return publicTask(updated);
   });
@@ -932,6 +952,65 @@ export async function resumeAgentWorker(workerId: string, tx?: AgentTaskTransact
     await emitTaskEvent(store, "owner", "agent_worker_resumed", { worker_id: removed.workerId, executor: removed.executor, reason: removed.reason },
       `Resumed the ${executorLabel(removed.executor)} worker. Retry any task it left waiting.`);
     return removed;
+  });
+}
+
+/** PostgreSQL errors carry a SQLSTATE code; the app's own refusals do not. */
+function isDatabaseError(error: unknown) {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code ?? (error as { cause?: { code?: unknown } }).cause?.code : undefined;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
+}
+
+/**
+ * The job seeker's Resume after a subscription usage limit: in one
+ * transaction, lift every usage-limit pause and requeue the task each pause
+ * held, so the held work runs without a separate retry. A missing sign-in is
+ * not lifted here; only the operator can fix it. A held task that can no
+ * longer be retried (already requeued, cancelled, superseded, its request
+ * dismissed, or refused by retry checks such as LinkedIn browser accounting)
+ * stays held for the operator; the other pauses are still lifted.
+ */
+export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTransaction) {
+  return inTransaction(tx, async (store) => {
+    const pauses = await store.select({ workerId: agentWorkerPauses.workerId }).from(agentWorkerPauses).where(eq(agentWorkerPauses.reason, "usage_limit"));
+    // Take every worker lock first, in one stable order, so two Resume
+    // requests cannot each hold one worker and wait for the other.
+    const workerIds = [...new Set(pauses.map((pause) => pause.workerId))].sort();
+    for (const workerId of workerIds) await lockWorkerPauseState(store, workerId);
+    const resumed: Array<{ workerId: string; retriedTaskId: string | null }> = [];
+    for (const workerId of workerIds) {
+      // Recheck under the lock: the pause may have been lifted or changed reason meanwhile.
+      const [removed] = await store.delete(agentWorkerPauses)
+        .where(and(eq(agentWorkerPauses.workerId, workerId), eq(agentWorkerPauses.reason, "usage_limit")))
+        .returning();
+      if (!removed) continue;
+      let retriedTaskId: string | null = null;
+      if (removed.taskId) {
+        const [held] = await store.select().from(agentTasks).where(eq(agentTasks.id, removed.taskId)).limit(1).for("update");
+        const [request] = held?.requestId
+          ? await store.select({ status: requests.status }).from(requests).where(eq(requests.id, held.requestId)).limit(1)
+          : [];
+        if (held && held.status === "waiting_for_user" && !isSupersededAgentTaskCheckpoint(held.checkpoint, held.id) && request?.status !== "dismissed") {
+          try {
+            // A savepoint: a refused retry leaves this task held without undoing the other resumes.
+            retriedTaskId = (await store.transaction((savepoint) => retryAgentTask(held.id, now, savepoint))).id;
+          } catch (error) {
+            // Retry rules refuse with a plain Error (for example unconfirmed
+            // LinkedIn browser usage): leave that task held. A database error
+            // (lock timeout, lost connection) undoes the whole Resume instead.
+            if (isDatabaseError(error)) throw error;
+            retriedTaskId = null;
+          }
+        }
+      }
+      await emitTaskEvent(store, "owner", "agent_worker_resumed", { worker_id: removed.workerId, executor: removed.executor, reason: removed.reason, retried_task_id: retriedTaskId },
+        retriedTaskId
+          ? `Resumed the ${executorLabel(removed.executor)} worker after its usage limit and requeued its held task.`
+          : `Resumed the ${executorLabel(removed.executor)} worker after its usage limit.`);
+      resumed.push({ workerId: removed.workerId, retriedTaskId });
+    }
+    if (!resumed.length) throw new Error("The assistant is not paused at its usage limit");
+    return resumed;
   });
 }
 

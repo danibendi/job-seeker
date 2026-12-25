@@ -39,6 +39,8 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const latestMove = data.history[0];
   const canUndo = Boolean(latestMove?.fromStatus && latestMove.fromStatus !== "archived" && latestMove.toStatus === job.status);
   const tone = scoreTone(job.fitScore);
+  // Through the app, which records the opening so Home can ask "Did you apply?".
+  const postingHref = `/jobs/${job.id}/posting`;
   const now = new Date();
   const zone = timeZone ?? DEFAULT_TIME_ZONE;
   const assistant = data.workspace.assistantLabel;
@@ -69,7 +71,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
 
   return <>
     <TaskRefresh active={hasActiveRequest} intervalMs={hasRunningRequest ? 5_000 : 15_000} />
-    <AppBar title={company.name} back="/pipeline" actions={<a className="icon-btn" href={job.url} target="_blank" rel="noreferrer" aria-label="Open original posting"><ExternalLink aria-hidden /></a>} />
+    <AppBar title={company.name} back="/pipeline" actions={<a className="icon-btn" href={postingHref} target="_blank" rel="noreferrer" aria-label="Open original posting"><ExternalLink aria-hidden /></a>} />
 
     <section className="card card-pad">
       <div className="triage-head">
@@ -92,7 +94,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
         <p className="muted small">{moveExplanation}</p>
         <div className="btn-row" style={{ marginTop: 12 }}>
           <form action={bringBackJob}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-secondary" pendingLabel="Bringing back…"><RotateCcw aria-hidden />Bring back</SubmitButton></form>
-          {job.postingMovedReason === "not_seen_open" && <a className="btn btn-ghost" href={job.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden />Open posting</a>}
+          {job.postingMovedReason === "not_seen_open" && <a className="btn btn-ghost" href={postingHref} target="_blank" rel="noreferrer"><ExternalLink aria-hidden />Open posting</a>}
         </div>
         {/* A role's CV stays reachable while it is in Closed, as it is for other closed roles. */}
         {(tailoring.kind === "review" || tailoring.kind === "ready") && <div className="cluster" style={{ marginTop: 10 }}><Link className="btn btn-ghost btn-sm" href={`/cv?tailoring=${tailoring.tailoringId}`}><FileText aria-hidden />{tailoring.kind === "review" ? "Review CV changes" : "CV for this role"}</Link></div>}
@@ -121,7 +123,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
 
     <section className="section">
       <div className="section-head"><h2>Details</h2></div>
-      <Disclosure title="Role description" meta={job.descriptionMd ? undefined : "not captured"}><Markdown content={job.descriptionMd} fallback="No description has been captured." /><a className="link small" href={job.url} target="_blank" rel="noreferrer">Original posting ↗</a></Disclosure>
+      <Disclosure title="Role description" meta={job.descriptionMd ? undefined : "not captured"}><Markdown content={job.descriptionMd} fallback="No description has been captured." /><a className="link small" href={postingHref} target="_blank" rel="noreferrer">Original posting ↗</a></Disclosure>
       <Disclosure title="Full analysis" meta={job.analysisStatus !== "complete" ? humanize(job.analysisStatus) : undefined}><Markdown content={job.fitAnalysisMd} fallback={job.analysisError ?? "Not analysed yet."} /></Disclosure>
       <Disclosure title={`About ${company.name}`}><Markdown content={company.dossierMd} fallback="No company research has been saved yet. Job ingestion does not currently add company research." />{company.website && <a className="link small" href={company.website} target="_blank" rel="noreferrer">Company site ↗</a>}</Disclosure>
     </section>
