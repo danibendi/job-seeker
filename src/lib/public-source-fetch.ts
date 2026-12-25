@@ -307,18 +307,43 @@ function escapeHtml(value: string) {
 /** `state` is "unknown" whenever the data does not say plainly that the posting is listed or that it is closed. */
 type AshbyPosting = { title: string; organization: string | null; locationName: string | null; descriptionHtml: string; state: "open" | "closed" | "unknown" };
 
+/** UTC midnight of a calendar day that exists, in milliseconds; null for a day that does not (30 February). */
+function calendarDayUtc(year: number, month: number, day: number) {
+  const instant = Date.UTC(year, month - 1, day);
+  const date = new Date(instant);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? instant : null;
+}
+
+const ASHBY_DEADLINE_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ASHBY_DEADLINE_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/;
+
 /**
- * Whether an Ashby deadline has passed, or "unknown" when it cannot be read as a
- * date. No deadline (absent or null) has not passed. A date-only deadline lasts
- * through that day; a timestamp ends at that instant.
+ * Whether an Ashby deadline has passed, or "unknown" when it is not a date this
+ * reads. No deadline (absent or null) has not passed. Two forms are read, each
+ * only when it names a day and time that exist: a date (`2026-12-31`), which
+ * lasts through that day, and a timestamp with its zone
+ * (`2026-12-31T17:00:00Z`, `2026-12-31T17:00:00.000+01:00`), which ends at that
+ * instant. Anything else is unknown, including what a lenient date parser would
+ * accept: `"0"`, 30 February, a timestamp without a zone.
  */
 function ashbyDeadlineState(deadline: unknown, now: Date): "none" | "ahead" | "passed" | "unknown" {
   if (deadline === undefined || deadline === null) return "none";
   if (typeof deadline !== "string") return "unknown";
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(deadline);
-  const instant = Date.parse(dateOnly ? `${deadline}T00:00:00Z` : deadline);
-  if (!Number.isFinite(instant)) return "unknown";
-  if (dateOnly) return deadline < now.toISOString().slice(0, 10) ? "passed" : "ahead";
+  const date = ASHBY_DEADLINE_DATE.exec(deadline);
+  if (date) {
+    if (calendarDayUtc(Number(date[1]), Number(date[2]), Number(date[3])) === null) return "unknown";
+    return deadline < now.toISOString().slice(0, 10) ? "passed" : "ahead";
+  }
+  const stamp = ASHBY_DEADLINE_TIMESTAMP.exec(deadline);
+  if (!stamp) return "unknown";
+  const day = calendarDayUtc(Number(stamp[1]), Number(stamp[2]), Number(stamp[3]));
+  const [hours, minutes, seconds] = [Number(stamp[4]), Number(stamp[5]), Number(stamp[6] ?? 0)];
+  const zone = stamp[8];
+  const [zoneHours, zoneMinutes] = zone === "Z" ? [0, 0] : [Number(zone.slice(1, 3)), Number(zone.slice(4, 6))];
+  if (day === null || hours > 23 || minutes > 59 || seconds > 59 || zoneHours > 23 || zoneMinutes > 59) return "unknown";
+  const milliseconds = Number((stamp[7] ?? "").padEnd(3, "0").slice(0, 3));
+  const offset = (zone.startsWith("-") ? -1 : 1) * (zoneHours * 60 + zoneMinutes) * 60_000;
+  const instant = day + ((hours * 60 + minutes) * 60 + seconds) * 1_000 + milliseconds - offset;
   return instant > now.getTime() ? "ahead" : "passed";
 }
 
@@ -358,20 +383,23 @@ function ashbyPosting(html: string, pageUrl: URL | null, now: Date): AshbyPostin
 
 /**
  * For an Ashby job page, the posting from its data block is inspected as the
- * vacancy. Only an open posting gets an apply signal; a closed one carries a
- * closure notice and one whose state is unknown carries neither, so both fail
- * the usual checks.
+ * vacancy, with an apply signal the app adds itself. Only an open posting is
+ * returned. A posting the page identifies as closed, or whose data does not say
+ * whether it is open, is refused here: wording in its description ("we
+ * encourage everyone to apply") never stands in for that. Null when the page
+ * carries no posting its address names, and the raw page is inspected instead.
  */
 export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now = new Date()) {
   const posting = ashbyPosting(html, pageUrl, now);
   if (!posting) return null;
+  if (posting.state === "closed") throw new PublicSourceFetchError("Source posting is no longer accepting applications");
+  if (posting.state === "unknown") throw new PublicSourceFetchError("Source posting does not say whether it is accepting applications");
   return [
     `<h1>${escapeHtml(posting.title)}</h1>`,
     posting.organization !== null ? `<p>${escapeHtml(posting.organization)}</p>` : "",
     posting.locationName !== null ? `<p>${escapeHtml(posting.locationName)}</p>` : "",
     posting.descriptionHtml,
-    posting.state === "open" ? "<p><a href=\"#application\">Apply for this job</a></p>" : "",
-    posting.state === "closed" ? "<p>This job is no longer accepting applications</p>" : "",
+    "<p><a href=\"#application\">Apply for this job</a></p>",
   ].join("\n");
 }
 
