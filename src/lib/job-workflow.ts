@@ -5,8 +5,9 @@ export const JOB_STATUSES = [
   "rejected", "withdrawn", "irrelevant", "archived",
 ] as const satisfies readonly JobStatus[];
 
+/** `sourced` covers both To review and Saved for later; stageLabel tells them apart where the role is known. */
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
-  sourced: "Sourced",
+  sourced: "To review",
   to_apply: "Shortlisted",
   applied: "Applied",
   screening: "Recruiter screening",
@@ -54,7 +55,17 @@ export function quickAdvanceStatus(from: JobStatus) {
 /** A place a job can be moved to. `sourced` means "back to review"; `later` is sourced but already looked at. */
 export type JobDestination = JobStatus | "later";
 
-export const JOB_DESTINATION_LABELS: Record<JobDestination, string> = { ...JOB_STATUS_LABELS, sourced: "To review", later: "Saved for later" };
+export const JOB_DESTINATION_LABELS: Record<JobDestination, string> = { ...JOB_STATUS_LABELS, later: "Saved for later" };
+
+/** The name a person sees for a role's current stage: the Pipeline tab it sits in. */
+export function stageLabel(status: JobStatus, triaged: Date | string | boolean | null | undefined) {
+  return status === "sourced" && triaged ? JOB_DESTINATION_LABELS.later : JOB_STATUS_LABELS[status];
+}
+
+/** The Timeline sentence for a move, naming both stages as the Pipeline tabs do. */
+export function moveMessage(from: { status: JobStatus; triaged: Date | string | boolean | null | undefined }, to: { status: JobStatus; triaged: Date | string | boolean | null | undefined }) {
+  return `Moved role from ${stageLabel(from.status, from.triaged)} to ${stageLabel(to.status, to.triaged)}.`;
+}
 
 export function isJobDestination(value: string): value is JobDestination {
   return value === "later" || (JOB_STATUSES as readonly string[]).includes(value);

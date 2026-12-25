@@ -105,6 +105,11 @@ export function daysAgo(value: Date | string | null | undefined, now = new Date(
 /** Names a stored code would otherwise show the way it is typed: `linkedin_signin_started` reads "LinkedIn sign-in started", `cv_tailoring` reads "CV tailoring". */
 const PROPER_WORDS: [RegExp, string][] = [[/\bcv\b/g, "CV"], [/\blinkedin\b/g, "LinkedIn"], [/\bsignin\b/g, "sign-in"]];
 
+/** A role as a person tells two apart: its title, and its company when known. */
+export function roleName(title: string, company?: string | null) {
+  return company ? `${title} · ${company}` : title;
+}
+
 export function humanize(value: string | null | undefined) {
   if (!value) return "";
   const text = PROPER_WORDS.reduce((words, [code, name]) => words.replace(code, name), value.replaceAll("_", " "));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availableJobTransitions, canReachDestination, canTransitionJob, isJobDestination, jobDestinations, quickAdvanceStatus, resolveJobDestination } from "../src/lib/job-workflow";
+import { availableJobTransitions, canReachDestination, canTransitionJob, isJobDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, moveMessage, quickAdvanceStatus, resolveJobDestination, stageLabel } from "../src/lib/job-workflow";
 
 describe("job workflow", () => {
   it("never quick-advances terminal or offer states", () => {
@@ -41,5 +41,24 @@ describe("job workflow", () => {
     expect(resolveJobDestination("applied")).toEqual({ status: "applied", triaged: null });
     expect(isJobDestination("later")).toBe(true);
     expect(isJobDestination("nowhere")).toBe(false);
+  });
+
+  it("names the first stage as the Pipeline tabs do, never Sourced", () => {
+    expect(stageLabel("sourced", null)).toBe("To review");
+    expect(stageLabel("sourced", new Date("2026-01-05T09:00:00Z"))).toBe("Saved for later");
+    expect(stageLabel("sourced", true)).toBe("Saved for later");
+    expect(stageLabel("to_apply", new Date("2026-01-05T09:00:00Z"))).toBe("Shortlisted");
+    expect(stageLabel("irrelevant", null)).toBe("Passed");
+    expect(Object.values(JOB_STATUS_LABELS)).not.toContain("Sourced");
+    expect(JOB_DESTINATION_LABELS.sourced).toBe("To review");
+    expect(JOB_DESTINATION_LABELS.later).toBe("Saved for later");
+  });
+
+  it("writes Timeline moves with stage names, not stored codes", () => {
+    expect(moveMessage({ status: "sourced", triaged: null }, { status: "to_apply", triaged: null })).toBe("Moved role from To review to Shortlisted.");
+    expect(moveMessage({ status: "sourced", triaged: new Date("2026-01-05T09:00:00Z") }, { status: "to_apply", triaged: true })).toBe("Moved role from Saved for later to Shortlisted.");
+    expect(moveMessage({ status: "to_apply", triaged: true }, { status: "sourced", triaged: true })).toBe("Moved role from Shortlisted to Saved for later.");
+    expect(moveMessage({ status: "to_apply", triaged: true }, { status: "sourced", triaged: false })).toBe("Moved role from Shortlisted to To review.");
+    expect(moveMessage({ status: "applied", triaged: true }, { status: "screening", triaged: true })).toBe("Moved role from Applied to Recruiter screening.");
   });
 });

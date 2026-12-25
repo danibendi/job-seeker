@@ -14,7 +14,7 @@ import { addNote, bringBackJob } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE, roleTailoringState } from "@/lib/cv-tailoring";
 import type { getJobDetail } from "@/lib/data";
 import { daysAgo, fitBand, formatDate, formatShortDate, formatTime, formatWeekday, humanize, initials, scoreTone, shortSource, workModeLabel } from "@/lib/format";
-import { JOB_STATUS_LABELS } from "@/lib/job-workflow";
+import { JOB_STATUS_LABELS, stageLabel } from "@/lib/job-workflow";
 import { DEFAULT_TIME_ZONE } from "@/lib/time";
 import { inPostingCheckScope, isPostingMoved, postingDayLabel, postingMoveExplanation, postingNotice } from "@/lib/posting-status";
 
@@ -86,7 +86,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
         <Score value={job.fitScore} size="lg" />
       </div>
       <div className="cluster" style={{ marginTop: 12 }}>
-        <span className={`pill ${["rejected", "withdrawn", "archived", "irrelevant"].includes(job.status) ? "" : job.status === "offer" ? "good" : "brand"}`}>{moved ? "Closed" : JOB_STATUS_LABELS[job.status]}</span>
+        <span className={`pill ${["rejected", "withdrawn", "archived", "irrelevant"].includes(job.status) ? "" : job.status === "offer" ? "good" : "brand"}`}>{moved ? "Closed" : stageLabel(job.status, job.triagedAt)}</span>
         {job.fitScore != null && <span className={`pill ${tone === "low" ? "" : tone}`}>{fitBand(job.fitScore)}</span>}
         {job.workMode && <span className="pill outline">{workModeLabel(job.workMode)}</span>}
         {company.tier === "a" && <span className="pill night">Priority</span>}

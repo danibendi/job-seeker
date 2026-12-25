@@ -45,7 +45,7 @@ import { countApplicationsByWeek, isoWeekStart } from "@/lib/data-extra";
 import { getAppTimeZone } from "@/lib/data";
 import { startOfWeek } from "@/lib/time";
 import { addDays, targetForWeek } from "@/lib/weekly-progress";
-import { availableJobTransitions, canTransitionJob } from "@/lib/job-workflow";
+import { availableJobTransitions, canTransitionJob, stageLabel } from "@/lib/job-workflow";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { loadEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import { historyClock } from "@/lib/history-clock";
@@ -315,7 +315,7 @@ const handler = createMcpHandler((server) => {
       const now = await historyClock(tx, input.job_id);
       await tx.update(jobs).set({ status: input.status, statusChangedAt: now }).where(eq(jobs.id, input.job_id));
       await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: input.status, note: input.note, fromTriaged: Boolean(current.triagedAt), actor: "assistant", createdAt: now });
-      await tx.insert(activityLog).values({ actor: "assistant", type: "status_changed", jobId: input.job_id, message: `Moved role to ${input.status}.`, payload: { from_status: current.status, to_status: input.status, note: input.note } });
+      await tx.insert(activityLog).values({ actor: "assistant", type: "status_changed", jobId: input.job_id, message: `Moved role to ${stageLabel(input.status, current.triagedAt)}.`, payload: { from_status: current.status, to_status: input.status, note: input.note } });
     });
     return result({ job_id: input.job_id, status: input.status });
   });

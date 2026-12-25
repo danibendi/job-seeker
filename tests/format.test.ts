@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitBand, formatDate, humanize, makeDedupeKey, normalizeDedupePart, slugify } from "../src/lib/format";
+import { fitBand, formatDate, humanize, makeDedupeKey, normalizeDedupePart, roleName, slugify } from "../src/lib/format";
 
 describe("job normalization", () => {
   it("deduplicates cosmetic company and location differences", () => {
@@ -34,5 +34,13 @@ describe("stored codes in plain words", () => {
   it("leaves other words alone and an empty code empty", () => {
     expect(humanize("discovery")).toBe("Discovery");
     expect(humanize(null)).toBe("");
+  });
+});
+
+describe("role names", () => {
+  it("names a role by its title and, when known, its company", () => {
+    expect(roleName("Service Experience Lead", "Quayside Mutual")).toBe("Service Experience Lead · Quayside Mutual");
+    expect(roleName("Service Experience Lead", null)).toBe("Service Experience Lead");
+    expect(roleName("Service Experience Lead")).toBe("Service Experience Lead");
   });
 });

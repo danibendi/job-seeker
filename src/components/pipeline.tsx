@@ -11,7 +11,7 @@ import { SubmitButton } from "@/components/submit-button";
 import { Button } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/input";
 import { daysAgo, initials } from "@/lib/format";
-import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, type JobDestination } from "@/lib/job-workflow";
+import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, stageLabel, type JobDestination } from "@/lib/job-workflow";
 import { passesFitFilter, pipelineSearch, pipelineViewFromSearch } from "@/lib/pipeline-view";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
@@ -39,7 +39,6 @@ const matches = (stage: Stage, item: PipelineItem) => stage.statuses.includes(it
 const destinationsOf = (item: PipelineItem) => jobDestinations(item.job.status, Boolean(item.job.triagedAt));
 /** The first destination in a column that this job is actually allowed to reach, or null when the column is not a valid drop. */
 const dropTarget = (item: PipelineItem, stage: Stage) => stage.targets?.find((to) => canReachDestination(item.job.status, Boolean(item.job.triagedAt), to)) ?? null;
-const currentLabel = (item: PipelineItem) => item.job.status === "sourced" ? (item.job.triagedAt ? "Saved for later" : "To review") : JOB_STATUS_LABELS[item.job.status];
 
 /**
  * `minimumFitScore` is the search's minimum, which a link to To review without `min` uses. The
@@ -59,15 +58,18 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
   const [moveError, setMoveError] = useState("");
   const tabs = useRef<HTMLDivElement>(null);
 
-  // Opened on a stage further along (Home links to Closed): bring its tab into view.
+  // Bring the chosen stage's tab fully into view: opened on a stage further along (Home links
+  // to Closed), or a tap on a tab half hidden at either edge. Only when the stage (or the view
+  // that shows the tabs) changes, so it never fights the person's own sideways scrolling.
   useEffect(() => {
     const scroller = tabs.current;
     const active = scroller?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!scroller || !active) return;
-    const overflow = active.offsetLeft + active.offsetWidth - (scroller.scrollLeft + scroller.clientWidth);
-    if (overflow > 0) scroller.scrollLeft += overflow + 16;
-    // Only on first render; later stage changes come from taps on visible tabs.
-  }, []);
+    const box = scroller.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    if (tab.right > box.right) scroller.scrollLeft += tab.right - box.right + 16;
+    else if (tab.left < box.left) scroller.scrollLeft -= box.left - tab.left + 16;
+  }, [stage, view]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -122,7 +124,7 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       <div className="scroller" role="tablist" aria-label="Stage" ref={tabs}>
         {STAGES.map((option) => <button key={option.id} role="tab" aria-selected={stage === option.id} type="button" className={`seg ${stage === option.id ? "active" : ""}`} onClick={() => sync({ stage: option.id })}>{option.label}<span className="count">{counts[option.id]}</span></button>)}
       </div>
-      {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list">
+      {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list pipe-list">
         {visible.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
           <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
           <span style={{ minWidth: 0 }}>
@@ -131,7 +133,7 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
               <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}</span>
               <span className={`note truncate ${posting ? "warn" : ""}`}>{posting ?? JOB_STATUS_LABELS[job.status]}</span>
             </> : <>
-              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? JOB_STATUS_LABELS[job.status] : daysAgo(job.statusChangedAt)}</span>
+              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? stageLabel(job.status, job.triagedAt) : daysAgo(job.statusChangedAt)}</span>
               {posting && <span className="note warn truncate">{posting}</span>}
             </>}
           </span>
@@ -140,7 +142,7 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       </div></div> : <div className="card empty" style={{ marginTop: 8 }}><strong>Nothing here</strong><span className="small">{min > 0 ? "Lower the minimum fit or pick another stage." : "Pick another stage."}</span></div>}
     </> : <Board items={filtered} onMove={openMove} />}
 
-    <Sheet open={Boolean(moving)} onClose={closeMove} title={moving ? `Move ${moving.item.job.title}` : ""} subtitle={moving ? `Now: ${currentLabel(moving.item)} · ${moving.item.company.name}` : undefined} initialFocus="select">
+    <Sheet open={Boolean(moving)} onClose={closeMove} title={moving ? `Move ${moving.item.job.title}` : ""} subtitle={moving ? `Now: ${stageLabel(moving.item.job.status, moving.item.job.triagedAt)} · ${moving.item.company.name}` : undefined} initialFocus="select">
       {moving && <form action={async (form) => { try { await moveJob(form); closeMove(); } catch (cause) { setMoveError(cause instanceof Error ? cause.message : "Could not move this role"); } }}>
         <input type="hidden" name="jobId" value={moving.item.job.id} />
         <label className="label" htmlFor="board-status">Move to</label>

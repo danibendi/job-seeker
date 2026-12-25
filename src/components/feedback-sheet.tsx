@@ -21,7 +21,7 @@ const reasonsUse = (assistant: string) => `Reasons show in Insights and help ${a
 
 export const VERDICT_COPY: Record<Verdict, { title: string; sub: (assistant: string) => string; confirm: string }> = {
   relevant: { title: "Shortlist this role?", sub: (assistant) => `It moves to Shortlisted. ${reasonsUse(assistant)}`, confirm: "Shortlist" },
-  maybe: { title: "Save for later?", sub: () => "It stays in Sourced without asking again.", confirm: "Save" },
+  maybe: { title: "Save for later?", sub: () => "It moves to Saved for later without asking again.", confirm: "Save" },
   irrelevant: { title: "Pass on this role?", sub: reasonsUse, confirm: "Pass" },
 };
 
