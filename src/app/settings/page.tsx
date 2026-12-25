@@ -11,7 +11,7 @@ import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
 import { getSettingsData, isSearchQueued } from "@/lib/data";
-import { LIMITS } from "@/lib/settings";
+import { LIMITS, searchFormValues } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
 import { vapidConfig } from "@/lib/web-push";
 import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
@@ -75,7 +75,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "search" && <div className="stack">
     {review && <SearchReviewCard active={review.active} lastApplied={review.lastApplied} assistantLabel={workspace?.assistantLabel.trim() || "Assistant"} timeZone={timeZone} flash={reviewFlash} />}
-    <SaveForm key={stableJsonHash(settings).slice(0, 16)} action={saveSearchPreferences} className="card card-pad settings-card">
+    <SaveForm key={stableJsonHash(searchFormValues(settings)).slice(0, 16)} action={saveSearchPreferences} className="card card-pad settings-card">
       <h2>What to look for</h2>
       <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Technical programme manager" />
       <div>

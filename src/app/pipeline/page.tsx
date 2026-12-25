@@ -9,13 +9,10 @@ import { Input, Textarea } from "@/components/ui/input";
 export const metadata: Metadata = { title: "Pipeline" };
 export const dynamic = "force-dynamic";
 
-export default async function PipelinePage({ searchParams }: { searchParams: Promise<{ stage?: string; min?: string; view?: string }> }) {
-  const query = await searchParams;
+export default async function PipelinePage() {
   const [rows, settings, timeZone] = await Promise.all([getPipelineData(), getSearchSettings(), getAppTimeZone()]);
   const now = new Date();
   const items = rows.map((item) => ({ ...item, posting: postingRowWarning(item.job, now, timeZone) }));
-  const requestedMin = query.min == null ? NaN : Number(query.min);
-  const initialMin = Number.isInteger(requestedMin) && requestedMin >= 0 && requestedMin <= 100 ? requestedMin : (query.stage === "sourced" ? settings.minimumFitScore : 0);
   const active = items.filter((item) => ["to_apply", "applied", "screening", "interviewing", "offer"].includes(item.job.status)).length;
   return <>
     <header className="page-head"><div><h1>Pipeline</h1><p className="sub">{active} active {active === 1 ? "role" : "roles"}</p></div></header>
@@ -27,6 +24,6 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         <div><label className="label" htmlFor="manual-description">Description <span className="opt">optional</span></label><Textarea id="manual-description" name="descriptionMd" rows={8} /></div>
       </SaveForm></div>
     </details>
-    <Pipeline items={items} initialStage={query.stage ?? "active"} initialMin={initialMin} initialView={query.view === "board" ? "board" : "list"} />
+    <Pipeline items={items} minimumFitScore={settings.minimumFitScore} />
   </>;
 }

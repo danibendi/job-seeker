@@ -6,6 +6,7 @@ import { AddSource, SourceEditor } from "@/components/directory";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { Markdown } from "@/components/markdown";
+import { watchlistRowId } from "@/components/reveal-row";
 import { hasDatabase } from "@/db";
 import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { getAppTimeZone, getSearchSettings } from "@/lib/data";
@@ -92,7 +93,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
         timeZone: timeZone ?? "UTC",
         now,
       });
-      return <Disclosure key={item.id} title={item.label} meta={<Meta cadence={item.cadence} view={view} />}>
+      return <Disclosure key={item.id} id={watchlistRowId(item.id)} title={item.label} meta={<Meta cadence={item.cadence} view={view} />}>
         <div className="stack" style={{ gap: 10 }}>
           {view.kind === "report" ? <Report view={view} /> : <Markdown className="compact" content={view.findingsMd} fallback={view.emptyText ?? "No findings recorded yet."} />}
           {url && <a className="link small" href={url} target="_blank" rel="noreferrer">Open <ExternalLink size={12} style={{ display: "inline", verticalAlign: -1 }} aria-hidden /></a>}

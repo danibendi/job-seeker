@@ -88,7 +88,7 @@ export async function queueAnswerNotification(store: Store, requestId: string) {
   const [request] = await store.select({ text: requests.text, jobId: requests.jobId, purpose: requests.purpose }).from(requests).where(eq(requests.id, requestId)).limit(1);
   if (!request || request.purpose !== "question") return;
   const workspace = await getWorkspace(store);
-  await queue(store, `answer:${requestId}`, answerNotification(workspace.assistantLabel, request.text, request.jobId));
+  await queue(store, `answer:${requestId}`, answerNotification(workspace.assistantLabel, request.text, request.jobId, requestId));
 }
 
 export async function queueTailoringNotification(store: Store, tailoringId: string) {

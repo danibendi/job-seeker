@@ -97,8 +97,9 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
 
 const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
 
-export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], interruptedTaskIds }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; interruptedTaskIds?: readonly string[] }) {
+export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[] }) {
   const dismissed = new Set(dismissedRequestIds);
+  const closedReviews = new Set(closedReviewTaskIds);
   const offered = selectableExecutors();
   const interruptedIds = interruptedTaskIds ? new Set(interruptedTaskIds) : null;
   // Group evaluation children once; the list can hold the whole owner-action backlog.
@@ -115,6 +116,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";
     const superseded = isSupersededAgentTaskCheckpoint(task.checkpoint, task.id) || replacedByTailoring;
     const requestDismissed = task.requestId !== null && dismissed.has(task.requestId);
+    // A search review that was dismissed or has moved on: the server refuses to retry its task.
+    const reviewClosed = closedReviews.has(task.id);
     const message = typeof task.checkpoint.message === "string" ? task.checkpoint.message : null;
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
     const children = evaluationsByParent.get(task.id) ?? [];
@@ -150,7 +153,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
         {task.status === "queued" && choices.length === 1 && task.executor !== choices[0] && <SaveForm action={controlAgentTask} label={`Assign to ${EXECUTOR_SHORT[choices[0]]}`} pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><input type="hidden" name="executor" value={choices[0]} /></SaveForm>}
         {task.status === "queued" && choices.length > 1 && <SaveForm action={controlAgentTask} label="Assign" pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><label className="sr-only" htmlFor={`executor-${task.id}`}>Executor</label><Select className="field-sm" name="executor" id={`executor-${task.id}`} defaultValue={supportedExecutor(task.executor, choices) === "unassigned" ? choices[0] : supportedExecutor(task.executor, choices)}>{choices.map((executor) => <option value={executor} key={executor}>{EXECUTOR_SHORT[executor]}</option>)}</Select></SaveForm>}
         {active && <SaveForm action={controlAgentTask} label="Cancel" pendingLabel="Cancelling…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="cancel" /></SaveForm>}
-        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && task.kind !== "linkedin_signin" && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
+        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && !reviewClosed && task.kind !== "linkedin_signin" && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
       </div>
     </article>;
   })}</div>;
