@@ -22,7 +22,6 @@ export function ScheduleForm({ schedule: initial, tailorCvSuggestions, timeZone,
         <span className="label">{schedule.frequency === "weekly" ? "Day" : "Days"}</span>
         <div className="day-picks">{WEEKDAYS.map((day) => <label className="chip-toggle" key={day.id}><input type={schedule.frequency === "weekly" ? "radio" : "checkbox"} name="days" value={day.id} checked={schedule.days.includes(day.id)} onChange={() => setSchedule({ ...schedule, days: schedule.frequency === "weekly" ? [day.id] : schedule.days.includes(day.id) ? schedule.days.filter((item) => item !== day.id) : [...schedule.days, day.id] })} /><span>{day.label}</span></label>)}</div>
       </div>}
-      <div><label className="label" htmlFor="max-jobs">Public roles saved per search, at most</label><Input id="max-jobs" name="maxJobs" type="number" inputMode="numeric" min={1} max={100} required defaultValue={schedule.maxJobs} /><p className="small muted" style={{ marginTop: 6 }}>LinkedIn keeps every eligible evaluated role.</p></div>
     </div>
     <label className="switch-row" style={{ borderTop: 0 }}><span className="switch-text">Suggest the best CV for each role</span><span className="switch"><input type="checkbox" name="tailorCvSuggestions" defaultChecked={tailorCvSuggestions} /><span /></span></label>
   </SaveForm>;
