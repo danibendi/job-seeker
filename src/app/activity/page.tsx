@@ -68,6 +68,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
   const hasAssistant = assistantStatus.state !== "none";
   const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
+  // Running means a worker has it now: not paused with the assistant, and not left behind by a worker that stopped.
+  const searchRunning = !waitingOnOwner && data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && request.status === "in_progress" && !interruptedRequests.has(request.id));
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
@@ -75,7 +77,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   return <>
     <HashScroll />
     <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
-    <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} />} />
+    <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} running={searchRunning} />} />
     <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />
     <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</nav>
 

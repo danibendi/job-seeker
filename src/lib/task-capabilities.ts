@@ -2,7 +2,7 @@ import "server-only";
 import { and, desc, eq, gt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { activityLog, agentTasks, companies, cvTailorings, cvVariants, eventsOutbox, feedback, jobs, linkedinSnapshots, requests, strategySections } from "@/db/schema";
+import { activityLog, agentTasks, companies, cvTailorings, cvVariants, eventsOutbox, feedback, jobs, linkedinSnapshots, requests, strategySections, workspaces } from "@/db/schema";
 import { MAX_TAILORING_CHANGES, tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
@@ -16,6 +16,7 @@ import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedP
 import { searchReviewTaskContext } from "@/lib/search-review-store";
 import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
 import { WorkerHttpError } from "@/lib/worker-auth";
+import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { queueTailoringNotification } from "@/lib/notifications";
 
@@ -408,6 +409,12 @@ function assertLinkedinPromotionEvidence(
   if (issue) throw new WorkerHttpError(issue, 400);
 }
 
+/** The assistant's name as the owner's screens show it. Read only, so a worker's write never creates the workspace row. */
+async function assistantName(tx: TaskTx) {
+  const [workspace] = await tx.select({ assistantLabel: workspaces.assistantLabel }).from(workspaces).where(eq(workspaces.id, WORKSPACE_ID)).limit(1);
+  return workspace?.assistantLabel || "Assistant";
+}
+
 async function ensureDiscoveredCompany(inputName: string, tx: TaskTx) {
   const name = companyDisplayName(inputName);
   if (!companyDisplayNameFitsStorage(inputName)) throw new WorkerHttpError("Company name must be 1 to 300 characters after normalization", 400);
@@ -482,7 +489,7 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
     await linkSavedWatchlistRoles(tx, { url: input.url }, task.id);
     await rememberSearchJob(tx, task, job.id);
   }
-  await tx.insert(activityLog).values({ actor: "system", type: "job_discovered", jobId: job.id, message: `${task.executor === "api" ? "API worker" : task.executor === "codex" ? "Codex" : "Hermes"} found ${input.title} at ${input.company}.`, payload: { task_id: task.id, search_task_id: quotaId, policyHash, policyEvidence: input.policy_evidence, ...(sourceVerification ? { sourceVerification, serverSourceReceipt, sourceVerificationAuthority: "server_direct_fetch" } : {}) } });
+  await tx.insert(activityLog).values({ actor: "system", type: "job_discovered", jobId: job.id, message: `${await assistantName(tx)} found ${input.title} at ${input.company}.`, payload: { task_id: task.id, search_task_id: quotaId, policyHash, policyEvidence: input.policy_evidence, ...(sourceVerification ? { sourceVerification, serverSourceReceipt, sourceVerificationAuthority: "server_direct_fetch" } : {}) } });
   return { job_id: job.id, outcome: "created" as const };
 }
 
