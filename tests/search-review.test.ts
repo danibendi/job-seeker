@@ -68,6 +68,12 @@ describe("search review proposals", () => {
     expect(() => normalizeReviewValue("minimumFitScore", 73)).toThrow(/multiple of 5/);
     expect(() => normalizeReviewValue("targetRoles", ["Hybrid\u0000only"])).toThrow(/NUL/);
     expect(normalizeReviewValue("notesMd", String.raw`Mention the \u0000 escape`)).toBe(String.raw`Mention the \u0000 escape`);
+    // Half of an emoji is what a JSON column refuses; a whole one, and the escape written out as text, are fine.
+    expect(() => normalizeReviewValue("notesMd", "Prefers \uD83D teams")).toThrow(/half of a surrogate pair/);
+    expect(() => normalizeReviewValue("targetRoles", ["Lead \uDE00"])).toThrow(/half of a surrogate pair/);
+    expect(() => normalizeReviewValue("locations", [{ city: "Leeds\uDE00\uD83D", country: "GB" }])).toThrow(/half of a surrogate pair/);
+    expect(normalizeReviewValue("notesMd", "Prefers \u{1F600} teams")).toBe("Prefers \u{1F600} teams");
+    expect(normalizeReviewValue("notesMd", String.raw`Mention the \uD83D escape`)).toBe(String.raw`Mention the \uD83D escape`);
     expect(normalizeReviewValue("locations", [{ city: "Leeds", country: "gb", radiusKm: 999 }])).toEqual([{ city: "Leeds", country: "GB", radiusKm: 500 }]);
   });
 
@@ -216,6 +222,9 @@ describe("search review questions and answers", () => {
     expect(reviewQuestionsSchema.safeParse(questions.slice(0, 2)).success).toBe(false);
     expect(reviewQuestionsSchema.safeParse([...questions.slice(0, 2), { ...questions[2], id: "roles" }]).success).toBe(false);
     expect(reviewQuestionsSchema.safeParse([...questions.slice(0, 2), { ...questions[2], id: "__proto__" }]).success).toBe(false);
+    expect(reviewQuestionsSchema.safeParse([{ ...questions[0], text: "Which roles \uD83D should we search for?" }, ...questions.slice(1)]).success).toBe(false);
+    expect(reviewQuestionsSchema.safeParse([{ ...questions[0], options: ["Design \uDE00", "Product Operations Lead"] }, ...questions.slice(1)]).success).toBe(false);
+    expect(reviewQuestionsSchema.safeParse([{ ...questions[0], options: ["Design \u{1F600}", "Product Operations Lead"] }, ...questions.slice(1)]).success).toBe(true);
   });
 
   it("keeps only offered options and refuses two picks for a single-choice question", () => {
