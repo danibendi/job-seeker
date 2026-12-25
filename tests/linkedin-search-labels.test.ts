@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkedinReadLabel, linkedinSkippedLabel } from "../src/lib/linkedin-search-labels";
+import { linkedinReadLabel, linkedinSkippedLabel, linkedinSkippedNote } from "../src/lib/linkedin-search-labels";
 
 describe("LinkedIn lines on a search", () => {
   it("names the days a LinkedIn read covered", () => {
@@ -17,5 +17,15 @@ describe("LinkedIn lines on a search", () => {
     expect(linkedinSkippedLabel("not_connected")).toBe("LinkedIn skipped: not connected.");
     expect(linkedinSkippedLabel(null)).toBeNull();
     expect(linkedinSkippedLabel("worker text that must not be shown")).toBeNull();
+  });
+
+  it("shows the reason on a search that ran or was cancelled, not on one queued again", () => {
+    // Activity's search list: a LinkedIn-only search cancelled at its claim says why in both states.
+    expect(linkedinSkippedNote({ status: "cancelled", linkedinSkipped: "signed_out" })).toBe("LinkedIn skipped: signed out. Sign in again in Settings → Search.");
+    expect(linkedinSkippedNote({ status: "cancelled", linkedinSkipped: "not_connected" })).toBe("LinkedIn skipped: not connected.");
+    expect(linkedinSkippedNote({ status: "succeeded", linkedinSkipped: "signed_out" })).toBe("LinkedIn skipped: signed out. Sign in again in Settings → Search.");
+    // After Retry the next claim reads the connection again.
+    expect(linkedinSkippedNote({ status: "queued", linkedinSkipped: "signed_out" })).toBeNull();
+    expect(linkedinSkippedNote({ status: "cancelled", linkedinSkipped: null })).toBeNull();
   });
 });

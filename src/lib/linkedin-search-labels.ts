@@ -22,9 +22,18 @@ export function linkedinReadLabel(result: Record<string, unknown> | null | undef
   return `LinkedIn search: past ${days} days, since ${formatShortDate(new Date(started.getTime() - lookback * 1_000), timeZone)}.`;
 }
 
-/** Why a search left LinkedIn out, from the reason the app recorded when it queued the search. */
+/** Why a search left LinkedIn out, from the reason the app recorded when a worker claimed the search. */
 export function linkedinSkippedLabel(linkedinSkipped: unknown) {
   if (linkedinSkipped === "signed_out") return "LinkedIn skipped: signed out. Sign in again in Settings → Search.";
   if (linkedinSkipped === "not_connected") return "LinkedIn skipped: not connected.";
   return null;
+}
+
+/**
+ * The reason to show beside one search. A queued search has not been decided:
+ * its next claim reads the connection again, so a reason left by an earlier
+ * attempt (before a Retry) is not shown.
+ */
+export function linkedinSkippedNote(search: { status: string; linkedinSkipped: unknown }) {
+  return search.status === "queued" ? null : linkedinSkippedLabel(search.linkedinSkipped);
 }

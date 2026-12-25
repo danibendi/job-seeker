@@ -265,6 +265,23 @@ try {
  const [{result:searchResult}]=await db`select result from agent_tasks where id=${searchGrant.task.id}`;
  const coverage=searchResult.watchlist_coverage;
  check(coverage?.due===3&&coverage.read_by_assistant===1&&coverage.failed===2&&coverage.not_fit===1&&coverage.saved===1&&coverage.still_to_look_at===1,'the app derives the search\'s Watchlist coverage');
+ // LinkedIn: a search with no other source is cancelled at its claim while LinkedIn cannot be read. No worker
+ // receives it, and the task keeps why and which sources it asked for, so Activity can say so and a retry starts from them.
+ await db`update agent_execution_settings set search_sources='{linkedin}'`;
+ for(const reason of ['not_connected','signed_out']){
+  if(reason==='signed_out')await db`insert into linkedin_connection(id,status,account_name,signed_out_at) values('owner','signed_out','Synthetic Account',now()) on conflict(id) do update set status='signed_out',account_name='Synthetic Account',signed_out_at=now()`;
+  const linkedinOnly=await mcp('request_search',{});
+  assert.equal(typeof linkedinOnly.task?.id,'string',`a LinkedIn-only search is queued while ${reason}`);
+  let cancelled={status:'queued'};
+  for(const until=Date.now()+70_000;cancelled.status==='queued'&&Date.now()<until;){
+   const claimed=await http('/api/worker/tasks/claim',worker,{kinds:['search']});
+   assert.equal(claimed.status,200,'claiming with no readable source is accepted');
+   assert.equal(claimed.data?.task,null,'a LinkedIn-only search is not handed to a worker while LinkedIn cannot be read');
+   [cancelled]=await db`select status,payload,last_error from agent_tasks where id=${linkedinOnly.task.id}`;
+   if(cancelled.status==='queued')await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  check(cancelled.status==='cancelled'&&cancelled.payload.linkedinSkipped===reason&&JSON.stringify(cancelled.payload.requestedSources)==='["linkedin"]'&&JSON.stringify(cancelled.payload.sources)==='["linkedin"]'&&cancelled.last_error?.startsWith('Skipped: LinkedIn'),`a LinkedIn-only search claimed while ${reason} is cancelled and keeps why and what it asked for`);
+ }
  console.log(JSON.stringify({schema:'job-seeker.protocol-verification',at:new Date().toISOString(),status:'passed',checks},null,2));
 } catch(error) {
  console.error(JSON.stringify({status:'failed',checks,error:error instanceof assert.AssertionError?error.message:'Verification operation failed; inspect private server logs.'},null,2));

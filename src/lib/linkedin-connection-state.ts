@@ -144,7 +144,7 @@ export function linkedinSearchAdmission(sources: readonly string[], row: { statu
   }
   return {
     sources: sources.filter((source) => source !== "linkedin"),
-    skipped: (row?.status === "signed_out" ? "signed_out" : "not_connected") as "signed_out" | "not_connected",
+    skipped: (row?.status === "signed_out" ? "signed_out" : "not_connected") as LinkedinSkipReason,
     expectedName: null,
     connectedAt: null,
   };
@@ -157,6 +157,27 @@ export function linkedinSearchAdmission(sources: readonly string[], row: { statu
 export function requestedSearchSources(payload: Record<string, unknown>) {
   const raw = Array.isArray(payload.requestedSources) ? payload.requestedSources : payload.sources;
   return Array.isArray(raw) ? raw.filter((source): source is string => typeof source === "string") : [];
+}
+
+export type LinkedinSkipReason = "signed_out" | "not_connected";
+
+/** What the owner is told when a search is cancelled because LinkedIn was its only source and could not be read. */
+export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
+  return skipped === "signed_out"
+    ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
+    : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
+}
+
+/**
+ * What such a cancelled search keeps in its payload: why LinkedIn was left out,
+ * which Activity shows, and the sources it asked for, which a retry starts
+ * from. The account of an earlier connection is dropped; `sources` stays as it
+ * was, because the search read nothing.
+ */
+export function sourcelessSearchPayload(payload: Record<string, unknown>, skipped: LinkedinSkipReason) {
+  const { linkedinAccount: _account, ...kept } = payload;
+  void _account;
+  return { ...kept, requestedSources: requestedSearchSources(payload), linkedinSkipped: skipped };
 }
 
 /**

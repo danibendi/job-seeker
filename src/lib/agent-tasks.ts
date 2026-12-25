@@ -46,7 +46,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
-import { linkedinSearchAdmission, requestedSearchSources, signinCleanupDeadline, staleSigninOutcome } from "@/lib/linkedin-connection-state";
+import { linkedinSearchAdmission, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkipReason } from "@/lib/linkedin-connection-state";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
 import {
   queueAnswerNotification,
@@ -497,12 +497,14 @@ function admitSearchSources(candidate: typeof agentTasks.$inferSelect, payload: 
   return { payload: { ...base, linkedinSkipped: admission.skipped }, noSource: admission.sources.length ? null : admission.skipped };
 }
 
-/** A search left with no source once LinkedIn is skipped is cancelled with that reason; it opens no browser. */
-async function cancelSourcelessSearch(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, skipped: "signed_out" | "not_connected", now: Date) {
-  const message = skipped === "signed_out"
-    ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
-    : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
-  await store.update(agentTasks).set({ status: "cancelled", lastError: message, completedAt: now, updatedAt: now })
+/**
+ * A search left with no source once LinkedIn is skipped is cancelled with that
+ * reason; it opens no browser. Its payload keeps the reason and the sources it
+ * asked for, so Activity says why and a retry reads LinkedIn once it is connected.
+ */
+async function cancelSourcelessSearch(store: AgentTaskTransaction, candidate: typeof agentTasks.$inferSelect, skipped: LinkedinSkipReason, now: Date) {
+  const message = sourcelessSearchMessage(skipped);
+  await store.update(agentTasks).set({ status: "cancelled", payload: sourcelessSearchPayload(candidate.payload, skipped), lastError: message, completedAt: now, updatedAt: now })
     .where(and(eq(agentTasks.id, candidate.id), eq(agentTasks.status, "queued")));
   if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, candidate.requestId));
   await emitTaskEvent(store, "system", "agent_task_cancelled", { task_id: candidate.id, reason: `linkedin_${skipped}` }, message);

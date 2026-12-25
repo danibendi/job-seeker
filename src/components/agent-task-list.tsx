@@ -9,7 +9,8 @@ import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecor
 import { isInterruptedTask } from "@/lib/assistant-status";
 import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
-import { linkedinReadLabel, linkedinSkippedLabel } from "@/lib/linkedin-search-labels";
+import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
+import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -119,7 +120,10 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const children = evaluationsByParent.get(task.id) ?? [];
     const continuing = record(task.result?.linkedin_continuation)?.resume === true;
     const readLabel = linkedinReadLabel(task.result, timeZone);
-    const skippedLabel = task.kind === "search" ? linkedinSkippedLabel(task.payload.linkedinSkipped) : null;
+    // Not repeated when the error line below is the same reason (a search cancelled for having no other source).
+    const skipped = task.payload.linkedinSkipped;
+    const cancelledForIt = (skipped === "signed_out" || skipped === "not_connected") && task.lastError === sourcelessSearchMessage(skipped);
+    const skippedLabel = task.kind === "search" && !cancelledForIt ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped }) : null;
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
     const runSummary = workerRunSummary(task);

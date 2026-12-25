@@ -21,6 +21,8 @@ import {
   type SigninTaskRef,
   requestedSearchSources,
   signinCleanupDeadline,
+  sourcelessSearchMessage,
+  sourcelessSearchPayload,
 } from "@/lib/linkedin-connection-state";
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -118,6 +120,25 @@ describe("searches and the LinkedIn connection", () => {
     expect(requestedSearchSources({ sources: ["public", "linkedin"] })).toEqual(["public", "linkedin"]);
   });
 
+  it("keeps why a LinkedIn-only search was cancelled, and what it asked for, in both disconnected states", () => {
+    const stored = { purpose: "search_now", sources: ["linkedin"], execution: { sources: ["linkedin"], maxPages: 5 }, linkedinAccount: { expectedName: "Alex Morgan", connectedAt: null } };
+    for (const [connection, skipped] of [[row({ status: "signed_out", accountName: "Alex Morgan" }), "signed_out"], [null, "not_connected"]] as const) {
+      // The claim finds no source left, so the search is cancelled with this payload.
+      const admission = linkedinSearchAdmission(requestedSearchSources(stored), connection);
+      expect(admission).toMatchObject({ sources: [], skipped });
+      const kept = sourcelessSearchPayload(stored, admission.skipped!);
+      expect(kept).toEqual({ purpose: "search_now", sources: ["linkedin"], execution: { sources: ["linkedin"], maxPages: 5 }, requestedSources: ["linkedin"], linkedinSkipped: skipped });
+      // A retry starts from what it asked for: LinkedIn again once connected, cancelled again while it is not.
+      expect(linkedinSearchAdmission(requestedSearchSources(kept), row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ sources: ["linkedin"], skipped: null, expectedName: "Alex Morgan" });
+      expect(linkedinSearchAdmission(requestedSearchSources(kept), connection)).toMatchObject({ sources: [], skipped });
+    }
+    // The sources asked for survive even when an earlier claim had narrowed `sources`.
+    expect(sourcelessSearchPayload({ sources: [], requestedSources: ["linkedin"], linkedinSkipped: "not_connected" }, "signed_out"))
+      .toEqual({ sources: [], requestedSources: ["linkedin"], linkedinSkipped: "signed_out" });
+    expect(sourcelessSearchMessage("signed_out")).toBe("Skipped: LinkedIn signed you out. Sign in again in Settings → Search.");
+    expect(sourcelessSearchMessage("not_connected")).toBe("Skipped: LinkedIn is not connected. Connect it in Settings → Search.");
+  });
+
   it("catches up to the last finished read, from one day to 30 days", () => {
     const day = 86_400;
     // No finished read in the last 30 days: look back the full 30.
@@ -187,5 +208,16 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(html).not.toContain("Retry");
     const skipped = { ...base, id: "22222222-2222-4222-8222-222222222222", kind: "search", status: "succeeded", dedupeKey: "skipped", result: { summary: "Done." }, payload: { sources: ["public"], linkedinSkipped: "signed_out" } } as AgentTaskRecord;
     expect(renderToStaticMarkup(<AgentTaskList tasks={[skipped]} timeZone="UTC" />)).toContain("LinkedIn skipped: signed out.");
+    // A search cancelled for having no other source says why once, in its error line.
+    for (const reason of ["signed_out", "not_connected"] as const) {
+      const cancelled = { ...skipped, status: "cancelled", result: null, lastError: sourcelessSearchMessage(reason), payload: sourcelessSearchPayload({ sources: ["linkedin"] }, reason) } as AgentTaskRecord;
+      const cancelledHtml = renderToStaticMarkup(<AgentTaskList tasks={[cancelled]} timeZone="UTC" />);
+      expect(cancelledHtml).toContain(sourcelessSearchMessage(reason));
+      expect(cancelledHtml).not.toContain("LinkedIn skipped:");
+      expect(cancelledHtml).toContain("Retry");
+      // Queued again by Retry: the next claim decides, so the old reason is not shown.
+      const requeued = { ...cancelled, status: "queued", lastError: null } as AgentTaskRecord;
+      expect(renderToStaticMarkup(<AgentTaskList tasks={[requeued]} timeZone="UTC" />)).not.toContain("LinkedIn skipped:");
+    }
   });
 });
