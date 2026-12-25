@@ -158,9 +158,9 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
 
   await openActivity("timeline");
   const roleLink = page.locator(".timeline-text", { hasText: "Answered a fictional interview-prep question for Blue Oak Robotics" })
-    .getByRole("link", { name: "Open", exact: true });
+    .getByRole("link", { name: "Design Operations Manager · Blue Oak Robotics", exact: true });
   const rolePath = await roleLink.getAttribute("href", clickDeadline);
-  if (!rolePath?.startsWith("/jobs/")) throw new Error("Timeline Open does not link to a role.");
+  if (!rolePath?.startsWith("/jobs/")) throw new Error("Timeline role link does not link to a role.");
   await click("Open role from Timeline", roleLink, async () => {
     await expect(page).toHaveURL(rolePath, clickDeadline);
     await expect(heading("Design Operations Manager")).toBeVisible(clickDeadline);
@@ -226,6 +226,9 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   await expect(found).toBeHidden();
   await click("Answer on a finished search", page.locator(".srow").filter({ has: found }).getByText("Answer", { exact: true }), () => expect(found).toBeVisible(clickDeadline));
 
+  // One that did not finish says why, as its request does.
+  await expect(page.locator(".srow", { hasText: "Didn’t finish" }).getByText("Synthetic search failure for the browser check.")).toBeVisible();
+
   // DEV-192: a refused Search now gives its reason in the page, not inside the sticky app bar.
   await page.goto("/operator?tab=setup");
   await page.waitForLoadState("networkidle");
@@ -277,11 +280,22 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   await click("Search now → waiting, with what for", page.getByRole("button", { name: "Search now", exact: true }), async () => {
     await expect(page.locator(".srow").first()).toContainText("Waiting · no assistant connected", clickDeadline);
   });
-  await openTasks();
-  const queuedSearch = page.locator("article", { hasText: "Job search" }).filter({ hasText: "Queued" }).first();
+  await openActivity("requests");
+  const waitingRequest = page.locator(".row", { hasText: "Draft a concise follow-up for Harbor & Finch" });
+  await click("Waiting request → its task", waitingRequest.getByRole("link", { name: "Draft a concise follow-up for Harbor & Finch", exact: true }), () => expect(page.locator("article[aria-current]").getByText("Waiting for user")).toBeInViewport(clickDeadline));
+  await openActivity("requests");
+  await click("Role on a waiting request", waitingRequest.getByRole("link", { name: "Service Design Lead", exact: true }), async () => {
+    await expect(page).toHaveURL(/\/jobs\//, clickDeadline);
+  });
+  await openActivity("searches");
+  // The waiting search opens its task, where it can be cancelled.
+  const queuedSearch = page.locator("article[aria-current]", { hasText: "Job search" }).filter({ hasText: "Queued" });
+  await click("Waiting search → its task", page.locator(".srow").first(), () => expect(queuedSearch).toBeInViewport(clickDeadline));
   await click("Cancel the search", queuedSearch.getByRole("button", { name: "Cancel", exact: true }), async () => {
     await expect(page.locator("article", { hasText: "Job search" }).filter({ hasText: "Queued" })).toHaveCount(0, clickDeadline);
   });
+  await openActivity("timeline");
+  await expect(page.locator(".timeline-text", { hasText: "Cancelled a job search." })).toHaveCount(hasTouch ? 2 : 1, clickDeadline);
   await openActivity("requests");
   const cancelledRow = page.locator(".row", { hasText: "Run a job search now" }).first();
   await expect(cancelledRow.getByText(/· Cancelled by you · Search/)).toBeVisible(clickDeadline);

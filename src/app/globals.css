@@ -67,7 +67,7 @@ p { margin: 0; }
 .main { width: 100%; max-width: 1080px; margin: 0 auto; padding: 14px 16px calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom)); }
 .main.narrow { max-width: 760px; }
 .sidebar { display: none; }
-.tabbar { position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding: 6px 6px env(safe-area-inset-bottom); display: grid; grid-template-columns: repeat(5, 1fr); background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border-top: 1px solid var(--line); }
+.tabbar { position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding: 6px 6px env(safe-area-inset-bottom); display: grid; grid-template-columns: repeat(5, 1fr); background: var(--surface); border-top: 1px solid var(--line); }
 .tab { display: grid; justify-items: center; align-content: center; gap: 3px; color: var(--ink-3); font-size: 10.5px; font-weight: 600; border-radius: 12px; min-height: 48px; }
 .tab svg { width: 22px; height: 22px; }
 .tab.active { color: var(--brand); }
@@ -75,7 +75,7 @@ p { margin: 0; }
 .tab-badge { position: absolute; top: 2px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 10px; font-weight: 700; display: grid; place-items: center; }
 .tab-icon { position: relative; }
 
-.appbar { position: sticky; top: 0; z-index: 30; min-height: var(--appbar-h); display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 6px; margin: -14px -16px 12px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.appbar { position: sticky; top: 0; z-index: 30; min-height: var(--appbar-h); display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 6px; margin: -14px -16px 12px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; background: var(--bg); }
 .appbar-title { font-family: var(--font-display); font-weight: 650; font-size: 15.5px; letter-spacing: -0.01em; text-align: center; }
 .appbar-actions { display: flex; gap: 4px; justify-content: flex-end; min-width: 44px; }
 .icon-btn { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--ink); background: transparent; }
@@ -99,13 +99,14 @@ p { margin: 0; }
 .inset { background: var(--surface-2); border-radius: var(--radius-sm); padding: 12px 14px; }
 .hero { padding: 14px 16px 12px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
 .hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
-.hero-stat { display: grid; gap: 4px; padding: 4px 12px 2px; min-width: 0; color: inherit; }
+.hero-stat { display: grid; align-content: start; gap: 4px; padding: 4px 12px 2px; min-width: 0; color: inherit; }
 .hero-stat:first-child { padding-left: 0; }
 .hero-stat + .hero-stat { border-left: 1px solid var(--line); }
 .hero-stat .value { font-family: var(--font-display); font-size: 30px; font-weight: 650; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; transition: color 120ms ease; }
 .hero-stat:hover .value, .hero-stat .value.brand { color: var(--brand); }
 .hero-stat .value small { font-size: 14px; color: var(--ink-3); font-weight: 500; margin-left: 2px; }
 .hero-stat .label { font-size: 11.5px; color: var(--ink-3); font-weight: 600; }
+.hero-stat .label small { display: block; font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .hero h1 { font-size: 26px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.05; }
 .hero .sub { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
 
@@ -168,8 +169,11 @@ p { margin: 0; }
 .btn-row .btn { width: 100%; }
 
 /* ---------- Segmented / chips ---------- */
-.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 6px; margin: 0 -16px; padding-inline: 16px; scroll-snap-type: x proximity; }
+.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 6px; margin: 0 -16px; padding-inline: 16px; scroll-padding-inline: 16px; scroll-snap-type: x proximity; }
 .scroller::-webkit-scrollbar { display: none; }
+/* On a phone the strip runs to the screen's edges: what scrolls out fades there, so a tab half off screen reads as "more this way", not as cut off.
+   Tabs settle a gutter in from the edge (scroll-padding), clear of the fade. */
+.scroller { -webkit-mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
 .seg { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 13px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); font-size: 13px; font-weight: 650; scroll-snap-align: start; white-space: nowrap; }
 .seg .count { color: var(--ink-3); font-weight: 600; font-size: 12px; }
 .seg.active { background: var(--brand); border-color: var(--brand); color: #fff; }
@@ -227,8 +231,8 @@ p { margin: 0; }
 .loc .radius { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); }
 .loc .radius input { width: 52px; min-height: 34px; padding: 4px; text-align: center; border-radius: 8px; font-size: 14px; }
 .loc-add { display: grid; gap: 8px; margin-top: 10px; }
-/* Five section names are wider than a phone. They wrap, so none is cut off at the edge. */
-.settings-tabs { margin-bottom: 14px; flex-wrap: wrap; }
+/* Five section names are wider than a phone. They wrap, so none is cut off at the edge, and nothing scrolls off it to fade. */
+.settings-tabs { margin-bottom: 14px; flex-wrap: wrap; -webkit-mask-image: none; mask-image: none; }
 .settings-card { display: grid; gap: 18px; }
 .settings-card h2 { font-size: 17px; }
 .settings-foot { display: flex; align-items: center; gap: 12px; }
@@ -499,6 +503,11 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .nw { white-space: nowrap; }
 /* Activity → Searches: one compact row per search, in one card */
 .search-list > * + * { border-top: 1px solid var(--line); }
+/* A link in a row's title that takes a tap anywhere in the row; other links and buttons in the row stay on top. */
+.row:has(.row-link), .run-row:has(.row-link) { position: relative; }
+.row-link::after { content: ""; position: absolute; inset: 0; }
+.row-link { font-size: inherit; }
+:is(.row, .run-row):has(.row-link) :is(a:not(.row-link), button, summary) { position: relative; z-index: 1; }
 .srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .show-more { margin-top: 12px; }
@@ -513,9 +522,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .qa-q { font-weight: 650; font-size: 13.5px; }
 .qa-status { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
 .qa-a { margin-top: 8px; }
-.suggest { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
-.suggest::-webkit-scrollbar { display: none; }
-.suggest button { flex: 0 0 auto; height: 34px; padding: 0 12px; border-radius: 999px; border: 1px dashed var(--line-2); background: var(--surface); color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
+.suggest { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 4px; }
+.suggest button { flex: 0 1 auto; max-width: 100%; min-height: 34px; padding: 7px 12px; border-radius: 17px; text-align: left; line-height: 1.3; overflow-wrap: anywhere; border: 1px dashed var(--line-2); background: var(--surface); color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .suggest button:hover { border-style: solid; color: var(--brand-ink); border-color: var(--brand); }
 .ask-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 
@@ -546,7 +554,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
   .hero { padding: 18px 20px 16px; }
   .hero-stat .value { font-size: 32px; }
   .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .scroller { margin: 0; padding-inline: 0; }
+  .scroller { margin: 0; padding-inline: 0; scroll-padding-inline: 0; -webkit-mask-image: none; mask-image: none; }
   .board { margin: 0; padding-inline: 0; }
   .board-col { flex-basis: 256px; }
   .loc-add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px auto; align-items: end; }
@@ -580,6 +588,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .rv-card, .ny-card { overflow: hidden; }
 .hit { position: absolute; z-index: 1; }
 .hit:focus-visible { outline-offset: -3px; border-radius: 0; }
+/* A full-width row at the card's edge: draw its focus ring inside, where the card does not clip it. */
+.ny-list > .row.interactive:focus-visible { outline-offset: -3px; border-radius: 0; }
 .rv-open { padding: 12px 14px; }
 .rv-head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 7px; }
 .rv-head .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
@@ -598,13 +608,19 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .rv-err-done { margin: 0 14px 10px 60px; }
 .rv-done { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; min-height: 56px; }
 .rv-done .monogram { background: var(--neutral-soft); color: var(--neutral-ink); }
-.rv-status { font-weight: 650; font-size: 14px; }
+/* A decided row still names its role: two roles at one company share a monogram. */
+.rv-role { display: block; color: var(--ink-3); font-size: 12px; line-height: 1.3; }
+.rv-status { display: block; font-weight: 650; font-size: 14px; }
 .rv-dacts { display: flex; gap: 6px; }
 .row.dya-ask { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
 .dya-text { position: relative; min-width: 0; }
 .dya-text .title { text-wrap: pretty; }
 /* Needs-you titles end in the company's name, so they take a second line before they are cut. */
 .ny-list .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* Their second line names the role, which a phone would cut after one line; in Pipeline it holds the company and the place. */
+.ny-list .meta.truncate, .pipe-list .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* Similar long role titles in Pipeline and Review next only differ near their end, so they take a second line too. */
+.pipe-list .title.truncate, .rv-head .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
 .dya-text .hit { inset: -12px -14px -4px -64px; }
 .dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
 .dya-ask .dya-err { grid-column: 2; margin-top: 0; }
@@ -646,13 +662,18 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .dtext .drop { background: var(--bad-soft); color: var(--bad-ink); }
 .dtext .drop s { text-decoration-thickness: 1px; }
 .dtext .add { background: var(--good-soft); color: var(--good-ink); }
+.dtext .keep { background: var(--neutral-soft); color: var(--ink); }
 .dtext .none { background: var(--neutral-soft); color: var(--neutral-ink); }
 .proposal .dec { margin-top: 10px; }
 .proposal .dec .btn svg { width: 15px; height: 15px; }
 .proposal .dec .btn-good.on { background: var(--good-ink); color: #fff; }
 .proposal .dec .btn-secondary.on { background: var(--neutral-soft); border-color: var(--line-2); }
 .proposal .ch.skipped .ch-body { opacity: 0.5; }
-.apply-row { margin-top: 4px; }
+/* Apply stays in view while the proposals scroll, so one Accept does not look final: just above the phone tab bar (40), below the app bar. */
+.apply-row { position: sticky; z-index: 20; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); margin: 4px -16px 0; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--line); }
+/* A button reached with the keyboard stops clear of the row, not under it. */
+.proposal .dec .btn { scroll-margin-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 84px); }
+@media (min-width: 900px) { .apply-row { bottom: 0; } .proposal .dec .btn { scroll-margin-bottom: 84px; } }
 .apply-row .btn:disabled { cursor: not-allowed; }
 
 /* Last in the file so the wide-screen layout above (sidebar column, review rail)

@@ -333,7 +333,7 @@ async function insertActivity(tx, data) {
     { id: uuid(17, 1), text: "Which three roles should I prioritise this week?", job: null, status: "answered", response: "1. **Paper Moon Cloud** — clarify the offer remit and success measures.\n2. **Blue Oak Robotics** — finish the panel story and metrics.\n3. **Northstar Loom Labs** — review the strong tailoring proposal and decide whether to apply.", created: at(anchor, { days: -2 }), answered: at(anchor, { days: -2, hours: 1 }) },
     { id: uuid(17, 2), text: "What should I ask the Blue Oak panel?", job: jobs[4].id, status: "answered", response: "Ask which decisions currently stall, where this role has authority to change the operating model, and what observable result would make the panel call the first six months successful.", created: at(anchor, { days: -1 }), answered: at(anchor, { days: -1, hours: 1 }) },
     { id: uuid(17, 3), text: "Draft a concise follow-up for Harbor & Finch", job: jobs[2].id, status: "open", response: null, created: at(anchor, { hours: -3 }), answered: null },
-    { id: uuid(17, 4), text: "Compare the two CV variants for Cedar Kite", job: jobs[5].id, status: "failed", response: null, created: at(anchor, { days: -3 }), answered: null, error: "Paused in this fictional demo because no executor was connected; no external model was called." },
+    { id: uuid(17, 4), text: "Compare the two CV variants for Cedar Kite", job: jobs[5].id, status: "failed", response: null, created: at(anchor, { days: -3 }), answered: null, error: "This fictional demo has no assistant connected, so this question was not answered." },
   ];
   for (const request of requests) {
     await tx`insert into requests (id, text, job_id, status, purpose, payload, response_md, created_at, answered_at, error_md, updated_at) values
@@ -359,7 +359,7 @@ async function insertActivity(tx, data) {
     ["assistant", "cv_tailoring_ready", jobs[0].id, "Prepared a fictional CV tailoring proposal for Northstar Loom.", -1],
     ["owner", "feedback_recorded", jobs[8].id, "Passed on Ember Field because the work mode and role focus did not match.", -1],
     ["assistant", "request_answered", jobs[4].id, "Answered a fictional interview-prep question for Blue Oak Robotics.", 0],
-    ["system", "demo_seeded", null, "Loaded fictional public-demo data. Schedules, notifications, and executors remain disabled.", 0],
+    ["system", "demo_seeded", null, "Loaded fictional demo data. Schedules, notifications and the assistant stay switched off.", 0],
   ];
   for (const [index, [actor, type, jobId, message, days]] of events.entries()) {
     await tx`insert into activity_log (id, actor, type, job_id, message, payload, created_at) values

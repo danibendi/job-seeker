@@ -1,6 +1,6 @@
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import "server-only";
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
 import {
   activityLog,
@@ -46,6 +46,7 @@ import { OWNER_CANCEL_REASONS } from "@/lib/owner-cancel";
 import { APPLY_PROMPT_STATUSES } from "@/lib/review";
 import { getWorkspace } from "@/lib/workspace";
 import { DEFAULT_WORKSPACE, WORKSPACE_ID } from "@/lib/workspace-values";
+import { roleName } from "@/lib/format";
 import { workerRegistry } from "@/lib/worker-auth";
 import { supportedExecutor } from "@/lib/executor-options";
 import { executorsWithOfflineUnpausedSibling, heldExecutors } from "@/lib/worker-pauses";
@@ -162,6 +163,8 @@ async function loadAssistantStatus(
     .where(and(inArray(automationRuns.workflow, ["daily_search", "search"]), eq(automationRuns.status, "succeeded")))
     .orderBy(sql`coalesce(${automationRuns.completedAt}, ${automationRuns.startedAt}) desc nulls last`)
     .limit(1);
+  const readQueuedSearch = () => store.select({ id: agentTasks.id }).from(agentTasks)
+    .where(and(eq(agentTasks.kind, "search"), eq(agentTasks.status, "queued"))).limit(1);
   const readElapsedOccurrence = () => elapsedDue
     ? store.select({ key: agentScheduleOccurrences.occurrenceKey })
       .from(agentScheduleOccurrences)
@@ -176,6 +179,7 @@ async function loadAssistantStatus(
   let waitingRequests: number;
   let latestTaskSearch: Awaited<ReturnType<typeof readLatestTaskSearch>>;
   let latestLegacySearch: Awaited<ReturnType<typeof readLatestLegacySearch>>;
+  let queuedSearch: Awaited<ReturnType<typeof readQueuedSearch>>;
   let elapsedOccurrence: Awaited<ReturnType<typeof readElapsedOccurrence>>;
 
   if (sequential) {
@@ -186,6 +190,7 @@ async function loadAssistantStatus(
     waitingRequests = await readWaiting();
     latestTaskSearch = await readLatestTaskSearch();
     latestLegacySearch = await readLatestLegacySearch();
+    queuedSearch = await readQueuedSearch();
     elapsedOccurrence = await readElapsedOccurrence();
   } else {
     [
@@ -196,6 +201,7 @@ async function loadAssistantStatus(
       waitingRequests,
       latestTaskSearch,
       latestLegacySearch,
+      queuedSearch,
       elapsedOccurrence,
     ] = await Promise.all([
       readExecution(),
@@ -205,6 +211,7 @@ async function loadAssistantStatus(
       readWaiting(),
       readLatestTaskSearch(),
       readLatestLegacySearch(),
+      readQueuedSearch(),
       readElapsedOccurrence(),
     ]);
   }
@@ -228,6 +235,7 @@ async function loadAssistantStatus(
     workerPauses,
     runningTasks,
     waitingRequests,
+    searchQueued: queuedSearch.length > 0 || runningTasks.some((task) => task.kind === "search" && isInterruptedTask(task, now)),
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
     hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
@@ -250,6 +258,7 @@ function taskWaits(options: {
 }
 
 const waitingTaskColumns = {
+  id: agentTasks.id,
   requestId: agentTasks.requestId,
   status: agentTasks.status,
   executor: agentTasks.executor,
@@ -306,8 +315,9 @@ export async function getTodayData() {
         or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt)),
       ))
       .orderBy(desc(jobPostingOpens.openedAt)).limit(5),
-    // Roles a posting check moved in the past 7 days, including any brought back since.
-    db.select({ count: sql<number>`count(distinct ${jobStatusHistory.jobId})::int` }).from(jobStatusHistory).where(and(eq(jobStatusHistory.actor, "system"), eq(jobStatusHistory.toStatus, "archived"), gte(jobStatusHistory.createdAt, new Date(now.getTime() - 7 * 86_400_000)))),
+    // Roles a posting check moved in the past 7 days that are still in Closed for it (the rule of isPostingMoved),
+    // so the number matches the rows from those 7 days that Pipeline's Closed marks; one brought back or decided since no longer counts.
+    db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - 7 * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
@@ -493,12 +503,16 @@ export type SearchHistoryRow = {
   status: string;
   createdAt: Date;
   leaseExpiresAt: Date | null;
+  startedAt: Date | null;
+  completedAt: Date | null;
   result: Record<string, unknown> | null;
   /** Why this search left LinkedIn out ("signed_out", "not_connected"), if it did. */
   linkedinSkipped: string | null;
   evaluations: { total: number; active: number; succeeded: number };
   /** What this search waits for while it is queued, else null. */
   waitReason: string | null;
+  /** Why this search did not finish, if it failed. */
+  failure: string | null;
 };
 
 /**
@@ -507,7 +521,7 @@ export type SearchHistoryRow = {
  * searches with their LinkedIn evaluations folded in.
  */
 export async function getActivityData(searchLimit: number) {
-  if (!hasDatabase()) return { events: [], requests: [], workMoving: false, requestWaitReasons: {} as Record<string, string>, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { events: [], requests: [], workMoving: false, requestWaitReasons: {} as Record<string, string>, requestTaskIds: {} as Record<string, string>, interruptedRequestIds: [] as string[], searches: [] as SearchHistoryRow[], hasMoreSearches: false, timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -517,7 +531,7 @@ export async function getActivityData(searchLimit: number) {
     // header card never disagrees with rows below it.
     // Keep queries inside the transaction sequential for postgres.js compatibility.
     db.transaction(async (tx) => {
-      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, availableAt: agentTasks.availableAt, updatedAt: agentTasks.updatedAt, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result,
+      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, availableAt: agentTasks.availableAt, updatedAt: agentTasks.updatedAt, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, startedAt: agentTasks.startedAt, completedAt: agentTasks.completedAt, result: agentTasks.result, lastError: agentTasks.lastError,
         // Only the reason LinkedIn was left out; the rest of the payload stays with the operator.
         linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'` })
         .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);
@@ -545,9 +559,10 @@ export async function getActivityData(searchLimit: number) {
       const workerContacts = await tx.select().from(agentWorkerContacts);
       // One queued task per executor is enough to tell whether that executor's work can move.
       const queuedTasks = await tx.selectDistinctOn([agentTasks.executor], waitingTaskColumns).from(agentTasks).where(eq(agentTasks.status, "queued")).orderBy(agentTasks.executor);
-      const requestIds = requestRows.map((row) => row.request.id);
+      // A request can be answered while its task still runs; only an unfinished one waits for its task.
+      const requestIds = requestRows.filter((row) => row.request.status === "open" || row.request.status === "in_progress").map((row) => row.request.id);
       const requestTasks = requestIds.length
-        ? await tx.select(waitingTaskColumns).from(agentTasks).where(and(inArray(agentTasks.requestId, requestIds), inArray(agentTasks.status, ["queued", "running"])))
+        ? await tx.select(waitingTaskColumns).from(agentTasks).where(and(inArray(agentTasks.requestId, requestIds), inArray(agentTasks.status, ["queued", "running", "waiting_for_user"])))
         : [];
       const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
@@ -578,9 +593,11 @@ export async function getActivityData(searchLimit: number) {
     // Work is moving while a task runs or queued work has an online, unpaused worker to take it.
     workMoving: snapshot.runningTasks.some((task) => !isInterruptedTask(task, now))
       || snapshot.queuedTasks.some((task) => !wait(task).blocked),
-    requestWaitReasons: requestWaitReasonsFor(snapshot.requestTasks, wait),
+    requestWaitReasons: requestWaitReasonsFor(snapshot.requestTasks.filter((task) => task.status !== "waiting_for_user"), wait),
+    /** The unfinished task of each request, where it can be cancelled. */
+    requestTaskIds: Object.fromEntries(snapshot.requestTasks.flatMap((task) => task.requestId ? [[task.requestId, task.id]] : [])) as Record<string, string>,
     interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
-    searches: snapshot.shown.map((row): SearchHistoryRow => ({ ...row, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
+    searches: snapshot.shown.map(({ lastError, ...row }): SearchHistoryRow => ({ ...row, failure: row.status === "failed" ? lastError : null, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
     hasMoreSearches: snapshot.searchRows.length > searchLimit,
     timeZone,
     assistantStatus: snapshot.assistantStatus,
@@ -604,13 +621,13 @@ export async function getOperatorData() {
       const tasks = await tx.select().from(agentTasks).orderBy(desc(agentTasks.createdAt)).limit(100);
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(agentWorkerPauses.pausedAt);
       const workerContacts = await tx.select().from(agentWorkerContacts);
-      // Every task running (including interrupted), waiting for the owner, or
-      // held by a paused worker stays reachable when newer tasks push it out
+      // Every task running (including interrupted), waiting for the owner, queued
+      // as a search or for a request (Activity links to it), or held by a paused worker stays reachable when newer tasks push it out
       // of the recent window.
       const listedTaskIds = tasks.map((task) => task.id);
       const pausedTaskIds = workerPauses.map((pause) => pause.taskId).filter((id): id is string => Boolean(id));
       tasks.push(...await tx.select().from(agentTasks).where(and(
-        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
+        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.status, "queued"), or(isNotNull(agentTasks.requestId), eq(agentTasks.kind, "search"))), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
         listedTaskIds.length ? notInArray(agentTasks.id, listedTaskIds) : undefined,
       )).orderBy(desc(agentTasks.updatedAt)));
       // After the out-of-window additions, so those tasks carry the dismissal too.
@@ -650,7 +667,7 @@ export async function getOperatorData() {
     /** Queued tasks whose worker has been in contact since they could be taken. */
     seenTaskIds: tasks.filter((task) => workerSeenSinceQueued(task, { registeredWorkers: registry, workerContacts, workerPauses }, now)).map((task) => task.id),
     /** The role each evaluation is about, by snapshot. */
-    evaluatedRoles: Object.fromEntries(evaluatedRoles.map((role) => [role.id, role.company ? `${role.title} · ${role.company}` : role.title])) as Record<string, string>,
+    evaluatedRoles: Object.fromEntries(evaluatedRoles.map((role) => [role.id, roleName(role.title, role.company)])) as Record<string, string>,
     runs,
     workerPauses,
     heldExecutors: heldExecutors(workerPauses, registry, workerContacts, now),

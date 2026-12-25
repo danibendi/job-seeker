@@ -9,7 +9,7 @@ import { activityLog, eventsOutbox, notificationPreferences, pushDevices } from 
 import { isOpenAccess } from "@/lib/open-access";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { ALL_NOTIFICATION_SWITCHES, DEVICE_SCOPES, FIRST_DEVICE_SWITCHES, type DeviceScope } from "@/lib/notification-messages";
-import { deviceState, notificationsConfigured, otherDeviceCount, PUSH_DEVICE_COOKIE, sendTestNotification } from "@/lib/notifications";
+import { deviceState, notificationsConfigured, otherDeviceCount, PUSH_DEVICE_COOKIE, saveDevice, sendTestNotification } from "@/lib/notifications";
 import { isSupportedPushEndpoint, validPushKeys } from "@/lib/web-push";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -39,7 +39,8 @@ export async function getPushDeviceState(endpoint: string): Promise<Result<{ reg
   return { ok: true, ...await deviceState(parsed.data) };
 }
 
-export async function registerPushDevice(input: { endpoint: string; p256dh: string; auth: string }): Promise<Result<{ scope: string; switchedOn: boolean }>> {
+/** `switchedOnAt` is when this registration stored the first device's four kinds as on (their row's `updated_at`), or null when it switched nothing on. */
+export async function registerPushDevice(input: { endpoint: string; p256dh: string; auth: string }): Promise<Result<{ scope: string; switchedOn: boolean; switchedOnAt: string | null }>> {
   if (!await signedIn()) return failure("Sign in again to turn on notifications.");
   if (!notificationsConfigured()) return failure("Notifications aren’t set up yet.");
   const parsed = subscriptionSchema.safeParse(input);
@@ -50,9 +51,7 @@ export async function registerPushDevice(input: { endpoint: string; p256dh: stri
     // Serializes registrations, so only one can be the first device.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`);
     const [existing] = await tx.select().from(pushDevices).where(eq(pushDevices.endpoint, parsed.data.endpoint)).limit(1);
-    const [device] = await tx.insert(pushDevices).values({ endpoint: parsed.data.endpoint, p256dh: parsed.data.p256dh, auth: parsed.data.auth })
-      .onConflictDoUpdate({ target: pushDevices.endpoint, set: { p256dh: parsed.data.p256dh, auth: parsed.data.auth, updatedAt: now } })
-      .returning({ id: pushDevices.id, scope: pushDevices.scope });
+    const device = await saveDevice(tx, parsed.data, now);
     let switchedOn = false;
     if (!existing && await otherDeviceCount(tx, parsed.data.endpoint) === 0) {
       const [preferences] = await tx.select().from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
@@ -70,7 +69,7 @@ export async function registerPushDevice(input: { endpoint: string; p256dh: stri
   });
   (await cookies()).set(PUSH_DEVICE_COOKIE, outcome.id, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 400 * 24 * 60 * 60 });
   if (outcome.switchedOn) revalidatePath("/settings");
-  return { ok: true, scope: outcome.scope, switchedOn: outcome.switchedOn };
+  return { ok: true, scope: outcome.scope, switchedOn: outcome.switchedOn, switchedOnAt: outcome.switchedOn ? now.toISOString() : null };
 }
 
 export async function setPushDeviceScope(endpoint: string, scope: string): Promise<Result<{ scope: string }>> {

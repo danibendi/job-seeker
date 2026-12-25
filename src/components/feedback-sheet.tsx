@@ -21,7 +21,7 @@ const reasonsUse = (assistant: string) => `Reasons show in Insights and help ${a
 
 export const VERDICT_COPY: Record<Verdict, { title: string; sub: (assistant: string) => string; confirm: string }> = {
   relevant: { title: "Shortlist this role?", sub: (assistant) => `It moves to Shortlisted. ${reasonsUse(assistant)}`, confirm: "Shortlist" },
-  maybe: { title: "Save for later?", sub: () => "It stays in Sourced without asking again.", confirm: "Save" },
+  maybe: { title: "Save for later?", sub: () => "It moves to Saved for later without asking again.", confirm: "Save" },
   irrelevant: { title: "Pass on this role?", sub: reasonsUse, confirm: "Pass" },
 };
 
@@ -65,9 +65,13 @@ function SheetActions({ confirm, confirmClass, pending, onCancel }: { confirm: s
   </div>;
 }
 
-function ReasonFields({ assistant }: { assistant: string }) {
+// Reasons that only argue against a role; a shortlist does not offer them.
+const AGAINST_ONLY: readonly FeedbackReason[] = ["seniority_too_low", "seniority_too_high", "domain_mismatch", "already_applied"];
+
+function ReasonFields({ assistant, verdict }: { assistant: string; verdict?: Verdict }) {
+  const reasons = verdict === "relevant" ? FEEDBACK_REASONS.filter((reason) => !AGAINST_ONLY.includes(reason)) : FEEDBACK_REASONS;
   return <>
-    <div className="cluster">{FEEDBACK_REASONS.map((reason) => <label className="chip-toggle" key={reason}><input type="checkbox" name="reasons" value={reason} /><span>{REASON_LABELS[reason]}</span></label>)}</div>
+    <div className="cluster">{reasons.map((reason) => <label className="chip-toggle" key={reason}><input type="checkbox" name="reasons" value={reason} /><span>{REASON_LABELS[reason]}</span></label>)}</div>
     <label className="label" htmlFor="feedback-note" style={{ marginTop: 14 }}>Note <span className="opt">optional</span></label>
     <Textarea id="feedback-note" name="note" placeholder={`Anything ${assistant} should know`} style={{ minHeight: 72 }} />
   </>;
@@ -88,7 +92,7 @@ export function FeedbackSheet({ jobId, verdict, assistantLabel, onClose, onDone 
     {verdict && <form onSubmit={onSubmit}>
       <input type="hidden" name="jobId" value={jobId} />
       <input type="hidden" name="verdict" value={verdict} />
-      <ReasonFields assistant={assistant} />
+      <ReasonFields assistant={assistant} verdict={verdict} />
       {error && <p className="error" role="alert">{error}</p>}
       <SheetActions confirm={copy?.confirm ?? ""} confirmClass={verdict === "irrelevant" ? "btn-night" : "btn-primary"} pending={pending} onCancel={close} />
     </form>}

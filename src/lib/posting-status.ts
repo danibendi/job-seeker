@@ -28,9 +28,14 @@ export function inPostingCheckScope(job: Pick<PostingFields, "status">) {
   return (POSTING_CHECK_STATUSES as readonly string[]).includes(job.status);
 }
 
+/** A role's source as these rules compare it: without surrounding white space, in lower case. */
+function sourceName(job: Pick<PostingFields, "source">) {
+  return job.source.trim().toLowerCase();
+}
+
 /** LinkedIn postings need the hosted browser, so this check never fetches them. */
 export function isLinkedinPosting(job: Pick<PostingFields, "source" | "url">) {
-  if (job.source.trim().toLowerCase() === "linkedin") return true;
+  if (sourceName(job) === "linkedin") return true;
   try {
     return /(^|\.)linkedin\.com$/i.test(new URL(job.url).hostname);
   } catch {
@@ -39,7 +44,7 @@ export function isLinkedinPosting(job: Pick<PostingFields, "source" | "url">) {
 }
 
 export function isOwnerAddedRole(job: Pick<PostingFields, "source">) {
-  return job.source.trim().toLowerCase() === "manual";
+  return sourceName(job) === "manual";
 }
 
 export function postingLastSeenOpen(job: Pick<PostingFields, "postingSeenOpenAt" | "discoveredAt">) {

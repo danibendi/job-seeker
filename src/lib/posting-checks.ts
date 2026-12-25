@@ -12,6 +12,7 @@ import { historyClock } from "@/lib/history-clock";
 const RUN_BUDGET_MS = 45_000;
 const FETCH_TIMEOUT_MS = 10_000;
 const CONCURRENCY = 6;
+/** The most roles one run fetches or moves. */
 const MAX_ROLES_PER_RUN = 200;
 export type PostingRecheckSummary = {
   considered: number;
@@ -41,7 +42,6 @@ type Options = {
   startedAt?: number;
 };
 
-const linkedinSql = sql`(lower(${jobs.source}) = 'linkedin' or ${jobs.url} ~* '^https?://([^/]*\\.)?linkedin\\.com([/:?#]|$)')`;
 const checkedBeforeTodaySql = (timeZone: string, now: Date) => sql`(${jobs.postingCheckedAt} is null or (${jobs.postingCheckedAt} at time zone ${timeZone})::date < (${now.toISOString()}::timestamptz at time zone ${timeZone})::date)`;
 
 /**
@@ -162,19 +162,26 @@ export async function recheckSavedPostings(options: Options = {}): Promise<Posti
     const timeZone = await getAppTimeZone();
     const now = clock();
     const ageCutoff = new Date(now.getTime() - POSTING_NOT_SEEN_MOVE_DAYS * 86_400_000);
-    // Only rows with something to do: a fetch due today, or a possible 30-day move.
-    const candidates: Candidate[] = await getDb().select(candidateColumns).from(jobs)
+    // By dates alone: every role a fetch or a 30-day move could be due for. Which of them are LinkedIn's or the
+    // owner's own is not decided here. The rules that later fetch and move a role pick the run's roles below,
+    // before its limit applies, so a role they leave alone can never hold a place that another role needs.
+    const waiting: Candidate[] = await getDb().select(candidateColumns).from(jobs)
       .where(and(
         inArray(jobs.status, [...POSTING_CHECK_STATUSES]),
-        sql`((not ${linkedinSql} and ${checkedBeforeTodaySql(timeZone, now)})
-          or (${jobs.postingBroughtBackAt} is null and lower(${jobs.source}) <> 'manual' and coalesce(${jobs.postingSeenOpenAt}, ${jobs.discoveredAt}) <= ${ageCutoff.toISOString()}::timestamptz))`,
+        sql`(${checkedBeforeTodaySql(timeZone, now)}
+          or (${jobs.postingBroughtBackAt} is null and coalesce(${jobs.postingSeenOpenAt}, ${jobs.discoveredAt}) <= ${ageCutoff.toISOString()}::timestamptz))`,
       ))
-      .orderBy(sql`${jobs.postingCheckedAt} asc nulls first`, asc(jobs.discoveredAt))
-      .limit(MAX_ROLES_PER_RUN);
-    summary.considered = candidates.length;
+      .orderBy(sql`${jobs.postingCheckedAt} asc nulls first`, asc(jobs.discoveredAt));
+    const due: Candidate[] = [];
+    const aged: Candidate[] = [];
+    for (const job of waiting) {
+      if (due.length + aged.length >= MAX_ROLES_PER_RUN) break;
+      if (postingCheckDue(job, now, timeZone)) due.push(job);
+      else if (postingMoveReason(job, now, timeZone)) aged.push(job);
+    }
+    summary.considered = due.length + aged.length;
 
-    const due = candidates.filter((job) => postingCheckDue(job, now, timeZone));
-    for (const job of candidates.filter((candidate) => !due.includes(candidate))) {
+    for (const job of aged) {
       if (!timeLeft()) { summary.deferred += 1; continue; }
       try {
         const reason = await moveByAge(job.id, clock(), timeZone);

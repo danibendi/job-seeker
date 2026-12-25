@@ -22,6 +22,12 @@ describe("posting re-check rules", () => {
     expect(postingCheckDue(role({ url: "https://www.linkedin.com/jobs/view/1" }), now, "UTC")).toBe(false);
   });
 
+  it("reads a source without the white space around it, and a LinkedIn address as a URL parser does", () => {
+    expect(postingCheckDue(role({ source: " LinkedIn\u00a0" }), now, "UTC")).toBe(false);
+    expect(postingCheckDue(role({ url: "https://x@linkedin.com/jobs/view/1" }), now, "UTC")).toBe(false);
+    expect(postingMoveReason(role({ source: " Manual\u00a0", discoveredAt: daysAgo(40), postingCheckedAt: now }), now, "UTC")).toBeNull();
+  });
+
   it("moves a closed posting, and a role not seen open for 30 days, unless it was brought back", () => {
     expect(postingMoveReason(role(), now, "UTC", "closed")).toBe("posting_closed");
     expect(postingMoveReason(role({ discoveredAt: daysAgo(40) }), now, "UTC", "open")).toBeNull();

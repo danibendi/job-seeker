@@ -11,7 +11,13 @@ export const DEFAULT_WORKSPACE = {
   onboardingCompletedAt: null,
 } as const;
 
-const CANDIDATE_ID = /^[a-z0-9](?:[a-z0-9._-]{0,118}[a-z0-9])?$/;
+export const CANDIDATE_ID_MAX_LENGTH = 120;
+/**
+ * The Candidate ID rule as an HTML `pattern`, so the form and the server check are one rule. Browsers compile
+ * `pattern` with the RegExp "v" flag, which rejects a bare hyphen in a character class; hence the escape.
+ */
+export const CANDIDATE_ID_PATTERN = `[a-z0-9](?:[a-z0-9._\\-]{0,${CANDIDATE_ID_MAX_LENGTH - 2}}[a-z0-9])?`;
+const CANDIDATE_ID = new RegExp(`^${CANDIDATE_ID_PATTERN}$`);
 const LOCALE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
 function text(value: unknown, maxLength: number) {
@@ -19,7 +25,7 @@ function text(value: unknown, maxLength: number) {
 }
 
 export function normalizeWorkspaceInput(input: Record<string, unknown>) {
-  const candidateId = text(input.candidateId, 120).toLowerCase();
+  const candidateId = text(input.candidateId, CANDIDATE_ID_MAX_LENGTH).toLowerCase();
   const displayName = text(input.displayName, 160);
   const ownerName = text(input.ownerName, 160);
   const assistantLabel = text(input.assistantLabel, 160);

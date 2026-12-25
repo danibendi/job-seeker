@@ -31,8 +31,8 @@ const NOTICE = { textAlign: "center", marginTop: 4 } as const;
 const NOTICE_LINK = { display: "block", padding: "4px 0" } as const;
 
 /**
- * Review next on Home: decide each role with one tap. A decided row shrinks to its outcome with
- * Undo until Home reloads, and the next role joins so the list keeps `size` roles to decide.
+ * Review next on Home: decide each role with one tap. A decided row shrinks to the role's title and
+ * its outcome, with Undo, until Home reloads, and the next role joins so the list keeps `size` roles to decide.
  */
 export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; movedToClosed?: number; assistantLabel: string }) {
   const [order, setOrder] = useState<string[]>([]);
@@ -132,9 +132,12 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
           return <div className="rv" key={id} role="group" aria-label={`${row.title}, ${row.company}`}>
             <div className="rv-done">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
-              <span className="rv-status truncate" aria-live="polite">{status}{verdict === "relevant" && <> · <Link className="link rv-where" href="/pipeline?stage=to_apply">in Pipeline</Link></>}</span>
+              <span style={{ minWidth: 0 }}>
+                <span className="rv-role truncate">{row.title}</span>
+                <span className="rv-status truncate" aria-live="polite">{status}{verdict === "relevant" && <> · <Link className="link rv-where" href="/pipeline?stage=to_apply">in Pipeline</Link></>}</span>
+              </span>
               <span className="rv-dacts">
-                {verdict === "irrelevant" && !decision.explained && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
+                {verdict === "irrelevant" && !decision.explained && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} aria-label={`Add a reason: ${row.title}`} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
                 <Button id={`undo-${id}`} className="btn-ghost btn-sm" type="button" disabled={busy[id]} aria-label={`Undo: ${row.title}`} onClick={() => undo(decision)}>Undo</Button>
               </span>
             </div>

@@ -7,12 +7,13 @@ import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { Markdown } from "@/components/markdown";
 import { watchlistRowId } from "@/components/reveal-row";
+import { WatchlistRows } from "@/components/watchlist-rows";
 import { hasDatabase } from "@/db";
 import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { getAppTimeZone, getSearchSettings } from "@/lib/data";
 import { getWatchlistData } from "@/lib/data-extra";
 import { safeHttpUrl } from "@/lib/safe-url";
-import { getWatchlistChecksBySite, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
+import { getWatchlistChecksBySite, getWatchlistSearchState, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
 import { isLinkedInUrl } from "@/lib/watchlist-sources";
 import { PlaceText } from "@/components/place-text";
 import { WATCHLIST_SWITCH_LOCATION, watchlistRowView, type WatchlistRowView } from "@/lib/watchlist-status";
@@ -60,9 +61,9 @@ function Report({ view }: { view: Extract<WatchlistRowView, { kind: "report" }> 
 
 export default async function WatchlistPage({ searchParams }: { searchParams: Promise<{ kind?: string }> }) {
   const [rows, requested] = await Promise.all([getWatchlistData(), searchParams.then((params) => params.kind)]);
-  const [checks, execution, settings, timeZone, workspace] = hasDatabase()
-    ? await Promise.all([getWatchlistChecksBySite(), getAgentExecutionSettings(), getSearchSettings(), getAppTimeZone(), getWorkspace()])
-    : [null, null, null, null, null];
+  const [checks, execution, settings, timeZone, workspace, search] = hasDatabase()
+    ? await Promise.all([getWatchlistChecksBySite(), getAgentExecutionSettings(), getSearchSettings(), getAppTimeZone(), getWorkspace(), getWatchlistSearchState()])
+    : [null, null, null, null, null, null];
   const enabled = Boolean(execution?.searchSources.includes(WATCHLIST_SOURCE));
   const now = new Date();
   const kind = KINDS.some((option) => option.id === requested) ? requested as (typeof KINDS)[number]["id"] : KINDS.find((option) => rows.some((row) => row.kind === option.id))?.id ?? "company";
@@ -73,7 +74,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
     <AppBar title="Watchlist" back="/more" actions={<AddSource kind={kind} />} />
     <nav className="scroller" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} aria-current={kind === option.id ? "page" : undefined} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</nav>
     {!enabled && rows.length > 0 && <p className="wl-off"><CirclePause aria-hidden /><span>Searches skip these sites while “Watchlist sites” is off in <PlaceText text={WATCHLIST_SWITCH_LOCATION} />.</span></p>}
-    {visible.length ? <div>{visible.map((item) => {
+    {visible.length ? <WatchlistRows>{visible.map((item) => {
       const url = safeHttpUrl(item.url);
       const site = checks?.checks.get(item.id);
       const view = watchlistRowView({
@@ -89,6 +90,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
         pending: checks ? checks.pending(item.id) : 0,
         linkedIn: isLinkedInUrl(item.url),
         enabled,
+        search,
         assistantLabel: workspace?.assistantLabel ?? "Assistant",
         schedule: settings!.schedule,
         timeZone: timeZone ?? "UTC",
@@ -101,6 +103,6 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
           <SourceEditor source={{ id: item.id, cadence: item.cadence }} />
         </div>
       </Disclosure>;
-    })}</div> : <EmptyState title="Nothing watched here">Add a careers page, job board search, or alert for your assistant to check.</EmptyState>}
+    })}</WatchlistRows> : <EmptyState title="Nothing watched here">Add a careers page, job board search, or alert for your assistant to check.</EmptyState>}
   </>;
 }

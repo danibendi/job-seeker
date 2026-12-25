@@ -15,10 +15,11 @@ import { SubmitButton } from "@/components/submit-button";
 import { retryRequest } from "@/lib/actions";
 import { requestResponse } from "@/lib/agent-tasks";
 import { getActivityData } from "@/lib/data";
-import { formatShortDate, formatTime, humanize } from "@/lib/format";
+import { formatShortDate, formatTime, humanize, roleName } from "@/lib/format";
+import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 import { cancelledByOwner } from "@/lib/owner-cancel";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -61,7 +62,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const { timeZone, assistantStatus } = data;
   const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now) }));
+  const usualMinutes = usualSearchMinutes(data.searches);
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes) }));
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;
@@ -92,9 +94,9 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
 
     {tab === "timeline" && (grouped.size ? <div className="card card-pad">{[...grouped.entries()].map(([day, events]) => <div key={day}>
       <div className="overline timeline-day">{day}</div>
-      <div className="timeline">{events.map(({ entry, job }) => { const { Icon, tone } = iconFor(entry.type, entry.actor); return <div className="timeline-item" key={entry.id}>
+      <div className="timeline">{events.map(({ entry, job, company }) => { const { Icon, tone } = iconFor(entry.type, entry.actor); return <div className="timeline-item" key={entry.id}>
         <span className={`timeline-icon ${tone}`}><Icon aria-hidden /></span>
-        <div><div className="timeline-text">{entry.message}{job && <> <Link href={`/jobs/${job.id}`}>Open</Link></>}</div><div className="timeline-sub">{entry.actor === "assistant" ? "Assistant" : entry.actor === "system" ? "System" : "You"} · {humanize(entry.type)}</div></div>
+        <div><div className="timeline-text">{plainStageNames(entry.message)}{job && <> <Link href={`/jobs/${job.id}`}>{roleName(job.title, company?.name)}</Link></>}</div><div className="timeline-sub">{entry.actor === "assistant" ? "Assistant" : entry.actor === "system" ? "System" : "You"} · {humanize(entry.type)}</div></div>
         <div className="timeline-time">{formatTime(entry.createdAt, timeZone)}</div>
       </div>; })}</div>
     </div>)}</div> : <EmptyState title="Nothing logged yet" />)}
@@ -106,9 +108,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         // What the search read on LinkedIn, or why it left LinkedIn out, in the app's own words.
         const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search)].filter((note): note is string => Boolean(note));
         const answer = search.status === "succeeded" && search.result ? requestResponse(search.result) : null;
-        return <div className="run-row srow" key={search.id} style={answer ? { alignItems: "start" } : undefined} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
+        return <div className="run-row srow" key={search.id} style={answer || search.failure ? { alignItems: "start" } : undefined} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
-          <div style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
+          <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
+            {search.failure && <p className="error tiny"><PlaceText text={search.failure} /></p>}
             {answer && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={answer} /></Disclosure>}
           </div>
         </div>;
@@ -123,7 +126,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       </div>
       {data.requests.length ? <div className="card"><div className="list">{data.requests.map(({ request, job }) => <div className="row plain" key={request.id} style={{ alignItems: "start" }}>
         <div style={{ minWidth: 0 }}>
-          <div className="title">{request.text}</div>
+          <div className="title">{data.requestTaskIds[request.id] ? <Link className="link row-link" href={`/operator#task-${data.requestTaskIds[request.id]}`}>{request.text}</Link> : request.text}</div>
           <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {requestLabel(request)}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
           {request.status === "answered" && request.responseMd && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={request.responseMd} /></Disclosure>}
           {request.status === "failed" && !cancelledByOwner(request) && request.errorMd && <p className="error tiny"><PlaceText text={request.errorMd} /></p>}

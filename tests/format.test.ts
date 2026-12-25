@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitBand, formatDate, humanize, makeDedupeKey, normalizeDedupePart, slugify } from "../src/lib/format";
+import { fitBand, formatDate, humanize, makeDedupeKey, normalizeDedupePart, roleName, slugify } from "../src/lib/format";
 
 describe("job normalization", () => {
   it("deduplicates cosmetic company and location differences", () => {
@@ -16,7 +16,7 @@ describe("job normalization", () => {
 describe("presentation rules", () => {
   it("uses dd/mm/yyyy dates", () => expect(formatDate("2026-07-31T12:00:00Z")).toBe("31/07/2026"));
   it("maps the agreed fit bands", () => {
-    expect(fitBand(80)).toBe("Apply now");
+    expect(fitBand(80)).toBe("Strong fit");
     expect(fitBand(60)).toBe("Worth a review");
     expect(fitBand(40)).toBe("Possible with caveats");
     expect(fitBand(39)).toBe("Low fit");
@@ -34,5 +34,13 @@ describe("stored codes in plain words", () => {
   it("leaves other words alone and an empty code empty", () => {
     expect(humanize("discovery")).toBe("Discovery");
     expect(humanize(null)).toBe("");
+  });
+});
+
+describe("role names", () => {
+  it("names a role by its title and, when known, its company", () => {
+    expect(roleName("Service Experience Lead", "Quayside Mutual")).toBe("Service Experience Lead · Quayside Mutual");
+    expect(roleName("Service Experience Lead", null)).toBe("Service Experience Lead");
+    expect(roleName("Service Experience Lead")).toBe("Service Experience Lead");
   });
 });

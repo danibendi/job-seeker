@@ -19,8 +19,8 @@ export function Sheet({ open, onClose, title, subtitle, children, initialFocus }
   const id = useId();
   useModalFocus(open, ref, onClose, initialFocus);
   if (!open) return null;
-  // Rendered at the end of the page: inside the app bar, whose blur makes it the
-  // containing block for fixed elements, the sheet was pinned above the screen.
+  // Rendered at the end of the page: inside the app bar, which is
+  // layered below the tab bar, the sheet would sit behind that bar.
   return createPortal(<div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
     <section className="sheet" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={id} onMouseDown={(event) => event.stopPropagation()}>
       <div className="sheet-handle" />

@@ -48,7 +48,12 @@ async function serviceWorker() {
   return navigator.serviceWorker.ready;
 }
 
-export function DeviceNotifications({ publicKey, onSwitchedOn }: { publicKey: string | null; onSwitchedOn?: () => void }) {
+/** A device on "Everything switched on below" gets nothing while no switch is on; one on problems only gets problems whatever the switches say. */
+export function deviceOnMeta(scope: Scope, nothingSwitchedOn: boolean) {
+  return scope === "all" && nothingSwitchedOn ? "On · nothing switched on below" : "On";
+}
+
+export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (at: string) => void }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
@@ -97,7 +102,7 @@ export function DeviceNotifications({ publicKey, onSwitchedOn }: { publicKey: st
       const result = await registerPushDevice({ endpoint: subscription.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" });
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       setState({ kind: "on", endpoint: subscription.endpoint, scope: result.scope === "problems" ? "problems" : "all" });
-      if (result.switchedOn) onSwitchedOn?.();
+      if (result.switchedOnAt) onSwitchedOn?.(result.switchedOnAt);
     } catch {
       setMessage({ text: "Notifications could not be turned on. Try again.", bad: true });
     } finally {
@@ -151,14 +156,13 @@ export function DeviceNotifications({ publicKey, onSwitchedOn }: { publicKey: st
   }
 
   const on = state.kind === "on";
-  const meta = {
+  const meta = state.kind === "on" ? deviceOnMeta(state.scope, nothingSwitchedOn) : {
     checking: "Checking…",
     "not-set-up": "Notifications aren’t set up yet",
     unsupported: "This browser can’t show notifications",
     ios: "Notifications work only from the Home Screen app",
     blocked: "Blocked",
     off: "Off",
-    on: "On",
   }[state.kind];
   const Icon = on ? Bell : state.kind === "ios" ? Smartphone : BellOff;
   const tone = on ? "st-good" : state.kind === "blocked" ? "st-warn" : state.kind === "ios" ? "" : "st-neutral";

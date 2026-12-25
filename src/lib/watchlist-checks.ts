@@ -8,7 +8,7 @@ import { sha256OpaqueToken, type AgentTaskGrant } from "@/lib/agent-task-contrac
 import { fetchPublicJobList, fetchPublicPageHtml, PublicSourceFetchError } from "@/lib/public-source-fetch";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { assistantRoleId, comparableTitle, companyMatchesSite, titleOnlyRoleId, isLinkedInUrl, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, parseJobList, type FullListSystem, type JobBoard, type ListedRole } from "@/lib/watchlist-sources";
-import { isWatchlistSiteDue, type WatchlistCadence, type WatchlistCheckMethod, type WatchlistCheckView } from "@/lib/watchlist-status";
+import { isWatchlistSiteDue, watchlistSearchState, type WatchlistCadence, type WatchlistCheckMethod, type WatchlistCheckView } from "@/lib/watchlist-status";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -609,6 +609,13 @@ function checkView(row: RankedCheckRow): WatchlistCheckView {
     error: row.error,
     noteMd: row.note_md,
   };
+}
+
+/** What the unfinished searches that read Watchlist sites are doing now (see watchlistSearchState). */
+export async function getWatchlistSearchState(db: Database = getDb(), now = new Date()) {
+  const open = await db.select({ kind: agentTasks.kind, payload: agentTasks.payload, status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt }).from(agentTasks)
+    .where(and(eq(agentTasks.kind, "search"), inArray(agentTasks.status, ["queued", "running"])));
+  return watchlistSearchState(open.filter(taskUsesWatchlist), now);
 }
 
 /** Per Watchlist site: its latest check, its two latest good checks, and what the latest good check turned up. */
