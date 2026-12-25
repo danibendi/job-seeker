@@ -341,7 +341,9 @@ function ashbyDeadlineState(deadline: unknown, now: Date): "none" | "ahead" | "p
   const zone = stamp[8];
   const [zoneHours, zoneMinutes] = zone === "Z" ? [0, 0] : [Number(zone.slice(1, 3)), Number(zone.slice(4, 6))];
   if (day === null || hours > 23 || minutes > 59 || seconds > 59 || zoneHours > 23 || zoneMinutes > 59) return "unknown";
-  const milliseconds = Number((stamp[7] ?? "").padEnd(3, "0").slice(0, 3));
+  // The clock counts whole milliseconds, so a finer deadline lasts until the next one.
+  const fraction = stamp[7] ?? "";
+  const milliseconds = Number(fraction.slice(0, 3).padEnd(3, "0")) + (/[1-9]/.test(fraction.slice(3)) ? 1 : 0);
   const offset = (zone.startsWith("-") ? -1 : 1) * (zoneHours * 60 + zoneMinutes) * 60_000;
   const instant = day + ((hours * 60 + minutes) * 60 + seconds) * 1_000 + milliseconds - offset;
   return instant > now.getTime() ? "ahead" : "passed";

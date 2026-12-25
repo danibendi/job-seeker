@@ -191,6 +191,8 @@ describe("Ashby job pages", () => {
     for (const [deadline, outcome] of [
       ["2024-02-29", "closed"], ["2028-02-29T09:00:00Z", "open"], ["2026-12-02T17:59:59.999Z", "closed"], ["2026-12-02T18:00:00.001Z", "open"],
       ["2026-12-02T19:30:00+02:00", "closed"], ["2026-12-03T00:30:00+02:00", "open"], ["2026-12-02T13:30:00-05:00", "open"], ["2026-12-02T18:30Z", "open"],
+      // Finer than a millisecond: still ahead until that instant has passed, and exactly now is passed.
+      ["2026-12-02T18:00:00.0009Z", "open"], ["2026-12-02T18:00:00.000000001Z", "open"], ["2026-12-02T17:59:59.9999Z", "closed"], ["2026-12-02T18:00:00.000000Z", "closed"],
     ] as const) {
       expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: deadline }), deadline).toBe(outcome);
     }
