@@ -502,6 +502,8 @@ export type SearchHistoryRow = {
   status: string;
   createdAt: Date;
   leaseExpiresAt: Date | null;
+  startedAt: Date | null;
+  completedAt: Date | null;
   result: Record<string, unknown> | null;
   /** Why this search left LinkedIn out ("signed_out", "not_connected"), if it did. */
   linkedinSkipped: string | null;
@@ -528,7 +530,7 @@ export async function getActivityData(searchLimit: number) {
     // header card never disagrees with rows below it.
     // Keep queries inside the transaction sequential for postgres.js compatibility.
     db.transaction(async (tx) => {
-      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, availableAt: agentTasks.availableAt, updatedAt: agentTasks.updatedAt, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result, lastError: agentTasks.lastError,
+      const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, availableAt: agentTasks.availableAt, updatedAt: agentTasks.updatedAt, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, startedAt: agentTasks.startedAt, completedAt: agentTasks.completedAt, result: agentTasks.result, lastError: agentTasks.lastError,
         // Only the reason LinkedIn was left out; the rest of the payload stays with the operator.
         linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'` })
         .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);

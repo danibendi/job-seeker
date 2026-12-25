@@ -19,7 +19,7 @@ import { formatShortDate, formatTime, humanize, roleName } from "@/lib/format";
 import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 import { cancelledByOwner } from "@/lib/owner-cancel";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -62,7 +62,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const { timeZone, assistantStatus } = data;
   const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now) }));
+  const usualMinutes = usualSearchMinutes(data.searches);
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes) }));
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;
