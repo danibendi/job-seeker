@@ -1,14 +1,22 @@
 import { expect, test, type Locator } from "@playwright/test";
 
+// DEV-122 moved Tasks to Operator, so Activity has three views. Each round opens Searches and
+// makes six switches, every one to a different view.
 const tabs = [
   ["requests", "Requests"],
   ["timeline", "Timeline"],
-  ["tasks", "Tasks"],
-  ["runs", "Searches"],
+  ["searches", "Searches"],
   ["requests", "Requests"],
-  ["tasks", "Tasks"],
+  ["timeline", "Timeline"],
+  ["searches", "Searches"],
 ] as const;
-const taskPage = "/activity?tab=tasks";
+// Operator's views; Tasks is the page's plain address.
+const operatorTabs = [
+  ["/operator?tab=setup", "Setup"],
+  ["/operator?tab=log", "Run log"],
+  ["/operator", "Tasks"],
+] as const;
+const taskPage = "/operator";
 const clickDeadline = { timeout: 8_000 };
 
 const primaryMenu = [
@@ -23,6 +31,7 @@ const moreMenu = [
   ["Agencies", "/agencies", "Agencies"],
   ["Watchlist", "/watchlist", "Watchlist"],
   ["Settings", "/settings", "Settings"],
+  ["Operator", "/operator", "Operator"],
 ] as const;
 
 test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
@@ -30,7 +39,8 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   if (!password) throw new Error("Set JOB_SEEKER_LOGIN_PASSWORD to the generated test password.");
 
   const heading = (name: string | RegExp) => page.getByRole("heading", { level: 1, name, exact: true });
-  const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  // Activity and Operator switch views with links in a "View" navigation; the one shown is the current page.
+  const tab = (name: string) => page.getByRole("navigation", { name: "View" }).getByRole("link", { name, exact: true });
   const menu = page.getByRole("navigation", { name: "Primary" });
   const press = (locator: Locator) => hasTouch ? locator.tap() : locator.click();
 
@@ -49,10 +59,17 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     await page.waitForLoadState("networkidle");
   }
 
-  async function selected(id: string, label: string) {
-    await expect(page).toHaveURL(`/activity?tab=${id}`, clickDeadline);
-    await expect(tab(label)).toHaveAttribute("aria-selected", "true", clickDeadline);
+  async function openTasks() {
+    await page.goto(taskPage);
+    await page.waitForLoadState("networkidle");
   }
+
+  async function shown(path: string, label: string) {
+    await expect(page).toHaveURL(path, clickDeadline);
+    await expect(tab(label)).toHaveAttribute("aria-current", "page", clickDeadline);
+  }
+
+  const selected = (id: string, label: string) => shown(`/activity?tab=${id}`, label);
 
   async function taskLink(label: string, taskTitle: string) {
     const link = page.getByRole("link", { name: label, exact: true });
@@ -83,17 +100,24 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   });
 
   for (let round = 1; round <= 5; round++) {
-    await openActivity("tasks");
     // Exercise the fragment-only Next link as a first click on a fresh page as well.
-    if (round % 2 === 0) await taskLink("Parent search", "Job search");
+    if (round % 2 === 0) {
+      await openTasks();
+      await taskLink("Parent search", "Job search");
+    }
+    await openActivity("searches");
     for (const [id, label] of tabs) {
       await click(`Activity tab ${label} (round ${round}/5)`, tab(label), () => selected(id, label));
     }
   }
-  await openActivity("tasks");
+  await openTasks();
   await taskLink("Parent search", "Job search");
-  await openActivity("tasks");
+  await openTasks();
   await taskLink("Held task", "LinkedIn evaluation");
+  await openTasks();
+  for (const [path, label] of operatorTabs) {
+    await click(`Operator tab ${label}`, tab(label), () => shown(path, label));
+  }
 
   await openActivity("timeline");
   const roleLink = page.locator(".timeline-text", { hasText: "Answered a fictional interview-prep question for Blue Oak Robotics" })
