@@ -57,6 +57,7 @@ import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
 import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
 import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
+import { historyClock, timeAfter } from "@/lib/history-clock";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -170,7 +171,7 @@ export async function addFeedback(form: FormData): Promise<DecisionResult | null
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
     // Timed after the lock, so a posting opened while this waited is older than this decision.
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     // Only roles still to review: a stale view must not overwrite a move made elsewhere.
     if (current.triagedAt || current.status !== "sourced") return null;
     const nextStatus = verdict === "relevant" ? "to_apply" : verdict === "irrelevant" ? "irrelevant" : current.status;
@@ -218,7 +219,7 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionResult 
   const receipt = await getDb().transaction(async (tx): Promise<DecisionReceipt | null> => {
     const current = await lockJob(tx, jobId);
     // Timed after the lock, so a posting opened while this waited is older than this decision.
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     const [prompt] = await tx.select({ openedAt: jobPostingOpens.openedAt, answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, jobId)).limit(1);
     // Each answer names the opening it answers, so an older tab cannot answer a newer opening.
     if (!prompt || prompt.openedAt.toISOString() !== openedAt) throw new Error("This question no longer applies");
@@ -303,7 +304,7 @@ export async function moveJob(form: FormData) {
   await getDb().transaction(async (tx) => {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     if (current.status === toStatus) {
       if (toStatus !== "sourced" || Boolean(current.triagedAt) === triaged) return;
       await tx.update(jobs).set({ triagedAt: triaged ? now : null }).where(eq(jobs.id, jobId));
@@ -335,7 +336,7 @@ export async function undoLastJobMove(form: FormData) {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     const [latest] = await tx.select().from(jobStatusHistory).where(eq(jobStatusHistory.jobId, jobId)).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     if (!current || !latest?.fromStatus || latest.toStatus !== current.status) throw new Error("There is no current move to undo");
-    const now = new Date();
+    const now = timeAfter(latest.createdAt, new Date());
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
     await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage }).where(eq(jobs.id, jobId));
@@ -676,8 +677,8 @@ export async function recordRejection(form: FormData) {
   await getDb().transaction(async (tx) => {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
-    // Read the clock once the role's row is locked: a history entry dated by the transaction's start could sort before a move that finished first.
-    const now = new Date();
+    // Timed with the role's row locked: a history entry dated by the transaction's start could sort before a move that finished first.
+    const now = await historyClock(tx, jobId);
     await tx.insert(rejections).values({ jobId, occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded }).onConflictDoUpdate({
       target: rejections.jobId,
       set: { occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded, updatedAt: now },

@@ -12,6 +12,7 @@ import {
   type InterviewStage,
 } from "@/db/schema";
 import { isValidTimeZone, synchronizedJobStatus } from "@/lib/interview-workflow";
+import { historyClock } from "@/lib/history-clock";
 
 type MutationActor = "owner" | "assistant";
 
@@ -144,7 +145,7 @@ async function synchronizeStatus(
 ) {
   const nextStatus = synchronizedJobStatus(currentStatus, stage, outcome);
   if (nextStatus === currentStatus) return null;
-  const now = new Date();
+  const now = await historyClock(tx, jobId);
   const [before] = await tx.select({ triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1);
   await tx.update(jobs).set({ status: nextStatus, statusChangedAt: now }).where(eq(jobs.id, jobId));
   await tx.insert(jobStatusHistory).values({

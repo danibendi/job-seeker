@@ -42,6 +42,7 @@ import { aggregateFeedbackReasons } from "@/lib/feedback-summary";
 import { availableJobTransitions, canTransitionJob } from "@/lib/job-workflow";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { loadEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import { historyClock } from "@/lib/history-clock";
 import {
   DEFAULT_INTERVIEW_TIME_ZONE,
   INTERVIEW_OUTCOMES,
@@ -278,8 +279,8 @@ const handler = createMcpHandler((server) => {
         if (current.status === input.status) return;
         throw new Error(`Cannot move a job from ${current.status} to ${input.status}. Available: ${availableJobTransitions(current.status).join(", ") || "none"}`);
       }
-      // One clock reading, taken with the role's row locked, dates the move and its history entry.
-      const now = new Date();
+      // One time, taken with the role's row locked, dates the move and its history entry.
+      const now = await historyClock(tx, input.job_id);
       await tx.update(jobs).set({ status: input.status, statusChangedAt: now }).where(eq(jobs.id, input.job_id));
       await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: input.status, note: input.note, fromTriaged: Boolean(current.triagedAt), actor: "assistant", createdAt: now });
       await tx.insert(activityLog).values({ actor: "assistant", type: "status_changed", jobId: input.job_id, message: `Moved role to ${input.status}.`, payload: { from_status: current.status, to_status: input.status, note: input.note } });
@@ -624,7 +625,7 @@ const handler = createMcpHandler((server) => {
       });
       if (current.status !== "rejected") {
         await tx.update(jobs).set({ status: "rejected", statusChangedAt: occurredAt }).where(eq(jobs.id, input.job_id));
-        await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: "rejected", note: input.reason_detail ?? "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "assistant", createdAt: new Date() });
+        await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: "rejected", note: input.reason_detail ?? "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "assistant", createdAt: await historyClock(tx, input.job_id) });
       }
       await tx.insert(activityLog).values({ actor: "assistant", type: "rejection_recorded", jobId: input.job_id, message: "Recorded a rejection and its learning.", payload: { occurred_at: occurredAt.toISOString(), stage: input.stage, reason_category: input.reason_category, reason_detail: input.reason_detail, learning_md: input.learning_md, response_needed: input.response_needed } });
     });
