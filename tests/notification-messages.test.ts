@@ -63,9 +63,9 @@ describe("search notifications", () => {
 });
 
 describe("other notifications", () => {
-  it("quotes the question and opens its role, or the requests list", () => {
-    expect(answerNotification("Orbit", "Does Northstar sponsor visas?", "job-1")).toEqual({ category: "answer", title: "Orbit answered your question", body: "“Does Northstar sponsor visas?”", url: "/jobs/job-1" });
-    expect(answerNotification("Orbit", "Which roles are new?", null).url).toBe("/activity?tab=requests");
+  it("quotes the question and opens its answer on the role's page, or the requests list", () => {
+    expect(answerNotification("Orbit", "Does Northstar sponsor visas?", "job-1", "req-1")).toEqual({ category: "answer", title: "Orbit answered your question", body: "“Does Northstar sponsor visas?”", url: "/jobs/job-1?answer=req-1" });
+    expect(answerNotification("Orbit", "Which roles are new?", null, "req-2").url).toBe("/activity?tab=requests");
   });
 
   it("describes CV changes, watchlist news and problems", () => {
