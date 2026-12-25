@@ -99,27 +99,33 @@ describe.skipIf(!enabled)("notification timing on PostgreSQL", () => {
     // Hold the lock that serializes registrations, as an earlier registration would.
     const holder = await sql.reserve();
     await holder`begin`;
+    const [{ pid }] = await holder`select pg_backend_pid() as pid`;
     await holder`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`;
     let registration: Promise<unknown> | undefined;
+    let waiting = false;
     try {
       // This registration begins now and waits for its turn.
       registration = db.getDb().transaction(async (tx) => {
         await tx.execute(REGISTRATION_LOCK);
         return notifications.saveDevice(tx, late, new Date());
       });
-      for (let tries = 0; tries < 200; tries += 1) {
-        const [{ waiting }] = await sql`select count(*)::int as waiting from pg_locks where locktype = 'advisory' and not granted`;
-        if (waiting === 1) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      // Wait until it is blocked by the holder itself: other tests may hold or wait for locks of their own.
+      for (let tries = 0; !waiting && tries < 400; tries += 1) {
+        const [{ count }] = await sql`select count(*)::int as count from pg_stat_activity where datname = current_database() and ${pid}::int = any(pg_blocking_pids(pid))`;
+        waiting = count > 0;
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 25));
       }
       // The message is queued while that registration is still waiting.
-      await failure();
-      await sql`select pg_sleep(0.05)`;
+      if (waiting) {
+        await failure();
+        await sql`select pg_sleep(0.05)`;
+      }
     } finally {
       await holder`commit`;
       holder.release();
     }
     await registration;
+    expect(waiting).toBe(true);
     const [{ ordered }] = await sql`select (select created_at from push_devices where endpoint = ${late.endpoint}) > (select created_at from push_messages) as ordered`;
     expect(ordered).toBe(true);
     expect(await owedTo()).toEqual([first.endpoint]);
