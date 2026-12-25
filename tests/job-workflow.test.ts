@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availableJobTransitions, canReachDestination, canTransitionJob, isJobDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, moveMessage, quickAdvanceStatus, resolveJobDestination, stageLabel } from "../src/lib/job-workflow";
+import { availableJobTransitions, canReachDestination, canTransitionJob, isJobDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, moveMessage, plainStageNames, quickAdvanceStatus, resolveJobDestination, stageLabel } from "../src/lib/job-workflow";
 
 describe("job workflow", () => {
   it("never quick-advances terminal or offer states", () => {
@@ -60,5 +60,13 @@ describe("job workflow", () => {
     expect(moveMessage({ status: "to_apply", triaged: true }, { status: "sourced", triaged: true })).toBe("Moved role from Shortlisted to Saved for later.");
     expect(moveMessage({ status: "to_apply", triaged: true }, { status: "sourced", triaged: false })).toBe("Moved role from Shortlisted to To review.");
     expect(moveMessage({ status: "applied", triaged: true }, { status: "screening", triaged: true })).toBe("Moved role from Applied to Recruiter screening.");
+  });
+  it("shows older Timeline lines with today's stage names and leaves every other line alone", () => {
+    expect(plainStageNames("Moved role from sourced to to_apply.")).toBe("Moved role from To review to Shortlisted.");
+    expect(plainStageNames("Moved role to interviewing.")).toBe("Moved role to Interviewing.");
+    expect(plainStageNames("Undid the move to applied.")).toBe("Undid the move to Applied.");
+    expect(plainStageNames("Moved role from Saved for later to Shortlisted.")).toBe("Moved role from Saved for later to Shortlisted.");
+    expect(plainStageNames("Moved role from Applied to Offer.")).toBe("Moved role from Applied to Offer.");
+    expect(plainStageNames("Asked whether the offer applied to remote staff.")).toBe("Asked whether the offer applied to remote staff.");
   });
 });

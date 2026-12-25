@@ -67,6 +67,14 @@ export function moveMessage(from: { status: JobStatus; triaged: Date | string | 
   return `Moved role from ${stageLabel(from.status, from.triaged)} to ${stageLabel(to.status, to.triaged)}.`;
 }
 
+const STAGE_CODES = new RegExp(`\\b(${[...JOB_STATUSES].sort((a, b) => b.length - a.length).join("|")})\\b`, "g");
+const OLD_MOVE_LINE = /^(Moved role (from \w+ )?to \w+\.|Undid the move to \w+\.)$/;
+
+/** Timeline lines stored before stages had plain names carry status codes ("Moved role from sourced to to_apply."); show them with the names used today. */
+export function plainStageNames(message: string) {
+  return OLD_MOVE_LINE.test(message) ? message.replace(STAGE_CODES, (code) => JOB_STATUS_LABELS[code as JobStatus]) : message;
+}
+
 export function isJobDestination(value: string): value is JobDestination {
   return value === "later" || (JOB_STATUSES as readonly string[]).includes(value);
 }
