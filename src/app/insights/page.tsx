@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
 import { EmptyState } from "@/components/empty-state";
 import { getInsightsData } from "@/lib/data-extra";
@@ -24,7 +25,7 @@ export default async function InsightsPage() {
       <div className="stat-grid funnel">{funnel.map((item) => <div className="stat" key={item.status}><div className="value">{item.count}</div><div className="label">{JOB_STATUS_LABELS[item.status]}</div></div>)}</div>
 
       {weeks.length > 0 && <section className="section card card-pad">
-        <div className="between" style={{ marginBottom: 10 }}><h2 style={{ fontSize: 16 }}>Applications per week</h2><span className="faint tiny">actual / target</span></div>
+        <div className="between" style={{ marginBottom: 10 }}><h2 style={{ fontSize: 16 }}>Applications per week</h2>{/* The word links to where the weekly goal is set; the padding gives a thumb something to hit. */}<span className="faint tiny" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>actual / <Link className="link" href="/settings" aria-label="Change the weekly target" style={{ display: "inline-block", padding: "10px 8px 10px 4px", margin: "-10px -8px -10px -2px", fontSize: "inherit" }}>target</Link></span></div>
         <div className="stack" style={{ gap: 8 }}>{weeks.map((row) => <div key={row.weekStart} style={{ display: "grid", gridTemplateColumns: "56px minmax(0,1fr) 44px", gap: 10, alignItems: "center" }}>
           <span className="small muted num">{formatShortDate(row.weekStart, "UTC")}</span>
           <span className="bar" style={{ position: "relative", height: 8 }}><i className={row.target !== null && row.actual >= row.target ? "good" : ""} style={{ width: `${(row.actual / maxWeek) * 100}%` }} />{row.target !== null && <i style={{ position: "absolute", top: -3, bottom: -3, left: `calc(${(row.target / maxWeek) * 100}% - 1px)`, width: 2, background: "var(--ink)", borderRadius: 1, height: "auto" }} />}</span>
