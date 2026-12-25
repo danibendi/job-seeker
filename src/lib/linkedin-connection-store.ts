@@ -11,6 +11,7 @@ import {
   normalizedAccountName,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
+import { queueLinkedinSignedOutNotification } from "@/lib/notifications";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
@@ -177,8 +178,10 @@ export async function markLinkedinSignedOut(tx: Tx, taskId: string, connectedAt:
     .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.status, "connected"), sameConnection)).returning({ id: linkedinConnection.id });
   if (!updated) return false;
   const payload = { task_id: taskId, signed_out_at: now.toISOString() };
-  // A phone notifier can deliver this event; Home's Needs you works without one.
+  // An outside notifier can deliver this event; Home's Needs you works without one.
   await tx.insert(eventsOutbox).values({ type: "linkedin_signed_out", payload });
+  // The app's own phone notifications (DEV-121) tell the owner once per sign-out.
+  await queueLinkedinSignedOutNotification(tx, now);
   await tx.insert(activityLog).values({ actor: "system", type: "linkedin_signed_out", payload, message: "LinkedIn signed you out. Searches skip LinkedIn until you sign in again." });
   return true;
 }

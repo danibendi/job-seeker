@@ -218,7 +218,7 @@ Home and Activity derive assistant availability from these contact timestamps al
 
 ## Notifications
 
-Completion, a proposal saved with `save_cv_tailoring`, final failure, waiting for a person and a worker pause can each cause the app to send the owner a phone notification after its transaction commits. Each is keyed to the task and attempt, so a replayed or retried call never repeats a message. Workers take no part: nothing in this protocol changes, and a worker must not try to notify the owner itself.
+Completion, a proposal saved with `save_cv_tailoring`, final failure, waiting for a person, a worker pause and a LinkedIn sign-out recorded by `record_linkedin_scan_stop` can each cause the app to send the owner a phone notification after its transaction commits. Each is keyed to the task and attempt (the sign-out to its own time, once per connection), so a replayed or retried call never repeats a message. Workers take no part: nothing in this protocol changes, and a worker must not try to notify the owner itself.
 
 ## Saved-posting re-checks
 

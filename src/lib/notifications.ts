@@ -11,6 +11,7 @@ import {
   answerNotification,
   deliveryOptions,
   failedTaskNotification,
+  LINKEDIN_SIGNED_OUT_NOTIFICATION,
   owedDevices,
   pausedWorkerNotification,
   searchNotification,
@@ -121,6 +122,11 @@ export async function queueFailedTaskNotification(store: Store, task: { id: stri
 export async function queueWaitingTaskNotification(store: Store, task: { id: string; kind: string; attemptCount: number }, message: string, linkedinSignIn: boolean) {
   if (!reportsProblems(task.kind)) return;
   await queue(store, `waiting:${task.id}:${task.attemptCount}`, waitingTaskNotification(task.kind, message, linkedinSignIn));
+}
+
+/** One message per sign-out: the connection stays signed out until the owner signs in again. */
+export async function queueLinkedinSignedOutNotification(store: Store, signedOutAt: Date) {
+  await queue(store, `linkedin-signed-out:${signedOutAt.toISOString()}`, LINKEDIN_SIGNED_OUT_NOTIFICATION);
 }
 
 /** One message per pause: a worker stays paused until the owner resumes it. */
