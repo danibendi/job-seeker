@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ChevronRight, LayoutList, MoveRight, Search, SquareKanban } from "lucide-react";
 import { moveJob } from "@/lib/actions";
 import { Score } from "@/components/score";
@@ -11,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/input";
 import { daysAgo, initials } from "@/lib/format";
 import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, type JobDestination } from "@/lib/job-workflow";
-import { passesFitFilter } from "@/lib/pipeline-view";
+import { passesFitFilter, pipelineSearch, pipelineViewFromSearch } from "@/lib/pipeline-view";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
 /** `posting` is the server-computed posting warning or Closed reason for the row, if any. */
@@ -40,11 +41,19 @@ const destinationsOf = (item: PipelineItem) => jobDestinations(item.job.status, 
 const dropTarget = (item: PipelineItem, stage: Stage) => stage.targets?.find((to) => canReachDestination(item.job.status, Boolean(item.job.triagedAt), to)) ?? null;
 const currentLabel = (item: PipelineItem) => item.job.status === "sourced" ? (item.job.triagedAt ? "Saved for later" : "To review") : JOB_STATUS_LABELS[item.job.status];
 
-export function Pipeline({ items, initialStage, initialMin, initialView }: { items: PipelineItem[]; initialStage: string; initialMin: number; initialView: "list" | "board" }) {
-  const [stage, setStage] = useState(STAGES.some((option) => option.id === initialStage) ? initialStage : "active");
-  const [min, setMin] = useState(initialMin);
-  const [customMin, setCustomMin] = useState(!MIN_OPTIONS.includes(initialMin));
-  const [view, setView] = useState<"list" | "board">(initialView);
+/**
+ * `minimumFitScore` is the search's minimum, which a link to To review without `min` uses. The
+ * starting view comes from the address the browser shows, not from the server's render: sync()
+ * rewrites the address in place, and Back restores the page Next.js rendered for the address the
+ * page was first opened at, while useSearchParams follows the rewritten address.
+ */
+export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; minimumFitScore: number }) {
+  const searchParams = useSearchParams();
+  const [initial] = useState(() => pipelineViewFromSearch(searchParams, minimumFitScore));
+  const [stage, setStage] = useState(STAGES.some((option) => option.id === initial.stage) ? initial.stage : "active");
+  const [min, setMin] = useState(initial.min);
+  const [customMin, setCustomMin] = useState(!MIN_OPTIONS.includes(initial.min));
+  const [view, setView] = useState<"list" | "board">(initial.view);
   const [query, setQuery] = useState("");
   const [moving, setMoving] = useState<{ item: PipelineItem; to: JobDestination } | null>(null);
   const [moveError, setMoveError] = useState("");
@@ -74,11 +83,7 @@ export function Pipeline({ items, initialStage, initialMin, initialView }: { ite
     const nextMin = next.min ?? min;
     const nextView = next.view ?? view;
     setStage(nextStage); setMin(nextMin); setView(nextView);
-    const params = new URLSearchParams();
-    if (nextStage !== "active") params.set("stage", nextStage);
-    if (nextMin > 0) params.set("min", String(nextMin));
-    if (nextView === "board") params.set("view", "board");
-    const search = params.toString();
+    const search = pipelineSearch({ stage: nextStage, min: nextMin, view: nextView });
     window.history.replaceState(null, "", search ? `?${search}` : window.location.pathname);
   }
 
