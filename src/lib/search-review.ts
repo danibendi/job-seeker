@@ -137,6 +137,8 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value ?? null);
 }
 
+const sameValue = (left: unknown, right: unknown) => canonicalJson(left) === canonicalJson(right);
+
 export function reviewFieldValue(settings: ReviewableSettings, field: ReviewField): ReviewFieldValue {
   switch (field) {
     case "remoteEnabled": return settings.remote.enabled;
@@ -311,23 +313,29 @@ export type ReviewAnswers = { answers: ReviewAnswer[]; anythingElse: string };
  * break the Where tab's rules is refused, so its full set can always be applied.
  */
 export function buildReviewChanges(current: ReviewableSettings, input: z.infer<typeof reviewProposalSchema>): ReviewChange[] {
+  const items = input.map((item) => ({ field: item.field, reason: item.reason, proposed: normalizeReviewValue(item.field, item.value) }));
+  // The office locations the proposal would leave, wherever it lists that setting.
+  const offices = (items.find((item) => item.field === "locations")?.proposed ?? current.locations) as OfficeLocation[];
   const changes: ReviewChange[] = [];
   let all = current;
-  for (const item of input) {
-    const proposed = normalizeReviewValue(item.field, item.value);
-    const stored = reviewFieldValue(current, item.field);
-    if (canonicalJson(stored) === canonicalJson(proposed)) continue;
+  for (const { field, proposed, reason } of items) {
+    const stored = reviewFieldValue(current, field);
+    if (sameValue(stored, proposed)) continue;
     let existing = stored;
-    if (item.field === "remoteSearchLocations") {
+    if (field === "remoteSearchLocations") {
       // An empty list does not mean nowhere: remote search then uses the office
       // locations, as the Where tab shows. So the card names the places in use
       // now, and a proposal must name the places to use instead of clearing them.
       existing = remoteSearchPlaces(current);
-      if (canonicalJson(existing) === canonicalJson(proposed)) continue;
+      // Naming the places in use now changes nothing while the office locations
+      // they come from stay as they are. When the proposal also changes those,
+      // the list is what keeps remote search where it is, so it stays a change
+      // of its own that the owner can accept with or without the office change.
+      if (sameValue(existing, proposed) && sameValue(remoteSearchPlaces({ ...current, locations: offices }), proposed)) continue;
       if (!(proposed as RemoteSearchLocation[]).length) throw new ReviewValidationError(`${REVIEW_FIELD_LABELS.remoteSearchLocations} cannot be emptied: with no place listed, remote search uses the office locations. List the places to search from, or leave this setting out`);
     }
-    changes.push({ id: `c${changes.length + 1}`, field: item.field, current: existing, proposed, reason: item.reason.trim() });
-    all = withReviewField(all, item.field, proposed);
+    changes.push({ id: `c${changes.length + 1}`, field, current: existing, proposed, reason: reason.trim() });
+    all = withReviewField(all, field, proposed);
   }
   // Like the Settings tabs: a Search-only change never depends on the Where
   // tab, but a change to Where must leave it valid.
@@ -336,7 +344,12 @@ export function buildReviewChanges(current: ReviewableSettings, input: z.infer<t
   return changes;
 }
 
-/** Applies the accepted subset; returns the resulting settings or the Where-rule problem. */
+/**
+ * Applies the accepted subset; returns the resulting settings or the Where-rule
+ * problem. Each accepted change is saved as proposed: an accepted list of remote
+ * search places is stored even when it names the places in use now, so it holds
+ * whether or not an office change is accepted with it.
+ */
 export function applyReviewChanges(current: ReviewableSettings, changes: readonly ReviewChange[], acceptedIds: readonly string[]) {
   const accepted = changes.filter((change) => acceptedIds.includes(change.id));
   let next = current;

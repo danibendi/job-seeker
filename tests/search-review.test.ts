@@ -10,10 +10,13 @@ import {
   parseReviewAnswers,
   reviewQuestionsSchema,
   reviewableSettings,
+  reviewableToPatch,
   storableOwnerText,
+  type ReviewChange,
   type ReviewQuestion,
+  type ReviewableSettings,
 } from "../src/lib/search-review";
-import { DEFAULT_SEARCH_SETTINGS, LIMITS } from "../src/lib/settings";
+import { DEFAULT_SEARCH_SETTINGS, LIMITS, effectiveSearchPolicy } from "../src/lib/settings";
 
 const settings = reviewableSettings({
   ...DEFAULT_SEARCH_SETTINGS,
@@ -92,6 +95,72 @@ describe("search review proposals", () => {
     // Restating the stored empty list, or the places already in use, is no change.
     expect(buildReviewChanges(fallback, [{ field: "remoteSearchLocations", value: [], reason: "Unchanged." }])).toEqual([]);
     expect(buildReviewChanges(fallback, [{ field: "remoteSearchLocations", value: [{ city: "London", country: "GB" }], reason: "Unchanged." }])).toEqual([]);
+  });
+
+  describe("a remote list that names the places in use while the offices they come from change", () => {
+    // London is the only office and, with no remote place listed, where remote search runs from.
+    const london = reviewableSettings({ ...DEFAULT_SEARCH_SETTINGS, locations: [{ city: "London", country: "GB", radiusKm: 55 }], workModes: ["hybrid"],
+      remote: { enabled: true, countries: ["GB"], searchLocations: [], includeWorldwide: false, includeUnspecified: false } });
+    const londonPlace = { city: "London", country: "GB" };
+    const dublinOffice = { city: "Dublin", country: "IE", radiusKm: 30 };
+    const keepLondon = { field: "remoteSearchLocations" as const, value: [londonPlace], reason: "Remote roles stay London-based." };
+    const noOffice = { field: "locations" as const, value: [], reason: "Remote only." };
+    const toDublin = { field: "locations" as const, value: [dublinOffice], reason: "The office moves to Dublin." };
+    type Proposed = Parameters<typeof buildReviewChanges>[1][number];
+    const orders: Array<[string, (office: Proposed) => Proposed[]]> = [
+      ["remote field first", (office) => [keepLondon, office]],
+      ["office field first", (office) => [office, keepLondon]],
+    ];
+    const idOf = (changes: ReviewChange[], field: ReviewChange["field"]) => changes.find((change) => change.field === field)!.id;
+    /** The places the search itself would use for remote roles. */
+    const searchedFrom = (applied: ReviewableSettings) => effectiveSearchPolicy({ ...DEFAULT_SEARCH_SETTINGS, ...reviewableToPatch(applied) }).remote.searchLocations.map((place) => place.city);
+
+    it.each(orders)("keeps the list when the proposal removes every office (%s)", (_order, inOrder) => {
+      const changes = buildReviewChanges(london, inOrder(noOffice));
+      expect(changes.map((change) => change.field).sort()).toEqual(["locations", "remoteSearchLocations"]);
+      const office = idOf(changes, "locations");
+      const remote = idOf(changes, "remoteSearchLocations");
+      const kept = changes.find((change) => change.id === remote)!;
+      expect(kept).toMatchObject({ current: [londonPlace], proposed: [londonPlace] });
+      expect(describeReviewChange(kept)).toEqual({ kind: "list", chips: [{ text: "London, United Kingdom", tone: "keep" }] });
+
+      const both = applyReviewChanges(london, changes, [office, remote]);
+      expect(both).toMatchObject({ issue: null, settings: { locations: [], remote: { enabled: true, searchLocations: [londonPlace] } } });
+      expect(searchedFrom(both.settings)).toEqual(["London"]);
+      // Without the office change the list is still saved as proposed.
+      const remoteOnly = applyReviewChanges(london, changes, [remote]);
+      expect(remoteOnly).toMatchObject({ issue: null, settings: { locations: london.locations, remote: { searchLocations: [londonPlace] } } });
+      expect(searchedFrom(remoteOnly.settings)).toEqual(["London"]);
+      // The office change alone would leave remote search nowhere to run from, so nothing is applied.
+      expect(applyReviewChanges(london, changes, [office]).issue).toBe("Add a remote search location");
+    });
+
+    it.each(orders)("keeps the list when the proposal moves the office (%s)", (_order, inOrder) => {
+      const changes = buildReviewChanges(london, inOrder(toDublin));
+      expect(changes.map((change) => change.field).sort()).toEqual(["locations", "remoteSearchLocations"]);
+      const office = idOf(changes, "locations");
+      const remote = idOf(changes, "remoteSearchLocations");
+      expect(changes.find((change) => change.id === remote)).toMatchObject({ current: [londonPlace], proposed: [londonPlace] });
+
+      const both = applyReviewChanges(london, changes, [office, remote]);
+      expect(both).toMatchObject({ issue: null, settings: { locations: [dublinOffice], remote: { searchLocations: [londonPlace] } } });
+      expect(searchedFrom(both.settings)).toEqual(["London"]);
+      const remoteOnly = applyReviewChanges(london, changes, [remote]);
+      expect(remoteOnly).toMatchObject({ issue: null, settings: { locations: london.locations, remote: { searchLocations: [londonPlace] } } });
+      expect(searchedFrom(remoteOnly.settings)).toEqual(["London"]);
+      // The owner skipped the list: nothing is listed, so remote search follows the office as it does on the Where tab.
+      const officeOnly = applyReviewChanges(london, changes, [office]);
+      expect(officeOnly).toMatchObject({ issue: null, settings: { locations: [dublinOffice], remote: { searchLocations: [] } } });
+      expect(searchedFrom(officeOnly.settings)).toEqual(["Dublin"]);
+    });
+
+    it.each(orders)("still drops the list when the office change leaves the same places (%s)", (_order, inOrder) => {
+      // Only the distance changes, so remote search runs from London whichever changes are accepted.
+      const wider = { field: "locations" as const, value: [{ city: "London", country: "GB", radiusKm: 80 }], reason: "A longer commute is fine." };
+      expect(buildReviewChanges(london, inOrder(wider)).map((change) => change.field)).toEqual(["locations"]);
+      const restated = { field: "locations" as const, value: [{ city: "London", country: "GB", radiusKm: 55 }], reason: "Unchanged." };
+      expect(buildReviewChanges(london, inOrder(restated))).toEqual([]);
+    });
   });
 
   it("shows a reordered list as before and after instead of unchanged chips", () => {
