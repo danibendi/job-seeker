@@ -18,6 +18,8 @@ from scripts.compass_worker.runner import AdapterResult
 from tests.python.test_api_adapter import Control as ApiControl
 from tests.python.test_api_adapter import Mcp as ApiMcp
 from tests.python.test_api_adapter import Transport as ApiTransport
+from tests.python.test_hermes_adapter import FakeControl as HermesControl
+from tests.python.test_hermes_adapter import ScriptedHermes
 
 COLLECTION_SENTENCE = "For LinkedIn collection, use only the configured signed-in browser connector."
 
@@ -124,7 +126,8 @@ class CodexPromptViewTest(unittest.TestCase):
     def test_an_earlier_attempts_linkedin_checkpoint_is_hidden_once_linkedin_is_inactive(self) -> None:
         claim = search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(EARLIER_ATTEMPT))
         instructions, data = self.prompt(claim)
-        self.assertEqual(data["checkpoint"], {"message": "Synthetic progress"})
+        # The earlier attempt's progress message goes with its LinkedIn state.
+        self.assertEqual(data["checkpoint"], {})
         self.assertNotIn("The worker's LinkedIn stage has run", instructions)
         # The worker's own claim keeps the stored checkpoint.
         self.assertEqual(claim.task["checkpoint"], EARLIER_ATTEMPT)
@@ -142,7 +145,7 @@ class CodexPromptViewTest(unittest.TestCase):
         checkpoint = {**copy.deepcopy(EARLIER_ATTEMPT), "_server": {**copy.deepcopy(LINKEDIN_SERVER), **RECEIPTS}}
         # LinkedIn inactive, stage from an earlier attempt: only the linkedin… _server keys go.
         claim = search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(checkpoint))
-        self.assertEqual(self.prompt(claim)[1]["checkpoint"], {"message": "Synthetic progress", "_server": RECEIPTS})
+        self.assertEqual(self.prompt(claim)[1]["checkpoint"], {"_server": RECEIPTS})
         self.assertEqual(claim.task["checkpoint"], checkpoint)
         # Nothing else left in _server: it is dropped from the view.
         only_linkedin = search_claim(copy.deepcopy(SKIPPED), checkpoint={**copy.deepcopy(EARLIER_ATTEMPT), "_server": copy.deepcopy(LINKEDIN_SERVER)})
@@ -166,6 +169,56 @@ class CodexPromptViewTest(unittest.TestCase):
             skipped = self.prompt(search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(skipped_checkpoint)))
             absent = self.prompt(search_claim(copy.deepcopy(ABSENT), checkpoint=copy.deepcopy(absent_checkpoint)))
             self.assertEqual(skipped, absent)
+
+    def test_every_earlier_linkedin_key_budget_split_and_message_is_hidden(self) -> None:
+        checkpoint = {
+            **copy.deepcopy(EARLIER_ATTEMPT),
+            "linkedinBrowserReceiptRecoveries": [{"attempt": 1}],
+            "public_search_remaining_budget": {"linkedinLimit": {"maxPages": 8}, "linkedinUsed": {"pages": 2}},
+            "message": "LinkedIn collection stage finished; recorded the shared budget",
+            "public_web": {"complete": False},
+        }
+        claim = search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(checkpoint))
+        self.assertEqual(self.prompt(claim)[1]["checkpoint"], {"public_web": {"complete": False}})
+        self.assertEqual(claim.task["checkpoint"], checkpoint)
+
+    def test_an_ordinary_public_searchs_checkpoint_is_unchanged(self) -> None:
+        checkpoint = {"message": "Saved 2 roles", "public_web": {"complete": False}, "_server": RECEIPTS}
+        claim = search_claim(copy.deepcopy(ABSENT), checkpoint=copy.deepcopy(checkpoint))
+        self.assertEqual(self.prompt(claim)[1]["checkpoint"], checkpoint)
+
+    def test_the_current_attempt_exception_needs_a_real_attempt_and_a_finished_stage(self) -> None:
+        budget = {"public_search_remaining_budget": {"linkedinLimit": {"maxPages": 8}}, "message": "Synthetic progress"}
+
+        def view(task_attempt: dict, stage: dict):
+            task = {"kind": "search", "payload": copy.deepcopy(SKIPPED), **task_attempt,
+                    "checkpoint": {"linkedin_collection": stage, **copy.deepcopy(budget)}}
+            return model_checkpoint(task)
+
+        # No attempt number on either side, a boolean or a non-positive one: hidden.
+        self.assertEqual(view({}, {"collected": True}), {})
+        self.assertEqual(view({"attemptCount": None}, {"attempt": None, "collected": True}), {})
+        self.assertEqual(view({"attemptCount": 1}, {"attempt": True, "collected": True}), {})
+        self.assertEqual(view({"attemptCount": True}, {"attempt": 1, "collected": True}), {})
+        self.assertEqual(view({"attemptCount": 0}, {"attempt": 0, "collected": True}), {})
+        # Recorded for this attempt but never finished: hidden.
+        self.assertEqual(view({"attemptCount": 2}, {"attempt": 2, "collected": False}), {})
+        # Finished in this attempt, collected or partial (what the router writes): shown whole.
+        partial = {"attempt": 2, "collected": False, "stage_finished": True}
+        self.assertEqual(view({"attemptCount": 2}, partial), {"linkedin_collection": partial, **budget})
+        self.assertIn("public_search_remaining_budget", view({"attemptCount": 2}, {"attempt": 2, "collected": True}))
+        # attemptCount present but None falls back to attempt_count.
+        self.assertEqual(view({"attemptCount": None, "attempt_count": 2}, partial), {"linkedin_collection": partial, **budget})
+
+    def test_the_browser_follows_linkedin_for_the_model(self) -> None:
+        adapter = CodexAdapter(
+            "https://compass.example.com", browser_mcp_url="http://127.0.0.1:9876/mcp",
+            browser_mcp_enabled_tools=("navigate", "snapshot"),
+        )
+        self.assertTrue(adapter._uses_browser(search_claim(copy.deepcopy(ACTIVE)).task))
+        self.assertFalse(adapter._uses_browser(search_claim(copy.deepcopy(SKIPPED)).task))
+        finished = search_claim(copy.deepcopy(ACTIVE), checkpoint={"linkedin_collection": {"attempt": 2, "collected": True}})
+        self.assertFalse(adapter._uses_browser(finished.task))
 
     def test_other_kinds_are_unchanged(self) -> None:
         claim = TaskClaim(
@@ -255,6 +308,30 @@ class HermesCardViewTest(unittest.TestCase):
         self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, self.body())
         self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, self.body(linkedin_collected=True))
         self.assertNotIn(LINKEDIN_INACTIVE_INSTRUCTION, self.body(linkedin_active=True))
+
+
+class HermesCreatedCardTest(unittest.TestCase):
+    """The card the adapter actually creates, not only the body helper."""
+
+    def card_body(self, payload: dict) -> str:
+        scripted = ScriptedHermes()
+        adapter = HermesKanbanAdapter(
+            "https://compass.example", hermes_bin=sys.executable,
+            source_env={"PATH": "/usr/bin", "HOME": "/tmp/test-user"},
+            command_runner=scripted, sleeper=lambda _: None, poll_seconds=0.01,
+        )
+        claim = TaskClaim(
+            task={"id": "task-1", "kind": "search", "executor": "hermes", "attemptCount": 2,
+                  "payload": {**payload, "budgets": {"maxDurationSeconds": 120}}, "checkpoint": {}},
+            claim_token="claim-token", lease_expires_at=None, heartbeat_interval_seconds=30,
+        )
+        self.assertEqual(adapter.run(claim, HermesControl()).status, "succeeded")
+        create = next(argv for argv, _ in scripted.calls if "--idempotency-key" in argv)
+        return create[create.index("--body") + 1]
+
+    def test_the_created_card_carries_the_instruction_only_when_linkedin_is_inactive(self) -> None:
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, self.card_body(copy.deepcopy(SKIPPED)))
+        self.assertNotIn(LINKEDIN_INACTIVE_INSTRUCTION, self.card_body(copy.deepcopy(ACTIVE)))
 
 
 class DirectApiSearchViewTest(unittest.TestCase):

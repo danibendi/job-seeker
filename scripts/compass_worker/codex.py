@@ -417,11 +417,7 @@ class CodexAdapter:
     def _uses_browser(self, task: Mapping[str, Any]) -> bool:
         # Only LinkedIn collection needs a browser. Questions, evaluations of
         # stored evidence and public-web search must not depend on its health.
-        return bool(
-            self.browser_mcp_url
-            and task.get("kind") == "search"
-            and "linkedin" in self._sources(task)
-        )
+        return bool(self.browser_mcp_url and linkedin_active_for_model(task))
 
     def _task_timeout(self, task: dict[str, Any]) -> float:
         values = [self.timeout_seconds]

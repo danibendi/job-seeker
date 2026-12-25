@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cvVariants, requests, strategySections } from "../src/db/schema";
 import { mergeWorkerCheckpoint } from "../src/lib/agent-task-contract";
-import { LINKEDIN_INACTIVE_INSTRUCTION, modelCheckpointView } from "../src/lib/agent-task-context";
+import { LINKEDIN_INACTIVE_INSTRUCTION, modelCheckpointView, modelPayloadView } from "../src/lib/agent-task-context";
 import { getTaskContext, getTaskContextSection, type TaskRow, type TaskTx } from "../src/lib/task-capabilities";
 
 vi.mock("@/lib/linkedin-store", () => ({ linkedinPolicy: vi.fn(async () => ({ policyHash: "a".repeat(64), settings: {}, effectivePolicy: {} })) }));
@@ -16,7 +16,9 @@ const linkedinStage = { linkedin_collection: { attempt: 1, collected: true }, li
 // The app's own bookkeeping from that attempt: two LinkedIn keys and one unrelated key.
 const linkedinServer = { linkedinBrowserAttempts: [{ attempt: 1, status: "stopped" }], linkedinFailureRecovery: { attempt: 1 } };
 const receipts = { publicSourceReceipts: { "receipt-synthetic": { http_status: 200 } } };
-const earlierAttempt = { ...linkedinStage, _server: { ...linkedinServer, ...receipts }, message: "Synthetic progress" };
+const earlierBudget = { public_search_remaining_budget: { linkedinLimit: { maxPages: 8 }, linkedinUsed: { pages: 2 }, remaining: { maxPages: 8 } } };
+const earlierRecoveries = { linkedinBrowserReceiptRecoveries: [{ attempt: 1 }] };
+const earlierAttempt = { ...linkedinStage, ...earlierBudget, ...earlierRecoveries, _server: { ...linkedinServer, ...receipts }, message: "LinkedIn: 2 pages, 3 detail reads", public_web: { complete: false } };
 
 function searchPayload(sources: string[], extra: Record<string, unknown> = {}) {
   return { candidateId: "candidate-synthetic", sources: [...sources], budgets: { maxPages: 10 }, execution: { executor: "codex", sources: [...sources], maxPages: 10 }, ...extra };
@@ -99,10 +101,12 @@ function expectModelView(view: { task: { payload: ModelPayload; checkpoint: Reco
   }
   // An earlier attempt's LinkedIn checkpoint is hidden once LinkedIn is inactive; this attempt's stays.
   const checkpoint = scenario.checkpoint ?? {};
-  for (const key of ["linkedin_collection", "linkedin_collection_result"].filter((name) => name in checkpoint)) {
+  // Hidden with it: every linkedin… key, the budget split and the earlier progress message.
+  const hiddenKey = (name: string) => name.startsWith("linkedin") || name === "public_search_remaining_budget" || name === "message";
+  for (const key of Object.keys(checkpoint).filter(hiddenKey)) {
     expect(key in view.task.checkpoint).toBe(scenario.linkedinCheckpointForModel);
   }
-  for (const key of Object.keys(checkpoint).filter((name) => !name.startsWith("linkedin_collection") && name !== "_server")) {
+  for (const key of Object.keys(checkpoint).filter((name) => !hiddenKey(name) && name !== "_server")) {
     expect(view.task.checkpoint[key]).toEqual(checkpoint[key]);
   }
   // The app's _server state loses only its linkedin… keys, and only when the LinkedIn stage is hidden.
@@ -164,6 +168,7 @@ describe("task context as a model sees it", () => {
     { name: "only an earlier LinkedIn stage", skipped: linkedinStage, absent: {} },
     { name: "an earlier LinkedIn stage and the app's LinkedIn bookkeeping", skipped: { ...linkedinStage, _server: linkedinServer }, absent: {} },
     { name: "LinkedIn bookkeeping beside other app state", skipped: { ...linkedinStage, _server: { ...linkedinServer, ...receipts } }, absent: { _server: receipts } },
+    { name: "an earlier budget split, receipt recoveries and a LinkedIn progress message", skipped: { ...linkedinStage, ...earlierBudget, ...earlierRecoveries, message: "LinkedIn collection stage finished", public_web: { complete: false } }, absent: { public_web: { complete: false } } },
   ])("gives a skipped and an unrequested LinkedIn the same model view: $name", async ({ skipped: skippedCheckpoint, absent: absentCheckpoint }) => {
     const [skipped, absent] = [{ ...scenarios[0], checkpoint: skippedCheckpoint }, { ...scenarios[3], checkpoint: absentCheckpoint }];
     const comparable = (context: Record<string, unknown>) => ({ ...context, serverNowUtc: null });
@@ -187,6 +192,37 @@ describe("task context as a model sees it", () => {
     expect(view._server).toEqual(receipts);
     const stored = mergeWorkerCheckpoint(task.checkpoint, { ...view, message: "Saved by the model" });
     expect(stored).toEqual({ ...earlierAttempt, message: "Saved by the model" });
+  });
+
+  it("opens the current-attempt exception only for a stage that finished in a real current attempt", () => {
+    const payload = searchPayload(["public"], { linkedinSkipped: "signed_out" });
+    const view = (attemptCount: unknown, stage: Record<string, unknown>) => modelCheckpointView(
+      { kind: "search", payload, attemptCount: attemptCount as number | undefined, checkpoint: { linkedin_collection: stage } },
+      { linkedin_collection: stage, ...earlierBudget, message: "Synthetic progress" },
+    );
+    // No attempt number on either side, or a stage attempt that is not a whole number: hidden.
+    expect(view(undefined, { collected: true })).toEqual({});
+    expect(view(1, { attempt: true, collected: true })).toEqual({});
+    expect(view(1.5, { attempt: 1.5, collected: true })).toEqual({});
+    expect(view(0, { attempt: 0, collected: true })).toEqual({});
+    // Recorded for this attempt but never finished: hidden.
+    expect(view(2, { attempt: 2, collected: false })).toEqual({});
+    // Finished in this attempt, collected or partial (what the router writes): shown whole.
+    expect(view(2, { attempt: 2, collected: true })).toHaveProperty("public_search_remaining_budget");
+    const partial = { attempt: 2, collected: false, stage_finished: true };
+    expect(view(2, partial)).toEqual({ linkedin_collection: partial, ...earlierBudget, message: "Synthetic progress" });
+  });
+
+  it("keeps an ordinary public search's checkpoint, progress message included", () => {
+    const checkpoint = { message: "Saved 2 roles", public_web: { complete: false }, _server: receipts };
+    const task = { kind: "search" as const, payload: searchPayload(["public"]), attemptCount: 2, checkpoint };
+    expect(modelCheckpointView(task, checkpoint)).toBe(checkpoint);
+  });
+
+  it("leaves a payload or checkpoint that is not a plain object alone", () => {
+    const task = taskRow(scenarios[0]);
+    expect(modelPayloadView(task, null as unknown as Record<string, unknown>)).toBeNull();
+    expect(modelCheckpointView(task, ["linkedin_collection"] as unknown as Record<string, unknown>)).toEqual(["linkedin_collection"]);
   });
 
   it("drops an emptied _server from the view and leaves one that is not a plain object alone", () => {

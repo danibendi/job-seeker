@@ -15,16 +15,22 @@ type TaskContextInput = {
   attemptCount?: number;
 };
 
+/** An attempt number: a whole number from 1. */
+function isAttempt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
 /**
  * The worker reads LinkedIn with fixed code before the model's public stage.
  * Once that stage has finished for this attempt, the model gets no LinkedIn
- * instructions (the worker also gives it no browser).
+ * instructions (the worker also gives it no browser). A stage that ended as
+ * partial counts (`stage_finished`); one with no real attempt number never does.
  */
 export function linkedinStageFinished(task: TaskContextInput) {
   const collection = task.checkpoint?.linkedin_collection;
   if (!collection || typeof collection !== "object" || Array.isArray(collection)) return false;
   const stage = collection as Record<string, unknown>;
-  return (stage.collected === true || stage.stage_finished === true) && stage.attempt === task.attemptCount;
+  return (stage.collected === true || stage.stage_finished === true) && isAttempt(task.attemptCount) && stage.attempt === task.attemptCount;
 }
 
 /**
@@ -64,7 +70,7 @@ function plainRecord(value: unknown) {
  * retries from, keeps every field. Other kinds are unchanged.
  */
 export function modelPayloadView(task: TaskContextInput, payload: Record<string, unknown>) {
-  if (task.kind !== "search") return payload;
+  if (task.kind !== "search" || !plainRecord(payload)) return payload;
   const active = modelSearchSources(task);
   const keepLinkedin = linkedinActiveForModel(task);
   const visible = Object.fromEntries(Object.entries(payload).filter(([key]) => key !== "requestedSources" && (keepLinkedin || !key.startsWith("linkedin"))));
@@ -74,26 +80,31 @@ export function modelPayloadView(task: TaskContextInput, payload: Record<string,
   return visible;
 }
 
-const EARLIER_LINKEDIN_CHECKPOINT_KEYS = new Set(["linkedin_collection", "linkedin_collection_result"]);
+/** Left out with an earlier attempt's LinkedIn state: its budget split names LinkedIn's limit and use. */
+const EARLIER_LINKEDIN_BUDGET_KEY = "public_search_remaining_budget";
 
 /**
- * A search checkpoint as a model sees it. When LinkedIn is not active for the
- * model and no LinkedIn stage is recorded for the current attempt, an earlier
- * attempt's `linkedin_collection` and `linkedin_collection_result` are left
- * out, and so is every key of the app's own `_server` state whose name starts
- * with `linkedin` (an empty `_server` is dropped). Everything else stays, and
- * so does the whole checkpoint when the stage ran for this attempt: the public
- * stage that follows it needs it. The stored checkpoint keeps every key, and a
- * checkpoint the model saves cannot erase them (`mergeWorkerCheckpoint`).
- * Other kinds are unchanged.
+ * A search checkpoint as a model sees it. It is shown whole when LinkedIn is
+ * active for the model, or when the worker's LinkedIn stage finished in this
+ * attempt (`linkedinStageFinished`): the public stage that follows needs its
+ * outcome and `public_search_remaining_budget`. Otherwise any LinkedIn state
+ * left by an earlier attempt is hidden: every top-level key whose name starts
+ * with `linkedin` (`linkedin_collection`, `linkedin_collection_result`,
+ * `linkedinBrowserReceiptRecoveries` and any later one),
+ * `public_search_remaining_budget`, and every key of the app's own `_server`
+ * state whose name starts with `linkedin` (an emptied `_server` is dropped).
+ * When anything was hidden, the earlier attempt's progress `message` goes too,
+ * since it may describe that LinkedIn work; an ordinary public search keeps it.
+ * The stored checkpoint keeps every key, and a checkpoint the model saves
+ * cannot erase them (`mergeWorkerCheckpoint`). Other kinds are unchanged.
  */
 export function modelCheckpointView(task: TaskContextInput, checkpoint: Record<string, unknown>) {
-  if (task.kind !== "search" || linkedinActiveForModel(task)) return checkpoint;
-  if (plainRecord(checkpoint.linkedin_collection)?.attempt === task.attemptCount) return checkpoint;
+  if (task.kind !== "search" || !plainRecord(checkpoint) || linkedinActiveForModel(task) || linkedinStageFinished({ ...task, checkpoint })) return checkpoint;
+  const hidden = (key: string) => key.startsWith("linkedin") || key === EARLIER_LINKEDIN_BUDGET_KEY;
   const server = plainRecord(checkpoint._server);
   const serverLinkedin = server ? Object.keys(server).filter((key) => key.startsWith("linkedin")) : [];
-  if (![...EARLIER_LINKEDIN_CHECKPOINT_KEYS].some((key) => key in checkpoint) && serverLinkedin.length === 0) return checkpoint;
-  const view = Object.fromEntries(Object.entries(checkpoint).filter(([key]) => !EARLIER_LINKEDIN_CHECKPOINT_KEYS.has(key)));
+  if (!Object.keys(checkpoint).some(hidden) && serverLinkedin.length === 0) return checkpoint;
+  const view = Object.fromEntries(Object.entries(checkpoint).filter(([key]) => !hidden(key) && key !== "message"));
   if (server && serverLinkedin.length > 0) {
     const kept = Object.fromEntries(Object.entries(server).filter(([key]) => !key.startsWith("linkedin")));
     if (Object.keys(kept).length > 0) view._server = kept;
