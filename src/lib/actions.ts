@@ -50,7 +50,7 @@ import { driveFileId } from "@/lib/cv-document";
 import { CV_TAILORING_PURPOSE, hasRoleCopy } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { settingsFromRow } from "@/lib/data";
-import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, generalSettingsMessage, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
+import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, cutText, generalSettingsMessage, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
 import { applySearchReviewInTransaction, currentGeneralSettings, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
 import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers, storableOwnerText } from "@/lib/search-review";
@@ -515,7 +515,7 @@ export async function markCvReady(form: FormData) {
 
 export async function createRequest(form: FormData) {
   await requireAgentControlSession();
-  const text = required(form, "text").slice(0, 10_000);
+  const text = cutText(required(form, "text"), 10_000);
   const jobId = form.get("jobId")?.toString() || null;
   await getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`question:${jobId}:${text}`}))`);
@@ -821,7 +821,7 @@ export async function createManualJob(form: FormData) {
 
 export async function createCvVariant(form: FormData) {
   await requireAgentControlSession();
-  const name = required(form, "name").slice(0, 240);
+  const name = cutText(required(form, "name"), 240);
   const summary = form.get("summary")?.toString().trim().slice(0, 1_000) || "";
   const contentMd = required(form, "contentMd").slice(0, 200_000);
   const slug = slugify(name).slice(0, 120);
@@ -844,7 +844,7 @@ export async function saveSearchPreferences(form: FormData) {
     languages: tokens(form, "languages", LIMITS.languages),
     excludedCompanies: tokens(form, "excludedCompanies", LIMITS.companies),
     excludedKeywords: tokens(form, "excludedKeywords", LIMITS.keywords),
-    notesMd: form.get("notesMd")?.toString().trim().slice(0, 4000) || null,
+    notesMd: cutText(form.get("notesMd")?.toString().trim() ?? "", 4000).trim() || null,
   };
   await getDb().transaction((tx) => persistSettings(tx, patch, undefined, "Updated what to look for."));
   revalidateSettings();
@@ -989,7 +989,7 @@ function httpUrl(value: string | null | undefined, label: string) {
 
 export async function addAgency(form: FormData) {
   await requireAgentControlSession();
-  const name = required(form, "name").slice(0, 240);
+  const name = cutText(required(form, "name"), 240);
   const status = (form.get("status")?.toString() || "not_contacted") as (typeof AGENCY_STATUSES)[number];
   if (!AGENCY_STATUSES.includes(status)) throw new Error("Invalid status");
   const website = httpUrl(form.get("website")?.toString(), "Website");
@@ -1023,7 +1023,7 @@ export async function updateAgency(form: FormData) {
 /** Returns the new site's id and type so the Watchlist can show its row (DEV-132). */
 export async function addWatchlistSource(form: FormData): Promise<{ id: string; kind: (typeof WATCHLIST_KINDS)[number] }> {
   await requireAgentControlSession();
-  const label = required(form, "label").slice(0, 240);
+  const label = cutText(required(form, "label"), 240);
   const url = httpUrl(required(form, "url"), "Link");
   const kind = required(form, "kind") as (typeof WATCHLIST_KINDS)[number];
   const cadence = required(form, "cadence") as (typeof WATCHLIST_CADENCES)[number];

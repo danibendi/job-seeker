@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
@@ -76,7 +77,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "search" && <div className="stack">
     {review && <SearchReviewCard active={review.active} lastApplied={review.lastApplied} assistantLabel={workspace?.assistantLabel.trim() || "Assistant"} timeZone={timeZone} flash={reviewFlash} />}
-    <SaveForm key={stableJsonHash(searchFormValues(settings)).slice(0, 16)} action={saveSearchPreferences} className="card card-pad settings-card">
+    <SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
+      {/* Keyed inside the form: the fields start again from the saved values when those change (a review applied, an undo), while the form keeps its "Saved". */}
+      <Fragment key={stableJsonHash(searchFormValues(settings)).slice(0, 16)}>
       <h2>What to look for</h2>
       <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Programme manager" />
       <FitSlider initial={settings.minimumFitScore} />
@@ -84,6 +87,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <TokenField name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
       <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Unpaid internship" />
       <div><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} rows={6} style={{ fieldSizing: "content", minHeight: 96, maxHeight: 310 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
+      </Fragment>
     </SaveForm>
     {linkedin && <LinkedinCardView card={linkedin} timeZone={timeZone} />}
     </div>}

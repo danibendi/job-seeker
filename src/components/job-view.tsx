@@ -14,7 +14,7 @@ import { addNote, bringBackJob } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE, roleTailoringState } from "@/lib/cv-tailoring";
 import type { getJobDetail } from "@/lib/data";
 import { daysAgo, fitBand, formatDate, formatShortDate, formatTime, formatWeekday, humanize, initials, scoreTone, shortSource, workModeLabel } from "@/lib/format";
-import { JOB_STATUS_LABELS, stageLabel } from "@/lib/job-workflow";
+import { stageLabel } from "@/lib/job-workflow";
 import { DEFAULT_TIME_ZONE } from "@/lib/time";
 import { inPostingCheckScope, isPostingMoved, postingDayLabel, postingMoveExplanation, postingNotice } from "@/lib/posting-status";
 
@@ -61,7 +61,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
     { k: "Best CV", v: data.cv?.name ?? null },
   ].filter((fact) => fact.v);
   const timeline = [
-    ...data.history.map((item) => ({ id: item.id, date: item.createdAt, text: item.note && Object.hasOwn(TRIAGE_NOTES, item.note) ? TRIAGE_NOTES[item.note] : item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${JOB_STATUS_LABELS[item.toStatus]}${item.note ? ` · ${item.note}` : ""}` })),
+    ...data.history.map((item, index) => ({ id: item.id, date: item.createdAt, text: item.note && Object.hasOwn(TRIAGE_NOTES, item.note) ? TRIAGE_NOTES[item.note] : item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${stageLabel(item.toStatus, index ? data.history[index - 1].fromTriaged : job.triagedAt)}${item.note ? ` · ${item.note}` : ""}` })),
     ...data.activity.filter((item) => item.type !== "status_changed" && item.type !== "request_created").map((item) => ({ id: item.id, date: item.createdAt, text: item.type === "note_added" ? String(item.payload?.note ?? item.message) : item.message })),
   ].sort((a, b) => +new Date(b.date) - +new Date(a.date));
   const suggestions = [
