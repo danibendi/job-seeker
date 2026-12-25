@@ -3,6 +3,8 @@
  * database side lives in notifications.ts.
  */
 
+import { answerHref } from "@/lib/answer-link";
+
 export const NOTIFICATION_SWITCHES = {
   high_fit: "highFitJobs",
   summary: "dailySummary",
@@ -101,12 +103,12 @@ export function searchNotification(found: readonly FoundRole[], switches: Pick<N
   return { category: "summary", title: `Search finished: ${plural(roles.length, "new role")}`, body: clip(body, 180), url: "/pipeline?stage=sourced" };
 }
 
-export function answerNotification(assistantLabel: string, question: string, jobId: string | null): ComposedNotification {
+export function answerNotification(assistantLabel: string, question: string, jobId: string | null, requestId: string): ComposedNotification {
   return {
     category: "answer",
     title: clip(`${assistantLabel || "Assistant"} answered your question`, 120),
     body: question.trim() ? `“${clip(question, 110)}”` : null,
-    url: jobId ? `/jobs/${jobId}` : "/activity?tab=requests",
+    url: jobId ? answerHref(jobId, requestId) : "/activity?tab=requests",
   };
 }
 
