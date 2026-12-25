@@ -143,6 +143,18 @@ describe("retrying a request from before tasks", () => {
     expect(legacyRequestTask(search, await executionWith(["public", "watchlist"]), "candidate-1")).toEqual({ refusal: "The direct model API cannot check Watchlist sites. Choose Codex or Hermes for searches, or switch Watchlist sites off." });
   });
 
+  it("queues nothing for the direct API when no source is selected, and agrees with its worker on every list", async () => {
+    vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "api,hermes");
+    expect(legacyRequestTask(search, await executionWith([]), "candidate-1")).toEqual({ refusal: "Enable at least one search source before starting a search" });
+    // The worker (scripts/compass_worker/api.py) runs a list whose set is exactly {"public"}.
+    for (const sources of [[], ["public"], ["public", "public"], ["linkedin"], ["watchlist"], ["public", "linkedin"], ["public", "watchlist"], ["public", "other"], ["other"]]) {
+      const workerRuns = sources.length > 0 && sources.every((source) => source === "public");
+      expect("input" in legacyRequestTask(search, await executionWith(sources), "candidate-1"), JSON.stringify(sources)).toBe(workerRuns);
+    }
+    // A question is not a search: question-only Setup stays valid.
+    expect(legacyRequestTask({ ...search, purpose: "question" }, await executionWith([]), "candidate-1")).toMatchObject({ input: { kind: "question", executor: "api", payload: { sources: [] } } });
+  });
+
   it("queues a public-only search, and any question, for the direct API", async () => {
     vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "api,hermes");
     expect(legacyRequestTask(search, await executionWith(["public"]), "candidate-1")).toEqual({ input: {
@@ -156,6 +168,8 @@ describe("retrying a request from before tasks", () => {
   it("keeps the stored assistant, with every saved source, while this installation offers it", async () => {
     vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "codex,api");
     expect(legacyRequestTask(search, await executionWith(["public", "linkedin", "watchlist"]), "candidate-1")).toMatchObject({ input: { kind: "search", executor: "codex", payload: { sources: ["public", "linkedin", "watchlist"] } } });
+    // As before this rule: another assistant's retry is queued with whatever Setup holds.
+    expect(legacyRequestTask(search, await executionWith([]), "candidate-1")).toMatchObject({ input: { kind: "search", executor: "codex", payload: { sources: [] } } });
   });
 });
 
