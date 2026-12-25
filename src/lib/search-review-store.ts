@@ -1,7 +1,8 @@
 import "server-only";
-import { and, desc, eq, inArray, isNotNull, like, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, like, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { agentTasks, agentWorkerContacts, agentWorkerPauses, companies, feedback, jobs, searchReviews, searchSettings } from "@/db/schema";
+import { isInterruptedTask } from "@/lib/assistant-status";
 import { heldExecutors } from "@/lib/worker-pauses";
 import { workerRegistry } from "@/lib/worker-auth";
 import { settingsFromRow } from "@/lib/data";
@@ -9,10 +10,13 @@ import { lockSearchSettings } from "@/lib/search-settings-store";
 import {
   ACTIVE_REVIEW_STATUSES,
   REVIEW_FIELD_LABELS,
+  REVIEW_PENDING_STATUS as PENDING_STATUS,
   ReviewValidationError,
+  UUID_PATTERN,
   buildReviewChanges,
   reviewProposalSchema,
   reviewQuestionsSchema,
+  reviewTaskTarget,
   reviewableSettings,
   type ReviewAnswers,
   type ReviewChange,
@@ -31,9 +35,9 @@ type Store = Tx | ReturnType<typeof getDb>;
 type TaskRow = typeof agentTasks.$inferSelect;
 export type SearchReviewRow = typeof searchReviews.$inferSelect;
 
-/** Fingerprint of only the settings a review can change; other edits never make a proposal stale. */
-export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { UUID_PATTERN };
 
+/** Fingerprint of only the settings a review can change; other edits never make a proposal stale. */
 export function reviewableHash(settings: SearchSettingsValues | ReviewableSettings) {
   return stableJsonHash("schedule" in settings ? reviewableSettings(settings) : settings);
 }
@@ -60,10 +64,9 @@ export function storedAnswers(row: Pick<SearchReviewRow, "answers">): ReviewAnsw
 // Task side: what a claimed search_review task may read and write.
 
 function taskReviewTarget(task: TaskRow) {
-  const reviewId = typeof task.payload.reviewId === "string" ? task.payload.reviewId : "";
-  const phase: SearchReviewPhase | null = task.payload.phase === "questions" || task.payload.phase === "proposal" ? task.payload.phase : null;
-  if (task.kind !== "search_review" || !reviewId || !phase) throw new WorkerHttpError("Capability is not available for this task kind", 403);
-  return { reviewId, phase };
+  const target = reviewTaskTarget(task);
+  if (!target) throw new WorkerHttpError("Capability is not available for this task kind", 403);
+  return target;
 }
 
 async function lockTaskReview(task: TaskRow, tx: Tx) {
@@ -73,7 +76,16 @@ async function lockTaskReview(task: TaskRow, tx: Tx) {
   return { review, phase };
 }
 
-const PENDING_STATUS: Record<SearchReviewPhase, SearchReviewStatus> = { questions: "questions_pending", proposal: "proposal_pending" };
+/**
+ * The claim was checked against a time read before this transaction waited on
+ * the task, review and settings rows. Check the lease again on the database
+ * clock once they are held, so an attempt whose lease ran out meanwhile saves
+ * nothing (the same safeguard as saving a CV tailoring proposal).
+ */
+async function assertLeaseStillLive(task: TaskRow, tx: Tx) {
+  const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, task.id));
+  if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
+}
 
 function issueMessage(error: unknown) {
   if (error instanceof ReviewValidationError) return error.message;
@@ -95,6 +107,7 @@ export async function submitSearchReviewQuestions(task: TaskRow, input: unknown,
   const parsed = reviewQuestionsSchema.safeParse(input);
   if (!parsed.success) throw new WorkerHttpError(`Questions were not saved: ${issueMessage(parsed.error)}`, 400);
   await tx.update(searchReviews).set({ questions: parsed.data, status: "questions", updatedAt: new Date() }).where(eq(searchReviews.id, review.id));
+  await assertLeaseStillLive(task, tx);
   return { outcome: "saved", question_count: parsed.data.length };
 }
 
@@ -127,6 +140,7 @@ export async function submitSearchReviewProposal(task: TaskRow, input: unknown, 
   await tx.update(searchReviews).set({
     changes, basedOnHash: reviewableHash(settings), status, updatedAt: new Date(), ...(changes.length ? {} : { closedAt: new Date() }),
   }).where(eq(searchReviews.id, review.id));
+  await assertLeaseStillLive(task, tx);
   return { outcome: "saved", change_count: changes.length, unchanged_dropped: parsed.data.length - changes.length };
 }
 
@@ -150,21 +164,29 @@ export async function assertSearchReviewTaskRetryable(task: TaskRow, tx: Tx) {
   if (review?.status !== PENDING_STATUS[phase]) throw new Error("This search review is closed, so its task cannot be retried; start a new review in Settings");
 }
 
+/** Ordered: the first matching pattern names the category. Each label is one the Codex adapter's fixed messages map to. */
+const WORKER_TEXT_CATEGORIES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/usage limit/i, "Usage limit reached"],
+  [/sign-?in|log ?in|logged in/i, "Sign-in required"],
+  [/lease expired/i, "Stopped responding"],
+  [/timed? ?out|timeout|time limit/i, "Timed out"],
+  [/rate.?limit/i, "Briefly rate limited"],
+  [/task tools|connect|connection|network/i, "Could not connect"],
+  [/model/i, "Model unavailable"],
+  [/could not be started/i, "Could not start"],
+  [/CLI version/i, "Worker needs an update"],
+  [/cancel/i, "Cancelled"],
+];
+
 /**
  * Worker-supplied text for a review task could repeat CV text or answers, so
- * only a fixed category is kept in task records and events.
+ * only a fixed category is kept in task records and events. A stored category
+ * passes through here again when it is shown, so each label maps to itself.
  */
 export function reviewWorkerText(text: unknown) {
   const value = typeof text === "string" ? text : "";
-  if (/usage limit/i.test(value)) return "Usage limit reached";
-  if (/sign-?in|log ?in|logged in/i.test(value)) return "Sign-in required";
-  if (/lease expired/i.test(value)) return "Stopped responding";
-  if (/timed? ?out|timeout/i.test(value)) return "Timed out";
-  if (/rate.?limit/i.test(value)) return "Briefly rate limited";
-  if (/task tools|connect|connection|network/i.test(value)) return "Could not connect";
-  if (/model/i.test(value)) return "Model unavailable";
-  if (/cancel/i.test(value)) return "Cancelled";
-  return "Something went wrong";
+  const category = WORKER_TEXT_CATEGORIES.find(([, label]) => label === value) ?? WORKER_TEXT_CATEGORIES.find(([pattern]) => pattern.test(value));
+  return category?.[1] ?? "Something went wrong";
 }
 
 const RUN_TEXT_KEYS = ["cli_version", "model", "reasoning_effort", "web_search", "outcome", "failure_category", "adapter"] as const;
@@ -197,14 +219,18 @@ export async function searchReviewTaskResult(task: TaskRow, result: Record<strin
   return { summary, ...(run ? { worker_run: run } : {}) };
 }
 
-/** Context sections for a review task: the review itself and recent job decisions. */
+/**
+ * Context sections for a review task: the review itself and recent job
+ * decisions. The caller asks this first, before it reads any CV, strategy or
+ * feedback: a closed review is refused here, and an attempt recovered after
+ * its output was stored gets only the marker that tells it to complete.
+ */
 export async function searchReviewTaskContext(task: TaskRow, settings: SearchSettingsValues, tx: Tx) {
   const { reviewId, phase } = taskReviewTarget(task);
   const [review] = await tx.select().from(searchReviews).where(eq(searchReviews.id, reviewId)).limit(1);
   if (!review) throw new WorkerHttpError("Search review not found", 404);
   const saved = phase === "questions" ? Boolean(review.questions) : Boolean(review.changes);
-  // An attempt recovered after its output was stored only needs to complete.
-  if (saved && review.status !== PENDING_STATUS[phase]) return { request: { kind: "search_review", phase, outputSaved: true }, relatedJobs: [] };
+  if (saved && review.status !== PENDING_STATUS[phase]) return { outputSaved: true as const, request: { kind: "search_review", phase, outputSaved: true } };
   if (review.status !== PENDING_STATUS[phase]) throw new WorkerHttpError("This search review is closed", 409);
   const decided = await tx.select({
     id: jobs.id, title: jobs.title, company: companies.name, status: jobs.status, fitScore: jobs.fitScore,
@@ -221,6 +247,7 @@ export async function searchReviewTaskContext(task: TaskRow, settings: SearchSet
     feedback: reasons.filter((row) => row.jobId === id).map(({ verdict, reasons: why }) => ({ verdict, reasons: why })),
   }));
   return {
+    outputSaved: false as const,
     request: {
       kind: "search_review",
       phase,
@@ -238,7 +265,7 @@ export async function searchReviewTaskContext(task: TaskRow, settings: SearchSet
 // Owner side: what the Settings card, the review page and Home show.
 
 export type ReviewDisplay =
-  | "preparing_questions" | "questions" | "drafting" | "proposal" | "failed" | "paused"
+  | "preparing_questions" | "questions" | "drafting" | "proposal" | "failed" | "paused" | "interrupted"
   | "applied" | "stale" | "no_changes" | "undone" | "dismissed";
 
 export type SearchReviewView = {
@@ -278,6 +305,7 @@ async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<Search
   // Queued work is held only when no online, unpaused worker of its executor can claim it.
   let held: string[] = [];
   try { held = heldExecutors(pauses, workerRegistry(), contacts); } catch { held = []; }
+  const now = new Date();
   return rows.map((row) => {
     const status = row.status as SearchReviewStatus;
     const phase: SearchReviewPhase = ["questions_pending", "questions"].includes(status) ? "questions" : "proposal";
@@ -294,6 +322,9 @@ async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<Search
       } else if (!task || ["waiting_for_user", "failed", "cancelled"].includes(task.status)) {
         display = "failed";
         failureReason = reviewFailureReason(task?.lastError ?? (typeof task?.checkpoint.message === "string" ? task.checkpoint.message : null), task?.status ?? "failed");
+      } else if (isInterruptedTask(task, now)) {
+        // The worker's lease ran out; nothing happens until a worker claims again.
+        display = "interrupted";
       } else {
         display = status === "questions_pending" ? "preparing_questions" : "drafting";
       }

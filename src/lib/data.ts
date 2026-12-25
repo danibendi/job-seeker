@@ -23,6 +23,7 @@ import {
   rejections,
   prepBriefs,
   requests,
+  searchReviews,
   searchSettings,
   weeklyTargets,
   type JobStatus,
@@ -34,6 +35,7 @@ import {
   isInterruptedTask,
   type AssistantStatus,
 } from "@/lib/assistant-status";
+import { closedReviewTaskIds, reviewTaskTarget } from "@/lib/search-review";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
@@ -424,7 +426,7 @@ function registeredWorkers() {
 }
 
 export async function getActivityData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], interruptedTaskIds: [] as string[], interruptedRequestIds: [] as string[], runs: [], events: [], requests: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], lastSearchStartedAt: null, pendingAnalysisCount: 0, timeZone: DEFAULT_TIME_ZONE, settings: DEFAULT_SEARCH_SETTINGS, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], interruptedRequestIds: [] as string[], runs: [], events: [], requests: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], lastSearchStartedAt: null, pendingAnalysisCount: 0, timeZone: DEFAULT_TIME_ZONE, settings: DEFAULT_SEARCH_SETTINGS, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -455,6 +457,11 @@ export async function getActivityData() {
       const dismissedRequests = taskRequestIds.length
         ? await tx.select({ id: requests.id }).from(requests).where(and(inArray(requests.id, taskRequestIds), eq(requests.status, "dismissed")))
         : [];
+      // Review tasks whose review has moved on or was dismissed; their Retry would be refused.
+      const reviewIds = [...new Set(tasks.map((task) => reviewTaskTarget(task)?.reviewId).filter((id): id is string => Boolean(id)))];
+      const reviewStatuses = reviewIds.length
+        ? await tx.select({ id: searchReviews.id, status: searchReviews.status }).from(searchReviews).where(inArray(searchReviews.id, reviewIds))
+        : [];
       const waitingRequests = waitingRows[0]?.count ?? 0;
       const runningTasks = tasks.filter((task) => task.status === "running");
       const { status: assistantStatus, lastSuccessfulSearchAt } = await loadAssistantStatus(tx, {
@@ -474,18 +481,20 @@ export async function getActivityData() {
         workerContacts,
         requestRows,
         dismissedRequestIds: dismissedRequests.map((row) => row.id),
+        closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses),
         assistantStatus,
         lastSuccessfulSearchAt,
       };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
-  const { tasks, workerPauses, workerContacts, requestRows, dismissedRequestIds, assistantStatus, lastSuccessfulSearchAt } = snapshot;
+  const { tasks, workerPauses, workerContacts, requestRows, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus, lastSuccessfulSearchAt } = snapshot;
   const registry = registeredWorkers();
   const interruptedTaskIds = tasks.filter((task) => isInterruptedTask(task, now)).map((task) => task.id);
   const interruptedRequestIds = interruptedRequestIdsFor(requestRows.map((row) => row.request), tasks, now);
   return {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
     dismissedRequestIds,
+    closedReviewTaskIds: closedReviewTasks,
     interruptedTaskIds,
     interruptedRequestIds,
     runs,

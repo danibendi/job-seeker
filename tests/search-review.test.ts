@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  REVIEW_LIMITS,
   ReviewValidationError,
   applyReviewChanges,
   buildReviewChanges,
+  closedReviewTaskIds,
   describeReviewChange,
   normalizeReviewValue,
   parseReviewAnswers,
   reviewQuestionsSchema,
   reviewableSettings,
+  storableOwnerText,
   type ReviewQuestion,
 } from "../src/lib/search-review";
 import { DEFAULT_SEARCH_SETTINGS, LIMITS } from "../src/lib/settings";
@@ -72,6 +75,25 @@ describe("search review proposals", () => {
     expect(applyReviewChanges(settings, changes, ["c2"]).issue).toMatch(/office location or allow remote/);
   });
 
+  it("names the places remote search uses now and refuses to empty the list", () => {
+    // London is the office and Dublin the remote search place: clearing the list would silently search from London.
+    const dublin = reviewableSettings({ ...DEFAULT_SEARCH_SETTINGS, locations: [{ city: "London", country: "GB", radiusKm: 55 }], workModes: ["hybrid"],
+      remote: { enabled: true, countries: ["GB"], searchLocations: [{ city: "Dublin", country: "IE" }], includeWorldwide: false, includeUnspecified: false } });
+    expect(() => buildReviewChanges(dublin, [{ field: "remoteSearchLocations", value: [], reason: "No more Dublin." }])).toThrow(/cannot be emptied.*office locations/);
+    const [explicit] = buildReviewChanges(dublin, [{ field: "remoteSearchLocations", value: [{ city: "London", country: "GB" }], reason: "No more Dublin." }]);
+    expect(describeReviewChange(explicit)).toEqual({ kind: "list", chips: [{ text: "Dublin, Ireland", tone: "drop" }, { text: "London, United Kingdom", tone: "add" }] });
+
+    // With no place listed, the Where tab shows the office locations; the card shows the same value as now.
+    const fallback = reviewableSettings({ ...DEFAULT_SEARCH_SETTINGS, locations: [{ city: "London", country: "GB", radiusKm: 55 }], workModes: ["hybrid"],
+      remote: { enabled: true, countries: ["GB"], searchLocations: [], includeWorldwide: false, includeUnspecified: false } });
+    const [moved] = buildReviewChanges(fallback, [{ field: "remoteSearchLocations", value: [{ city: "Dublin", country: "IE" }], reason: "You are moving to Dublin." }]);
+    expect(moved.current).toEqual([{ city: "London", country: "GB" }]);
+    expect(describeReviewChange(moved)).toEqual({ kind: "list", chips: [{ text: "London, United Kingdom", tone: "drop" }, { text: "Dublin, Ireland", tone: "add" }] });
+    // Restating the stored empty list, or the places already in use, is no change.
+    expect(buildReviewChanges(fallback, [{ field: "remoteSearchLocations", value: [], reason: "Unchanged." }])).toEqual([]);
+    expect(buildReviewChanges(fallback, [{ field: "remoteSearchLocations", value: [{ city: "London", country: "GB" }], reason: "Unchanged." }])).toEqual([]);
+  });
+
   it("shows a reordered list as before and after instead of unchanged chips", () => {
     const [change] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Principal Service Designer", "Design Program Manager"], reason: "Order of priority." }]);
     expect(describeReviewChange(change)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager" });
@@ -113,5 +135,30 @@ describe("search review questions and answers", () => {
     ]);
     expect(() => parseReviewAnswers(questions, { selections: { agencies: ["Yes", "No, in-house only"] }, notes: {}, anythingElse: "" })).toThrow(ReviewValidationError);
     expect(() => parseReviewAnswers(questions, { selections: {}, notes: {}, anythingElse: " " })).toThrow(/at least one/);
+  });
+
+  it("keeps owner text storable, so a database refusal cannot quote it in an error", () => {
+    // PostgreSQL refuses U+0000, and in jsonb half of a surrogate pair; the cut at the limit can leave such a half.
+    const emojiAtLimit = `${"a".repeat(REVIEW_LIMITS.anythingElse - 1)}\u{1F600}`;
+    const answers = parseReviewAnswers(questions, { selections: {}, notes: { roles: `Synthetic\u0000 note ${"b".repeat(REVIEW_LIMITS.answerNote)}` }, anythingElse: `\u0000${emojiAtLimit}` });
+    expect(answers.anythingElse).toBe("a".repeat(REVIEW_LIMITS.anythingElse - 1));
+    expect(answers.answers[0].note).toHaveLength(REVIEW_LIMITS.answerNote);
+    expect(answers.answers[0].note.startsWith("Synthetic note b")).toBe(true);
+    expect(JSON.stringify(answers)).not.toMatch(/\\u0000|\\ud83d/i);
+    expect(storableOwnerText("Caf\u00e9 \u{1F600} plans\u0000", 2_000)).toBe("Caf\u00e9 \u{1F600} plans");
+    expect(() => parseReviewAnswers(questions, { selections: {}, notes: {}, anythingElse: "\u0000" })).toThrow(/at least one/);
+  });
+});
+
+describe("retry for search review tasks in Activity", () => {
+  const reviewId = "55555555-5555-4555-8555-555555555555";
+  const task = (id: string, phase: unknown, kind = "search_review") => ({ id, kind, payload: { reviewId, phase } });
+
+  it("closes a task once its review no longer waits on it", () => {
+    const tasks = [task("ask", "questions"), task("draft", "proposal"), task("other", "questions", "question"), task("broken", "unknown")];
+    expect(closedReviewTaskIds(tasks, [{ id: reviewId, status: "questions_pending" }])).toEqual(["draft", "broken"]);
+    expect(closedReviewTaskIds(tasks, [{ id: reviewId, status: "proposal_pending" }])).toEqual(["ask", "broken"]);
+    expect(closedReviewTaskIds(tasks, [{ id: reviewId, status: "dismissed" }])).toEqual(["ask", "draft", "broken"]);
+    expect(closedReviewTaskIds(tasks, [])).toEqual(["ask", "draft", "broken"]);
   });
 });

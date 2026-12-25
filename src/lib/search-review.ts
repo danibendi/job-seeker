@@ -85,6 +85,34 @@ export function isActiveReviewStatus(status: string) {
   return (ACTIVE_REVIEW_STATUSES as readonly string[]).includes(status);
 }
 
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The status in which a review waits on the assistant's task for each phase. */
+export const REVIEW_PENDING_STATUS: Record<SearchReviewPhase, SearchReviewStatus> = { questions: "questions_pending", proposal: "proposal_pending" };
+
+type ReviewTaskLike = { id: string; kind: string; payload: Record<string, unknown> };
+
+/** The review and phase a search_review task works on, read from its payload. */
+export function reviewTaskTarget(task: Pick<ReviewTaskLike, "kind" | "payload">): { reviewId: string; phase: SearchReviewPhase } | null {
+  const { reviewId, phase } = task.payload;
+  if (task.kind !== "search_review" || typeof reviewId !== "string" || !UUID_PATTERN.test(reviewId)) return null;
+  return phase === "questions" || phase === "proposal" ? { reviewId, phase } : null;
+}
+
+/**
+ * Review tasks whose review no longer waits on them (dismissed, answered,
+ * applied and so on). The server refuses to retry these, so Activity offers no
+ * Retry for them.
+ */
+export function closedReviewTaskIds(tasks: readonly ReviewTaskLike[], reviews: ReadonlyArray<{ id: string; status: string }>) {
+  const statusById = new Map(reviews.map((review) => [review.id, review.status]));
+  return tasks.filter((task) => {
+    if (task.kind !== "search_review") return false;
+    const target = reviewTaskTarget(task);
+    return !target || statusById.get(target.reviewId) !== REVIEW_PENDING_STATUS[target.phase];
+  }).map((task) => task.id);
+}
+
 export function reviewableSettings(settings: SearchSettingsValues): ReviewableSettings {
   return {
     minimumFitScore: settings.minimumFitScore,
@@ -122,6 +150,12 @@ export function reviewFieldValue(settings: ReviewableSettings, field: ReviewFiel
       return Array.isArray(value) ? [...value] : value;
     }
   }
+}
+
+/** Where remote search runs from now: the listed places, or the office locations while none is listed. */
+export function remoteSearchPlaces(settings: ReviewableSettings): RemoteSearchLocation[] {
+  const listed = settings.remote.searchLocations;
+  return (listed.length ? listed : normalizeRemoteSearchLocations(settings.locations)).map(({ city, country }) => ({ city, country }));
 }
 
 export function withReviewField(settings: ReviewableSettings, field: ReviewField, value: ReviewFieldValue): ReviewableSettings {
@@ -281,8 +315,17 @@ export function buildReviewChanges(current: ReviewableSettings, input: z.infer<t
   let all = current;
   for (const item of input) {
     const proposed = normalizeReviewValue(item.field, item.value);
-    const existing = reviewFieldValue(current, item.field);
-    if (canonicalJson(existing) === canonicalJson(proposed)) continue;
+    const stored = reviewFieldValue(current, item.field);
+    if (canonicalJson(stored) === canonicalJson(proposed)) continue;
+    let existing = stored;
+    if (item.field === "remoteSearchLocations") {
+      // An empty list does not mean nowhere: remote search then uses the office
+      // locations, as the Where tab shows. So the card names the places in use
+      // now, and a proposal must name the places to use instead of clearing them.
+      existing = remoteSearchPlaces(current);
+      if (canonicalJson(existing) === canonicalJson(proposed)) continue;
+      if (!(proposed as RemoteSearchLocation[]).length) throw new ReviewValidationError(`${REVIEW_FIELD_LABELS.remoteSearchLocations} cannot be emptied: with no place listed, remote search uses the office locations. List the places to search from, or leave this setting out`);
+    }
     changes.push({ id: `c${changes.length + 1}`, field: item.field, current: existing, proposed, reason: item.reason.trim() });
     all = withReviewField(all, item.field, proposed);
   }
@@ -316,15 +359,25 @@ export function reviewableToPatch(settings: ReviewableSettings): Partial<SearchS
   };
 }
 
+/**
+ * Owner-typed text as PostgreSQL can store it. A NUL character, or half of a
+ * surrogate pair left by the cut at the limit, would make the database refuse
+ * the write, and its error quotes the text. Neither carries meaning, so both
+ * are removed rather than reported to the owner.
+ */
+export function storableOwnerText(raw: string, limit: number) {
+  return raw.replaceAll("\u0000", "").trim().slice(0, limit).replace(/\p{Cs}/gu, "");
+}
+
 export function parseReviewAnswers(questions: readonly ReviewQuestion[], raw: { selections: Record<string, string[]>; notes: Record<string, string>; anythingElse: string }): ReviewAnswers {
   const answers: ReviewAnswer[] = [];
   for (const question of questions) {
     const picked = (Object.hasOwn(raw.selections, question.id) ? raw.selections[question.id] : []).filter((value, index, all) => question.options.includes(value) && all.indexOf(value) === index);
     if (question.choice === "one" && picked.length > 1) throw new ReviewValidationError("Pick one answer for each single-choice question");
-    const note = (Object.hasOwn(raw.notes, question.id) ? String(raw.notes[question.id] ?? "") : "").trim().replace(/\s+/g, " ").slice(0, REVIEW_LIMITS.answerNote);
+    const note = storableOwnerText((Object.hasOwn(raw.notes, question.id) ? String(raw.notes[question.id] ?? "") : "").replace(/\s+/g, " "), REVIEW_LIMITS.answerNote);
     if (picked.length || note) answers.push({ questionId: question.id, selected: picked, note });
   }
-  const anythingElse = raw.anythingElse.trim().slice(0, REVIEW_LIMITS.anythingElse);
+  const anythingElse = storableOwnerText(raw.anythingElse, REVIEW_LIMITS.anythingElse);
   if (!answers.length && !anythingElse) throw new ReviewValidationError("Answer at least one question");
   return { answers, anythingElse };
 }
