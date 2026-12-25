@@ -231,7 +231,9 @@ try {
  const [assistantSite]=await db`insert into watchlist_items(label,url,kind,cadence) values('Synthetic assistant careers',${`https://www.example.com/careers-${marker}`},'company','daily') returning id`;
  await db`update agent_execution_settings set search_executor=${executor},search_sources='{watchlist}'`;
  const queued=await mcp('request_search',{});
- const searchGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['search']})).data;
+ // A new search is held until the saved-posting re-check ends (at most a minute), so poll as a worker does.
+ let searchGrant={task:null};
+ for(const until=Date.now()+70_000;!searchGrant.task&&Date.now()<until;){searchGrant=(await http('/api/worker/tasks/claim',worker,{kinds:['search']})).data;if(!searchGrant.task)await new Promise(resolve=>setTimeout(resolve,250));}
  check(searchGrant.task?.id===queued.task?.id&&searchGrant.task.payload.watchlist.dueSiteIds.length===3,'a search freezes its due Watchlist sites');
  check(!JSON.stringify(searchGrant).includes('127.0.0.1')&&!JSON.stringify(searchGrant).includes('example.com'),'the claimed task carries site IDs, not addresses');
  const prepared=await operation(searchGrant.task.id,'watchlist',searchGrant.claim_token);
