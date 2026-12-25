@@ -59,6 +59,11 @@ describe("assistant status derivation", () => {
     expect(computeAssistantStatus(baseInput({ searchQueued: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
   });
 
+  it("says when no search source is switched on, in place of a next search that could not start", () => {
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Last search today 09:01 · No search source" });
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, lastSuccessfulSearchAt: null, schedule: { ...WEEKDAYS_0900, enabled: false } }))).toMatchObject({ state: "ready", meta: "No searches yet · No search source" });
+  });
+
   it("reports working for searching, answering a question, and scoring a role", () => {
     const now = new Date("2026-11-26T10:20:00Z");
     const taskBase = {

@@ -81,6 +81,8 @@ export type AssistantStatusInput = {
   waitingRequests: number;
   /** A search is waiting to start, or was left behind by a worker that stopped. */
   searchQueued?: boolean;
+  /** Setup has no search source switched on, so no search can start. */
+  noSearchSource?: boolean;
   lastSuccessfulSearchAt: Date | null;
   schedule: SearchSchedule;
   hasElapsedScheduleOccurrence: boolean;
@@ -655,7 +657,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
     : "No searches yet";
   const next = getNextScheduledSearch(input.schedule, tz, now);
-  const nextPart = next ? `Next ${formatRelativeNextSchedule(next, now, tz)}` : "Schedule paused";
+  const nextPart = input.noSearchSource ? "No search source" : next ? `Next ${formatRelativeNextSchedule(next, now, tz)}` : "Schedule paused";
   return {
     state: "ready",
     tone: "good",

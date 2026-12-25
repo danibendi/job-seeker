@@ -129,6 +129,7 @@ async function loadAssistantStatus(
   const readExecution = () => store.select({
     searchExecutor: agentExecutionSettings.searchExecutor,
     evaluationExecutor: agentExecutionSettings.evaluationExecutor,
+    searchSources: agentExecutionSettings.searchSources,
   }).from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1).then((rows) => rows[0]);
   const readContacts = () => options.workerContacts
     ? Promise.resolve(options.workerContacts)
@@ -236,6 +237,7 @@ async function loadAssistantStatus(
     runningTasks,
     waitingRequests,
     searchQueued: queuedSearch.length > 0 || runningTasks.some((task) => task.kind === "search" && isInterruptedTask(task, now)),
+    noSearchSource: !executionRow?.searchSources.length,
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
     hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
