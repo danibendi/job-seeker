@@ -51,9 +51,12 @@ const UNCONFIRMED_BROWSER_GRACE_SECONDS = 6 * 60;
  * planner, the end of a reading (its report, failure, wait, cancellation or
  * expired lease), a worker's word of trouble and a finished sign-in. The order
  * is always the same, so none of them can wait on another in a circle: a task
- * row first (when the transaction locks one), then this lock, then the reading
- * rows and the connection row. No transaction asks for this lock after it has
- * written a reading row or the connection row.
+ * row first (when the transaction locks one), then the search settings row and
+ * the task's scan runs (a finished or failed search and a worker's word of
+ * trouble lock those), then this lock, then the reading rows and the
+ * connection row. No transaction asks for this lock after it has written a
+ * reading row or the connection row, and none locks the settings row or a scan
+ * run while it holds this lock.
  */
 export async function lockLinkedinReading(tx: Tx) {
   // Readings and sign-ins share one browser profile, so both take this lock

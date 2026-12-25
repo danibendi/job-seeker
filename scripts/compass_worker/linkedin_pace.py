@@ -16,6 +16,7 @@ nothing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import math
 import random
 import re
@@ -51,6 +52,23 @@ def _whole(value, default: int, maximum: int) -> int:
     return min(value, maximum)
 
 
+def _moment(value) -> float | None:
+    """An ISO 8601 time with its offset, as seconds since 1970. None when it cannot be read."""
+    if not isinstance(value, str) or not 10 <= len(value) <= 40:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        # A time without its offset could mean any hour of the day.
+        return None
+    try:
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _span(value, default: tuple[int, int], maximum: int) -> tuple[int, int]:
     if (not isinstance(value, (list, tuple)) or len(value) != 2
             or any(type(item) is not int or item < 0 for item in value) or value[0] > value[1]):
@@ -68,6 +86,9 @@ class SittingAllowance:
     # How many longer breaks a sitting takes, and how long each lasts.
     long_pauses: tuple[int, int] = (1, 3)
     long_pause_seconds: tuple[int, int] = (60, 240)
+    # The moment the app said this reading must have ended (seconds since
+    # 1970), or None when the app named none. It only ever shortens a reading.
+    deadline_at: float | None = None
 
     @classmethod
     def from_task(cls, task) -> "SittingAllowance":
@@ -81,6 +102,7 @@ class SittingAllowance:
             seconds=_whole(pace.get("maxSeconds"), DEFAULT_SECONDS, HARD_SECONDS),
             long_pauses=_span(pace.get("longPauses"), (1, 3), 6),
             long_pause_seconds=_span(pace.get("longPauseSeconds"), (60, 240), 600),
+            deadline_at=_moment(pace.get("deadlineAt")),
         )
 
     def limit(self, budgets) -> tuple[int, int, int]:
@@ -235,6 +257,25 @@ class SourceBackoff(Exception):
         }[self.kind])
 
 
+SIGN_IN_TROUBLES = ("challenge", "different_account", "signed_out")
+BACK_OFF_TROUBLES = ("refused", "slow", "errors")
+
+
+def fitting_trouble(stop_reason, trouble) -> str | None:
+    """The kind of trouble that may be sent with a stop: one that fits it, or none.
+
+    The app accepts only these pairs. A sign-in stop whose kind is unknown is
+    sent as a check, and a back-off whose kind is unknown as a refusal: the
+    more careful reading of each. No other stop names any trouble.
+    """
+    named = trouble if isinstance(trouble, str) else None
+    if stop_reason == "authentication_required":
+        return named if named in SIGN_IN_TROUBLES else "challenge"
+    if stop_reason == "source_backoff":
+        return named if named in BACK_OFF_TROUBLES else "refused"
+    return None
+
+
 _CHECK_PAGE = re.compile(r"checkpoint|challenge|captcha|verif", re.IGNORECASE)
 _SIGN_IN_PAGE = re.compile(r"^/(?:login|signup|authwall|uas/login|m/login)", re.IGNORECASE)
 
@@ -282,10 +323,26 @@ def trouble_from_auth(evidence) -> str:
     return "signed_out"
 
 
+FINAL_CHECKS = ("not_needed", "clear", "trouble", "reader_gone", "unanswered")
+
+
 def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: int, jobs_by_address: int,
                seconds: float, pacer: Pacer | None, guard: ResponseGuard | None, browser, stop_reason: str,
-               trouble: str | None, left: dict | None = None) -> dict:
-    """What one sitting did, in numbers only: no page content, no address, no account name."""
+               trouble: str | None, left: dict | None = None, browser_opened: bool = False,
+               browser_closed: bool = True, final_check: str | None = None) -> dict:
+    """What one sitting did, in numbers only: no page content, no address, no account name.
+
+    ``browser_opened`` says whether the reading started a browser at all, and
+    ``browser_closed`` whether its stop was confirmed (the provider said the
+    hosted browser stopped; the local reader's tab was confirmed gone and the
+    reader ended normally). A reading that started none has nothing left open.
+    ``final_check`` is the answer to the worker's last question to the reader
+    before the browser closed: nothing more seen (``clear``), trouble seen
+    after the last page (``trouble``), a reader that had already ended and so
+    had nothing to add (``reader_gone``), or no answer in time, so nothing can
+    be said (``unanswered``); ``not_needed`` when no reader was started.
+    """
+    opened = browser_opened is True
     pace = getattr(browser, "pace", None) if browser is not None else None
     connection = getattr(browser, "connection", None) if browser is not None else None
     environment = getattr(browser, "environment", None) if browser is not None else None
@@ -299,7 +356,11 @@ def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: i
         "seconds": max(0, round(seconds)),
         "allowance": allowance.record(),
         "stopReason": stop_reason,
-        "trouble": trouble,
+        # Only a kind of trouble that fits the stop, and only as a word.
+        "trouble": fitting_trouble(stop_reason, trouble),
+        "browserOpened": opened,
+        "browserClosed": True if not opened else browser_closed is True,
+        "finalCheck": final_check if final_check in FINAL_CHECKS else "not_needed",
         # What is still unread after this sitting: job pages, and searches with pages to go.
         "left": left if isinstance(left, dict) else None,
         "responses": guard.record() if guard else None,

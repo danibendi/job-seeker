@@ -1,0 +1,30 @@
+{
+  "arguments": {
+    "checkpoint": {
+      "linkedin_collection": {
+        "activePhase": "daily_1d",
+        "attempt": 1,
+        "collected": true,
+        "counters": {
+          "details": 3,
+          "pages": 2
+        }
+      },
+      "linkedin_collection_result": {
+        "collection": {
+          "details": 3,
+          "pages": 2
+        },
+        "status": "partial"
+      },
+      "worker_shutdown": {
+        "cleanup_confirmed": true,
+        "signal_number": 15
+      }
+    },
+    "error": "Worker interrupted by local shutdown after confirmed child cleanup",
+    "retryable": true,
+    "waiting_for_user": false
+  },
+  "call": "fail"
+}

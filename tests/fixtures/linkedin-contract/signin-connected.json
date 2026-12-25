@@ -1,0 +1,22 @@
+[
+  {
+    "arguments": {
+      "account_name": "Avery Example",
+      "attempt": 1,
+      "connection": "zz",
+      "outcome": "connected",
+      "task_id": "synthetic-linkedin-task"
+    },
+    "call": "finish_linkedin_signin"
+  },
+  {
+    "arguments": {
+      "account_name": "Avery Example",
+      "attempt": 1,
+      "connection": "local",
+      "outcome": "connected",
+      "task_id": "synthetic-linkedin-task"
+    },
+    "call": "finish_linkedin_signin"
+  }
+]

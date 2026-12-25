@@ -6,7 +6,9 @@
 // The page keeps a tally of the input it received (in sessionStorage, so it
 // survives page changes): how many wheel turns and pointer moves, and what each
 // click landed on. The checks read that tally to prove the reader used real
-// pointer and wheel input and never pressed anything it must not.
+// pointer and wheel input and never pressed anything it must not. Once a page
+// has turned into a security check, the tally also counts every pointer move,
+// click and wheel turn that still arrived (`afterCheck`).
 
 export const TEST_ORIGIN = 'https://jobs-fixture.test';
 export const ACCOUNT_NAME = 'Sam Fixture';
@@ -21,6 +23,7 @@ export const COVERED_MORE_INDEX = 9; // "… more" is covered; the rest of the t
 export const UNSHOWN_TAIL_INDEX = 10; // "… more" is covered; the rest of the text is not in the page
 export const REFUSED_PANE_INDEX = 17; // the click's own request is answered "too many requests"
 export const DECOY_TITLE_INDEX = 6; // on the decoy page, this card's title leads to another job
+export const CHECK_WHILE_READING_INDEX = 14; // while this job is read beside the list, the page goes to a security check
 export const OTHER_ACCOUNT_NAME = 'Robin Sample';
 // Another site a page loads from. It refuses every request, and that says
 // nothing about the account.
@@ -35,7 +38,11 @@ export const VARIANTS = {
   coveredMenu: 'covered-menu', // the account button cannot be pressed
   stuckList: 'stuck-list', // the wheel does not reach the result list
   decoyTitle: 'decoy-title', // one card's title leads to another job's page
+  checkMidScroll: 'check-mid-scroll', // a security check appears over the page while its list is scrolled
 };
+// What a security check that appears over a page says. The checks show the
+// same words when they turn a page themselves.
+export const CHECK_WORDS = 'Security verification. Complete this check to continue.';
 
 /** The fictional job behind an ID. Used by the page and by the checks. */
 export function jobFor(id) {
@@ -71,7 +78,8 @@ function pageScript(config) {
   const { firstJobId, resultCount, staleIndexes, ownPageIndex, checkpointIndex, accountName } = config;
   const variant = new URLSearchParams(location.search).get('keywords');
   const tally = () => JSON.parse(sessionStorage.getItem('tally') || 'null') ||
-    { wheel: 0, wheelBack: 0, wheelUntrusted: 0, oddWheelDeltas: 0, moves: 0, listScrolls: 0, clicks: [] };
+    { wheel: 0, wheelBack: 0, wheelUntrusted: 0, oddWheelDeltas: 0, moves: 0, listScrolls: 0, clicks: [],
+      turned: false, afterCheck: 0 };
   const record = change => { const value = tally(); change(value); sessionStorage.setItem('tally', JSON.stringify(value)); };
   const label = target => {
     if (target.closest('#me')) return 'me';
@@ -89,14 +97,21 @@ function pageScript(config) {
     wrap.append(control, element('div', { class: 'cover', style: 'position:absolute;inset:-6px' }));
     return wrap;
   };
-  document.addEventListener('click', event => record(value =>
-    value.clicks.push({ on: label(event.target), trusted: event.isTrusted })), true);
+  document.addEventListener('click', event => record(value => {
+    if (value.turned) value.afterCheck += 1;
+    value.clicks.push({ on: label(event.target), trusted: event.isTrusted });
+  }), true);
   document.addEventListener('wheel', event => record(value => {
+    if (value.turned) value.afterCheck += 1;
     if (!event.isTrusted) value.wheelUntrusted += 1;
     if (Math.abs(event.deltaY) % 100 !== 0 || event.deltaY === 0) value.oddWheelDeltas += 1;
     if (event.deltaY < 0) value.wheelBack += 1; else value.wheel += 1;
   }), { capture: true, passive: true });
-  document.addEventListener('mousemove', event => { if (event.isTrusted) record(value => { value.moves += 1; }); }, true);
+  document.addEventListener('mousemove', event => {
+    if (event.isTrusted) record(value => { value.moves += 1; if (value.turned) value.afterCheck += 1; });
+  }, true);
+  // From here on the page is a security check: input that still arrives is counted.
+  const turn = () => record(value => { value.turned = true; });
 
   const element = (tag, attributes = {}, text = '') => {
     const node = document.createElement(tag);
@@ -165,6 +180,7 @@ function pageScript(config) {
   const path = location.pathname;
   const main = element('main');
   if (/^\/checkpoint\//.test(path)) {
+    turn();
     main.append(element('h1', {}, 'Security verification'), element('p', {}, 'Complete this check to continue.'));
     document.body.append(main);
     return;
@@ -191,7 +207,27 @@ function pageScript(config) {
   const scroller = element('div', { id: 'list-scroll' });
   const list = element('ul');
   const pane = element('div', { class: 'scaffold-layout__detail' });
-  const show = id => pane.replaceChildren(jobView(jobFor(id)));
+  let shown = null;
+  const show = id => { pane.replaceChildren(jobView(jobFor(id))); shown = id; };
+  // One job sends the page to a security check while it is being read: at the
+  // second wheel turn after it was shown.
+  let turnsWhileShown = 0;
+  document.addEventListener('wheel', () => {
+    if (shown !== String(firstJobId + config.checkWhileReadingIndex) || ++turnsWhileShown !== 2) return;
+    turn();
+    location.assign('/checkpoint/challenge/');
+  }, { capture: true, passive: true });
+  if (variant === config.variants.checkMidScroll) {
+    // A security check appears over the page, with no new page loaded, at the
+    // sixth wheel turn.
+    let turns = 0;
+    document.addEventListener('wheel', () => {
+      if (++turns !== 6) return;
+      turn();
+      document.body.append(element('div', { role: 'dialog',
+        style: 'position:fixed;left:30%;top:30%;padding:24px;background:#fff;border:1px solid #333;z-index:5' }, config.checkWords));
+    }, { capture: true, passive: true });
+  }
   const select = (id, index) => {
     const query = new URLSearchParams(location.search);
     query.set('currentJobId', id);
@@ -283,6 +319,7 @@ export function fixturePage() {
   const config = { firstJobId: FIRST_JOB_ID, resultCount: RESULT_COUNT, staleIndexes: STALE_PANE_INDEXES,
     ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME,
     coveredMoreIndex: COVERED_MORE_INDEX, unshownTailIndex: UNSHOWN_TAIL_INDEX, refusedPaneIndex: REFUSED_PANE_INDEX, decoyTitleIndex: DECOY_TITLE_INDEX,
+    checkWhileReadingIndex: CHECK_WHILE_READING_INDEX, checkWords: CHECK_WORDS,
     otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Jobs fixture</title>
 <link rel="icon" href="data:,"><style>${STYLE}</style></head><body>

@@ -17,7 +17,7 @@ from scripts.compass_worker.browser import (
 )
 from scripts.compass_worker.client import ApiError
 from tests.python.test_linkedin_collector import (
-    AUTHENTICATED, EXPECTED_NAME, CollectorHarness, Control, ScriptedBrowser,
+    AUTHENTICATED, EXPECTED_NAME, FIRST_PASS_LOOKBACK_SECONDS, CollectorHarness, Control, ScriptedBrowser,
     SyntheticScanBackend, Ticker, claim, detail, search_page,
 )
 
@@ -63,21 +63,24 @@ class ReadingOrderTest(Sitting):
 
         searches = [command for command in browser.commands if command[0] == "search"]
         # The first page is the daily look, the second the first pass: the same
-        # search, one asking for a day's postings and the other for thirty days'.
+        # search, one asking for a day's postings and the other for the first
+        # pass's own length (fourteen days in this synthetic app).
         self.assertAlmostEqual(
             lookback(searches[1]) - lookback(searches[0]),
-            linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS - linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS,
+            FIRST_PASS_LOOKBACK_SECONDS - linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS,
             delta=5)
         receipts = [arguments["track"] for name, arguments in backend.calls if name == "record_linkedin_scan_page"]
         self.assertEqual(receipts, ["fresh", "backfill"])
         self.assertEqual(result.result["tracks"], {"fresh": {"pages": 1, "details": 2},
                                                    "backfill": {"pages": 1, "details": 2}})
-        # The early look has half the job pages (2 of 4). The new role it left
-        # is read next, before any older one, then the first pass goes on.
+        # The early look has half the job pages (2 of 4). Then the first pass
+        # opens its result page, before anything left over is read. The new
+        # role the early look left is read next, before any older one, and
+        # then the newest role of the first pass's page.
         reads = [arguments["jobId"] for op, arguments in browser.commands if op == "details"]
-        self.assertEqual(reads, [new[0], new[1], new[2], old[0]])
+        self.assertEqual(reads, [new[0], new[1], new[2], old[2]])
         self.assertEqual([command[0] for command in browser.commands],
-                         ["search", "details", "details", "details", "search", "details"])
+                         ["search", "details", "details", "search", "details", "details"])
         # The sitting still belongs to the first pass, which is not finished.
         self.assertEqual(result.result["active_phase"], "bootstrap_30d")
         self.assertEqual(result.result["pace"]["stopReason"], "job_allowance")
@@ -504,7 +507,11 @@ class RecordTest(Sitting):
         self.assertEqual(set(record), {
             "schemaVersion", "resultPages", "jobPages", "jobsFromList", "jobsByAddress", "seconds", "allowance",
             "stopReason", "trouble", "left", "responses", "startWaitSeconds", "gaps", "longPauses", "onPage",
-            "connection", "browser", "startSeconds"})
+            "connection", "browser", "startSeconds", "browserOpened", "browserClosed", "finalCheck"})
+        # A browser was started and it closed. This stand-in has no reader to ask a last question of.
+        self.assertIs(record["browserOpened"], True)
+        self.assertIs(record["browserClosed"], True)
+        self.assertEqual(record["finalCheck"], "not_needed")
         self.assertEqual((record["resultPages"], record["jobPages"], record["jobsFromList"]), (1, 3, 3))
         self.assertEqual(record["allowance"], {"resultPages": 10, "jobPages": 20, "seconds": 300})
         self.assertEqual(record["stopReason"], "finished")
@@ -968,10 +975,16 @@ class FirstPassTurnTest(Sitting):
 
                 result = self.run_collector(backend, browser, claim(max_pages=2, max_details=jobs))
 
-                # The job pages went to the new roles and the newest left over.
-                # The first pass still opened its result page, and no job page above the allowance.
+                # The early look has half the job pages, rounded down. The
+                # first pass's result page comes straight after it, before any
+                # role left over is read, so the roles left over cannot use up
+                # the sitting first. The rest of the job pages then go to the
+                # newest role waiting, and no job page is opened above the allowance.
+                early = jobs // 2
                 self.assertEqual([command[0] for command in browser.commands],
-                                 ["search", *["details"] * jobs, "search"])
+                                 ["search", *["details"] * early, "search", *["details"] * (jobs - early)])
+                reads = [arguments["jobId"] for op, arguments in browser.commands if op == "details"]
+                self.assertEqual(reads, [new[0], new[1]] if jobs == 2 else [new[1]])
                 receipts = [arguments["track"] for name, arguments in backend.calls if name == "record_linkedin_scan_page"]
                 self.assertEqual(receipts, ["fresh", "backfill"])
                 self.assertEqual(self.lane(backend)["next_page"], before + 1)
@@ -991,9 +1004,13 @@ class FirstPassTurnTest(Sitting):
         result = self.run_collector(backend, browser, claim(max_pages=4, max_details=10, max_seconds=300),
                                     ticker=ticker)
 
-        # At 50 seconds a page, five minutes hold six pages. The early look
-        # stops while a result page still fits, and that page is the first pass's.
-        self.assertEqual(browser.commands[-1][0], "search")
+        # At 50 seconds a page, five minutes hold five pages and the waits
+        # between them. The early look has half the time: a result page and
+        # one job page. The first pass's result page comes next, and what is
+        # left of the time goes to roles left unread.
+        self.assertEqual([command[0] for command in browser.commands],
+                         ["search", "details", "search", "details", "details"])
+        self.assertEqual(result.result["tracks"]["fresh"], {"pages": 1, "details": 1})
         self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
         self.assertLess(result.result["tracks"]["fresh"]["details"], 5)
         self.assertLessEqual(ticker.now, 300)

@@ -252,9 +252,37 @@ class LinkedInSignin:
             return self._result("failed", "The app did not accept the LinkedIn sign-in.", "failed", browser,
                                 retryable=error.retryable and not control.cancelled)
 
+    @staticmethod
+    def _connection(browser) -> str | None:
+        """The connection the sign-in browser used, as the app wants it named.
+
+        The two-letter country of the home-type connection the provider
+        confirmed for a hosted browser, or ``local`` for a browser on the
+        worker's own computer (which is allowed only where its operator has
+        said that computer is on the home connection). None when the session
+        confirmed neither: nothing is made up.
+        """
+        record = getattr(browser, "connection", None)
+        if not isinstance(record, dict):
+            return None
+        mode, country = record.get("mode"), record.get("country")
+        if mode == "local":
+            return "local"
+        if mode == "managed" and isinstance(country, str) and re.fullmatch(r"[A-Za-z]{2}", country):
+            return country.lower()
+        return None
+
     def _connected(self, mcp, account, browser):
         """Report the account; the app may still refuse a sign-in that came too late."""
-        finished = mcp.call("finish_linkedin_signin", outcome="connected", account_name=account)
+        connection = self._connection(browser)
+        if connection is None:
+            # The app saves a sign-in only with the connection it was made
+            # over. A session that cannot name one saves nothing.
+            mcp.call("finish_linkedin_signin", outcome="failed")
+            return self._result("failed", "The sign-in browser did not confirm its connection, so the LinkedIn sign-in was not saved.",
+                                "failed", browser)
+        finished = mcp.call("finish_linkedin_signin", outcome="connected", account_name=account,
+                            connection=connection)
         if isinstance(finished, dict) and finished.get("outcome") == "expired":
             return self._result("succeeded", "The LinkedIn sign-in finished after its window closed. Nothing was saved.",
                                 "expired", browser)

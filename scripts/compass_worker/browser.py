@@ -24,10 +24,13 @@ from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import select
+import signal
 import subprocess
 import sys
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlparse
@@ -57,6 +60,11 @@ COMMAND_SECONDS = 215
 DRIVER_HEADROOM_SECONDS = 1.5
 # A command is not sent with less time than this left.
 MIN_COMMAND_SECONDS = 3.0
+# Ending a session has its own short times, whatever is left of the reading:
+# for the reader's answer to the worker's last question, and for the reader to
+# close its tab and say whether the browser confirmed it.
+ACKNOWLEDGE_SECONDS = 6.0
+CLOSE_SECONDS = 7.0
 WAIT_GROUP_COUNT = 7
 
 
@@ -398,10 +406,32 @@ class LinkedInBrowser:
         # and is never waited for longer. None (a sign-in) means no such limit.
         self.time_left = None
         # After a command that was not answered in time, a later answer could
-        # be taken for the wrong command, so nothing more is sent.
+        # be taken for the wrong command, so no further command is sent. The
+        # session's ending still counts the answers the reader owes.
         self.unanswered = False
         self.connection = None
         self.environment = None
+        # Whether a browser session was started for this reader: a hosted
+        # browser was asked for and may exist, or the reader was started
+        # against a local browser.
+        self.opened = False
+        # A hosted browser whose allocation is uncertain can never be confirmed stopped here.
+        self._allocation_uncertain = False
+        self._cloud_stopped = False
+        # Local browser: True once the reader said the browser confirmed its
+        # tab is gone and the reader itself ended normally.
+        self.tab_closed = None
+        # The reader's answer to the worker's last question before the session
+        # ended: None (not asked), "clear", "trouble", "reader_gone" (the
+        # reader had already ended, so it has nothing to add) or "unanswered"
+        # (it did not answer in time, so nothing can be said).
+        self.final_check = None
+        # Commands the reader was sent and has not answered. While there is
+        # one, the reader may still be acting on the page for it.
+        self._owed = 0
+        self._told_to_end = False
+        self._replies = None
+        self._pump = None
         self.resource_blocking = {
             "enabled": self.block_media,
             "total": 0,
@@ -493,7 +523,17 @@ class LinkedInBrowser:
                     raise BrowserError("Compass lease lost")
                 if hasattr(self.cloud, "allocation_open") and not self.cloud.allocation_open():
                     raise BrowserError("The sign-in started too long ago to open a browser")
-                session = self.cloud.start()
+                try:
+                    session = self.cloud.start()
+                except CloudLifecycleUncertain:
+                    # The provider may have started a browser this worker cannot name.
+                    self.opened = self._allocation_uncertain = True
+                    raise
+                except BaseException:
+                    # Started, then refused (the connection check): it exists until it is stopped.
+                    self.opened = bool(getattr(self.cloud, "browser_id", None))
+                    raise
+                self.opened = True
                 self.connection = getattr(self.cloud, "connection", None)
                 self.endpoint = session["cdpUrl"]
                 self.live_url = session.get("liveUrl")
@@ -506,6 +546,8 @@ class LinkedInBrowser:
             self.process = subprocess.Popen([os.environ.get("COMPASS_NODE_BIN", "node"),
                 str(Path(__file__).with_name("linkedin_browser.mjs"))], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=environment)
+            # From here the reader may open a tab in the browser.
+            self.opened = True
             self.command(
                 "connect",
                 endpoint=self.endpoint,
@@ -536,7 +578,7 @@ class LinkedInBrowser:
     def command(self, op, **arguments):
         if self.control and self.control.cancelled:
             raise BrowserError("Compass lease lost")
-        if not self.process or self.process.poll() is not None or self.unanswered:
+        if not self.process or self.process.poll() is not None or self.unanswered or self._replies is not None:
             raise BrowserError("LinkedIn browser process is unavailable")
         left = self._seconds_left()
         if left is not None and left < MIN_COMMAND_SECONDS:
@@ -555,6 +597,11 @@ class LinkedInBrowser:
             deadline = time.monotonic() + (COMMAND_SECONDS if left is None else min(COMMAND_SECONDS, left))
             while time.monotonic() < deadline:
                 if self.control and self.control.cancelled:
+                    # Sent and not answered: nobody waits for it any more, so
+                    # the reader is told to stop where it is.
+                    self.unanswered = True
+                    self._owed += 1
+                    self._tell_reader_to_end()
                     raise BrowserError("Compass lease lost")
                 if select.select([self.process.stdout], [], [], 0.25)[0]:
                     line = self.process.stdout.readline(500_001)
@@ -603,28 +650,181 @@ class LinkedInBrowser:
                             }
                     return result
             self.unanswered = True
+            self._owed += 1
+            # It was told how long it had and did not answer by then: it is
+            # told to stop where it is, whatever it is doing.
+            self._tell_reader_to_end()
             if left is not None and left < COMMAND_SECONDS:
                 raise BrowserDeadline()
             raise BrowserError("LinkedIn browser operation timed out")
         except (OSError, ValueError):
             raise BrowserError("LinkedIn browser transport failed") from None
 
+    def _tell_reader_to_end(self):
+        """Tells a reader that still owes an answer to stop acting on the page, once.
+
+        The reader takes the signal as "end now": the command it is in stops
+        where it is (at most the one pointer or wheel event already on its way
+        still reaches the page), nothing more is opened, pressed or scrolled,
+        and it stays only to answer the worker's last question and to close
+        its tab. Never raises.
+        """
+        if self._told_to_end or not self.process or self.process.poll() is not None:
+            return
+        self._told_to_end = True
+        try:
+            self.process.send_signal(signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+
+    @property
+    def closed(self) -> bool:
+        """Whether the browser session this reader started is confirmed over.
+
+        Hosted: the provider said the browser stopped. Local: the reader said
+        the browser confirmed its tab is gone, and the reader ended normally.
+        True when no session was started.
+        """
+        if not self.opened:
+            return True
+        if self.cloud:
+            return self._cloud_stopped and not self._allocation_uncertain
+        return self.tab_closed is True
+
+    def _ending_replies(self):
+        """The reader's remaining answers, line by line, for the end of the session.
+
+        A thread reads them so that an answer which arrives together with
+        another is not lost, and so that no wait here can outlast its bound.
+        After this, no ordinary command is sent.
+        """
+        if self._replies is None:
+            replies, stdout = queue.Queue(), self.process.stdout
+
+            def pump():
+                try:
+                    while True:
+                        line = stdout.readline(500_001)
+                        if not isinstance(line, str) or not line:
+                            break
+                        replies.put(line)
+                except Exception:
+                    pass
+                replies.put(None)
+
+            self._replies = replies
+            self._pump = threading.Thread(target=pump, name="linkedin-reader-ending", daemon=True)
+            self._pump.start()
+        return self._replies
+
+    def _ask_at_the_end(self, request, seconds):
+        """Sends one last command and returns its answer, or None. Never raises, never waits past ``seconds``.
+
+        Answers the reader still owes for earlier commands come first and are
+        only counted (what the reader did for them belongs in the record).
+        """
+        if not self.process or self.process.poll() is not None:
+            return None
+        if self._owed:
+            # Still busy with a command nobody waits for.
+            self._tell_reader_to_end()
+        replies = self._ending_replies()
+        deadline = time.monotonic() + seconds
+        try:
+            self.process.stdin.write(json.dumps(request) + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            return None
+        self._owed += 1
+        while self._owed > 0:
+            try:
+                line = replies.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                return None
+            if line is None:
+                # The reader ended without answering.
+                replies.put(None)
+                return None
+            self._owed -= 1
+            try:
+                value = json.loads(line) if len(line) <= 500_000 else None
+            except ValueError:
+                value = None
+            result = value.get("result") if isinstance(value, dict) and value.get("ok") is True else None
+            if isinstance(result, dict):
+                self._add_pace(result.pop("_pace", None))
+                answered = self._response(result.pop("_response", None))
+                result.pop("_resourceBlocking", None)
+                if self._owed == 0:
+                    return {"result": result, "response": answered}
+            elif self._owed == 0:
+                return None
+        return None
+
+    def acknowledge(self):
+        """The worker's last question to the reader, before the session ends.
+
+        Did LinkedIn refuse anything, or did the page turn into a sign-in page
+        or a check, since the reader's last answer? Returns the reader's
+        answer in the shape of a page (with ``last_response`` set as for any
+        command) when it reports trouble, and None when there is nothing to
+        report or the reader was gone or silent. ``final_check`` says which:
+        ``clear``, ``trouble``, ``reader_gone`` or ``unanswered``.
+        Nothing on the page is touched for this, it has its own short time
+        whatever is left of the reading, and it never raises.
+        """
+        if not self.process or self.process.poll() is not None:
+            # Nothing to ask: whatever it saw last was in its last answer, or was lost with it.
+            self.final_check = "reader_gone"
+            return None
+        self.final_check = "unanswered"
+        answer = self._ask_at_the_end({"op": "acknowledge", "budgetMs": int((ACKNOWLEDGE_SECONDS - 2) * 1000)},
+                                      ACKNOWLEDGE_SECONDS)
+        if answer is None:
+            return None
+        result = answer["result"]
+        if result.get("clear") is True:
+            self.final_check = "clear"
+            return None
+        if result.get("refused") is True or result.get("signInStop") is True:
+            self.final_check = "trouble"
+            self.last_response = answer["response"]
+            return result
+        return None
+
     def __exit__(self, *_args):
         if self.process:
+            tab_closed = False
             try:
                 if self.process.poll() is None:
+                    # The reader closes its tab, in a short time of its own, and
+                    # says whether the browser confirmed the tab is gone.
+                    answer = self._ask_at_the_end({"op": "close"}, CLOSE_SECONDS)
+                    tab_closed = answer is not None and answer["result"].get("closed") is True
                     self.process.stdin.close()
                     self.process.wait(timeout=4)
+                # A reader that had to be killed, or ended any other way, confirms nothing.
+                self.tab_closed = tab_closed and self.process.returncode == 0
             except (OSError, subprocess.TimeoutExpired):
+                self.tab_closed = False
                 self.process.kill()
                 self.process.wait(timeout=5)
             finally:
+                if self._pump is not None:
+                    self._pump.join(timeout=2)
+                try:
+                    # Already closed above unless the reader had ended by itself.
+                    self.process.stdin.close()
+                except (OSError, ValueError):
+                    pass
                 self.process.stdout.close()
                 self.process = None
         if self.cloud:
             if hasattr(self.cloud, "recheck_connection"):
                 self.connection = self.cloud.recheck_connection() or self.connection
+            # Raises when the provider did not confirm the stop.
             self.usage = self.cloud.stop()
+            self._cloud_stopped = True
         if self.block_media:
             self.usage = {**self.usage, "resourceBlocking": self.resource_blocking}
         if self.browser_failure:

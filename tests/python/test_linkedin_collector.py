@@ -18,6 +18,10 @@ from scripts.compass_worker.runner import AdapterResult
 
 
 EXPECTED_NAME = "Alex Example"
+# How far back the synthetic app's first pass looks: 14 days, as the real app
+# does unless an installation chose another length. The worker assumes none; it
+# uses the length each lane is sent with.
+FIRST_PASS_LOOKBACK_SECONDS = 14 * 24 * 60 * 60
 AUTHENTICATED = {
     "authenticated": True,
     "challenge": False,
@@ -125,6 +129,9 @@ class SyntheticScanBackend:
         self.pending_window = None
         self.roles = ["Technical Program Manager"]
         self.backfill_exhausted = True
+        # Whether the app says itself if a reading could still do anything for
+        # a track (``actionable``), as the current app does. An older app does not.
+        self.reports_actionable = True
 
     def factory(self, _app_url, _claim):
         backend = self
@@ -160,6 +167,14 @@ class SyntheticScanBackend:
                 "pagination_unverified", "detail_unavailable",
             }
         )
+        if self.reports_actionable:
+            # As the app works it out: a lane neither read to its end nor
+            # stopped for good, or a description still waiting on this track.
+            state["actionable"] = bool(pending) or bool(self.older_pending if track == "fresh" else []) or any(
+                not lane["exhausted"] and lane.get("stop_reason") not in {"source_cap", "pagination_unverified"}
+                for lane in state["lanes"])
+        else:
+            state.pop("actionable", None)
         if self.pending_window:
             return {
                 **state,
@@ -186,15 +201,15 @@ class SyntheticScanBackend:
                     "scan_started_at": "2026-09-13T08:00:00.000Z",
                     "lookback_seconds_at_start": (
                         linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS if track == "fresh"
-                        else linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS),
+                        else FIRST_PASS_LOOKBACK_SECONDS),
                     "lookback_seconds": (
                         linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS if track == "fresh"
-                        else linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS),
+                        else FIRST_PASS_LOOKBACK_SECONDS),
                     "lanes": [{**lane, "next_page": 1, "next_cursor": None,
                                "last_page_job_ids": [], "exhausted": track == "backfill" and self.backfill_exhausted,
                                "lookback_seconds_at_start": (
                                    linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS if track == "fresh"
-                                   else linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS)}
+                                   else FIRST_PASS_LOOKBACK_SECONDS)}
                               for lane in arguments["lanes"]], "pending_detail_job_ids": []}
             if track == "fresh": self.state = self.states[track]
             return self._refresh(track)
@@ -332,12 +347,14 @@ def detail(job_id: str, *, source_job_id: str | None = None, auth=AUTHENTICATED)
 
 
 class CollectorHarness:
-    def run_collector(self, backend, browser, task_claim=None, *, ticker=None, control=None):
+    def run_collector(self, backend, browser, task_claim=None, *, ticker=None, control=None, wall_clock=None):
         """Runs one sitting. The waits between pages are counted, never waited.
 
         Without ``ticker`` the waits do not use up the sitting's time, so a test
         about pages and budgets is not cut short by them. With one, the sitting
         runs on that clock: waits and ``seconds_per_page`` move it forward.
+        ``wall_clock`` is the time of day the sitting compares with the moment
+        the app said it must end.
         """
         waits = ticker or Ticker()
         self.pacers = []
@@ -352,6 +369,7 @@ class CollectorHarness:
             mcp_factory=backend.factory,
             pacer_factory=pacer,
             **({"clock": ticker.clock} if ticker else {}),
+            **({"wall_clock": wall_clock} if wall_clock else {}),
         )
         with patch.dict(
             os.environ, {"COMPASS_LINKEDIN_EXPECTED_NAME": EXPECTED_NAME}, clear=False
@@ -787,7 +805,7 @@ class LinkedInCollectorBoundaryTest(CollectorHarness, unittest.TestCase):
             if op == "search"
         )
         lookback = int(parse_qs(urlsplit(search_url).query)["f_TPR"][0][1:])
-        self.assertGreaterEqual(lookback, linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS)
+        self.assertGreaterEqual(lookback, FIRST_PASS_LOOKBACK_SECONDS)
 
     def test_daily_starts_only_on_a_following_task_after_bootstrap_completion(self):
         backend = SyntheticScanBackend()

@@ -325,8 +325,8 @@ async function createFreshLanes(run: Run, normalizedPlan: ReturnType<typeof norm
 async function createBackfillLanes(run: Run, normalizedPlan: ReturnType<typeof normalizedLinkedinScanPlan>, tx: Tx) {
   const prior = await priorCompatibleRun(run, tx);
   if (prior) return copyRunFrontier(run, prior, normalizedPlan, tx);
-  // How far back the first pass looks is an installation setting (30 days unless
-  // set lower). A first pass already begun keeps the length it started with.
+  // How far back the first pass looks is an installation setting (14 days unless
+  // set otherwise, 1 to 30). A first pass already begun keeps the length it started with.
   await tx.insert(linkedinSearchLanes).values(normalizedPlan.lanes.map((lane) => ({ runId: run.id, ...lane, lookbackSeconds: run.lookbackSeconds ?? LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS })));
   return run;
 }

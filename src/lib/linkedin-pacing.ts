@@ -472,7 +472,14 @@ export function restAfterRefusal(settings: LinkedinPacingSettings, now: Date): {
 }
 
 const STOP_REASONS = ["finished", "page_allowance", "job_allowance", "time_allowance", "source_backoff", "authentication_required",
-  "connection_refused", "configuration_required", "browser_unavailable", "app_api_error", "cancelled", "lease_expired", "not_reported"] as const;
+  "connection_refused", "configuration_required", "browser_unavailable", "app_api_error", "worker_error", "cancelled", "lease_expired", "not_reported"] as const;
+
+/**
+ * How the worker's last question to its reader ended, asked before the browser
+ * closed: no reader was started, nothing more was seen, trouble was seen, or
+ * the reader had already ended or did not answer and so could add nothing.
+ */
+const FINAL_CHECKS: readonly string[] = ["not_needed", "clear", "trouble", "reader_gone", "unanswered"];
 
 /** The troubles that end a reading at a sign-in stop, and those that end it at a back-off. */
 const SIGN_IN_TROUBLES: readonly string[] = ["challenge", "different_account", "signed_out"];
@@ -611,6 +618,7 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
     record: {
       schemaVersion: 1,
       resultPages, jobPages, seconds, stopReason, trouble, browserOpened, browserClosed,
+      finalCheck: typeof source.finalCheck === "string" && FINAL_CHECKS.includes(source.finalCheck) ? source.finalCheck : null,
       jobsFromList: count(source.jobsFromList, 1_000), jobsByAddress: count(source.jobsByAddress, 1_000),
       allowance: numbers(source.allowance, ["resultPages", "jobPages", "seconds"]),
       left: numbers(source.left, ["jobPages", "searches"]),

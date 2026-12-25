@@ -1,0 +1,155 @@
+{
+  "arguments": {
+    "checkpoint": {
+      "linkedin_collection": {
+        "activePhase": "daily_1d",
+        "attempt": 1,
+        "collected": false,
+        "counters": {
+          "detail_acknowledgements": 0,
+          "details": 0,
+          "known": 0,
+          "model_calls": 0,
+          "observed": 0,
+          "page_receipts": 0,
+          "pages": 1,
+          "terminal_gap_receipts": 0
+        },
+        "stops": [],
+        "tracks": {
+          "backfill": {
+            "details": 0,
+            "pages": 0
+          },
+          "fresh": {
+            "details": 0,
+            "pages": 1
+          }
+        }
+      },
+      "linkedin_collection_result": {
+        "active_phase": "daily_1d",
+        "block_reason": "authentication_required",
+        "browser_cost": {
+          "browser_usd": null,
+          "measured_total_usd": null,
+          "network_mb": null,
+          "network_usd": null
+        },
+        "browser_usage": {},
+        "collection": {
+          "detail_acknowledgements": 0,
+          "details": 0,
+          "known": 0,
+          "model_calls": 0,
+          "observed": 0,
+          "page_receipts": 0,
+          "pages": 1,
+          "terminal_gap_receipts": 0
+        },
+        "gap_recorded": false,
+        "pace": {
+          "allowance": {
+            "jobPages": 20,
+            "resultPages": 10,
+            "seconds": 300
+          },
+          "browser": {
+            "languages": [
+              "en"
+            ],
+            "timeZone": "Etc/UTC",
+            "window": {
+              "height": 800,
+              "width": 1280
+            }
+          },
+          "browserClosed": true,
+          "browserOpened": true,
+          "connection": {
+            "addressStable": null,
+            "addressTag": null,
+            "country": null,
+            "mode": "local"
+          },
+          "finalCheck": "trouble",
+          "gaps": {
+            "count": 0,
+            "maxSeconds": 0,
+            "minSeconds": 0,
+            "totalSeconds": 0
+          },
+          "jobPages": 0,
+          "jobsByAddress": 0,
+          "jobsFromList": 0,
+          "left": null,
+          "longPauses": {
+            "count": 0,
+            "skipped": 0,
+            "totalSeconds": 0
+          },
+          "onPage": {
+            "accountMenus": 0,
+            "clicks": 0,
+            "commands": 3,
+            "pointerMoves": 0,
+            "scriptClicks": 0,
+            "scriptScrolls": 0,
+            "waitGroups": [
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0
+            ],
+            "waits": {
+              "count": 1,
+              "maxMs": 2507,
+              "minMs": 2507,
+              "totalMs": 2507
+            },
+            "wheelBackNotches": 0,
+            "wheelNotches": 0
+          },
+          "responses": {
+            "errors": 0,
+            "pages": 0,
+            "refused": 0,
+            "slow": 0
+          },
+          "resultPages": 1,
+          "schemaVersion": 1,
+          "seconds": 0,
+          "startSeconds": null,
+          "startWaitSeconds": null,
+          "stopReason": "authentication_required",
+          "trouble": "challenge"
+        },
+        "provider_blocked": true,
+        "provider_limits": {
+          "max_pages_per_lane": 40,
+          "page_size": 25,
+          "visible_result_cap_per_lane": 1000
+        },
+        "resume_required": false,
+        "stops": [],
+        "tracks": {
+          "backfill": {
+            "details": 0,
+            "pages": 0
+          },
+          "fresh": {
+            "details": 0,
+            "pages": 1
+          }
+        }
+      }
+    },
+    "error": "LinkedIn signed you out or asked for a check. Searches skip LinkedIn until you sign in again in Settings \u2192 Search.",
+    "retryable": false,
+    "waiting_for_user": true
+  },
+  "call": "fail"
+}

@@ -570,6 +570,17 @@ describe("the record kept for each sitting", () => {
     expect(sittingRecord({ ...pace, browserOpened: "yes", browserClosed: 1 })).toMatchObject({ browserOpened: null, browserClosed: null });
   });
 
+  it("keeps how the worker's last question to its reader ended, as one of its five words", () => {
+    for (const word of ["not_needed", "clear", "trouble", "reader_gone", "unanswered"]) {
+      expect(sittingRecord({ ...pace, finalCheck: word })?.record.finalCheck).toBe(word);
+    }
+    expect(sittingRecord({ ...pace, finalCheck: "Avery Example saw nothing" })?.record.finalCheck).toBeNull();
+    expect(sittingRecord({ ...pace, finalCheck: ["clear"] })?.record.finalCheck).toBeNull();
+    expect(sittingRecord(pace)?.record.finalCheck).toBeNull();
+    // A reading the worker ended on an error of its own says so, and names no trouble.
+    expect(sittingRecord({ ...pace, stopReason: "worker_error", trouble: null })).toMatchObject({ stopReason: "worker_error", trouble: null });
+  });
+
   it("pairs how a reading ended with the trouble it met, and takes the careful reading when they do not fit", () => {
     expect(readingEnding("authentication_required", "different_account")).toEqual({ stopReason: "authentication_required", trouble: "different_account" });
     expect(readingEnding("source_backoff", "slow")).toEqual({ stopReason: "source_backoff", trouble: "slow" });

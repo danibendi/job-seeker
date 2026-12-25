@@ -216,6 +216,9 @@ try {
   browserSocket.close();
 } finally {
   browserSocket?.close();
+  // The reader ends when its input does. A signal alone only tells it to stop
+  // acting and to wait a while for the worker's last words.
+  transport?.stdin.end();
   if (transport?.exitCode === null) transport.kill('SIGTERM');
   if (transportExited) await transportExited;
   chrome.kill('SIGTERM');

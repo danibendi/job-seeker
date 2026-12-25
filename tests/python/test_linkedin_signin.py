@@ -56,7 +56,8 @@ class Browser:
     """A hosted browser that answers probes from a script and records its lifecycle."""
 
     def __init__(self, probes, *, cloud=True, desktop=None, control=None, cancel_after=None,
-                 clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False, start_uncertain=False):
+                 clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False, start_uncertain=False,
+                 connection=None):
         self.start_uncertain = start_uncertain
         self.probes = list(probes)
         self.clock, self.probe_cost = clock, probe_cost
@@ -65,6 +66,12 @@ class Browser:
         self.desktop = desktop
         self.cloud = type("Cloud", (), {"browser_id": None})() if cloud else None
         self.live_url = LIVE if cloud else None
+        # As the worker's own browser records it once the session has started:
+        # the home-type connection the provider confirmed, or a local browser.
+        self.confirmed = connection if connection is not None else (
+            {"mode": "managed", "country": "zz", "addressTag": "0123456789ab", "addressStable": None} if cloud
+            else {"mode": "local", "country": None, "addressTag": None, "addressStable": None})
+        self.connection = None
         self.commands = []
         self.entered = self.exited = False
         self.usage = {"id": "11111111-1111-4111-8111-111111111111", "status": "stopped", "browserCost": "0.01", "proxyCost": "0"}
@@ -76,6 +83,7 @@ class Browser:
             raise CloudLifecycleUncertain("allocation returned no usable ID")
         if self.cloud is not None:
             self.cloud.browser_id = "browser-1"
+        self.connection = self.confirmed or None
         return self
 
     def __exit__(self, *_args):
@@ -146,7 +154,7 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertTrue(browser.exited)
         self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin", "finish_linkedin_signin"])
         self.assertIn("fit=1", mcp.calls[0][1]["live_url"])
-        self.assertEqual(mcp.calls[1][1], {"outcome": "connected", "account_name": "Alex Morgan"})
+        self.assertEqual(mcp.calls[1][1], {"outcome": "connected", "account_name": "Alex Morgan", "connection": "zz"})
         # The link is a credential: it never reaches the result or summary.
         self.assertNotIn("fictional-secret", repr(result))
 
@@ -172,7 +180,7 @@ class LinkedInSigninTest(unittest.TestCase):
         other = {**SIGNED_IN, "identities": ["Sam Lee"]}
         browser = Browser([SIGNED_IN, SIGNED_IN, LOGIN_PAGE, other])
         adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
-        self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Sam Lee"})
+        self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Sam Lee", "connection": "zz"})
 
     def test_cancel_stops_the_browser_without_reporting(self):
         clock, mcp, control = Clock(), Mcp(), Control()
@@ -232,7 +240,8 @@ class LinkedInSigninTest(unittest.TestCase):
         mcp = Mcp()
         browser = Browser([unreadable, unreadable, unreadable, LOGIN_PAGE, SIGNED_IN], desktop=unreadable)
         adapter(browser, mcp, Clock()).run(signin_claim(mode="switch"), Control())
-        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan"}))
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan",
+                                                                     "connection": "zz"}))
 
     def test_an_uncertain_allocation_never_attests_cleanup(self):
         clock, mcp = Clock(), Mcp()
@@ -272,7 +281,39 @@ class LinkedInSigninTest(unittest.TestCase):
         browser = Browser([], cloud=False, desktop=SIGNED_IN)
         result = adapter(browser, mcp, clock).run(signin_claim(), Control())
         self.assertEqual(result.status, "succeeded")
-        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan"})])
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan",
+                                                                 "connection": "local"})])
+
+    def test_a_sign_in_names_its_connection_from_the_sessions_own_record(self):
+        # A hosted browser: the country the provider confirmed, in lower case whatever its case.
+        clock, mcp = Clock(), Mcp()
+        browser = Browser([SIGNED_IN], connection={"mode": "managed", "country": "ZZ", "addressTag": "0123456789ab"})
+        adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {
+            "outcome": "connected", "account_name": "Alex Morgan", "connection": "zz"}))
+        # The earlier name for it is not sent.
+        self.assertNotIn("connection_country", mcp.calls[-1][1])
+
+    def test_a_sign_in_whose_connection_was_not_confirmed_saves_nothing(self):
+        # The app saves a sign-in only with the connection it was made over, so
+        # a session that cannot name one reports a failure and makes nothing up.
+        unconfirmed = [{}, {"mode": "direct", "country": "zz"}, {"mode": "managed", "country": None},
+                       {"mode": "managed", "country": "zzz"}, {"mode": "managed", "country": "z1"},
+                       {"mode": "managed"}, {"mode": "elsewhere", "country": "zz"}, {"country": "zz"}]
+        for connection in unconfirmed:
+            for cloud in (True, False):
+                with self.subTest(connection=connection, cloud=cloud):
+                    clock, mcp = Clock(), Mcp()
+                    browser = Browser([SIGNED_IN], cloud=cloud, desktop=SIGNED_IN, connection=connection)
+                    result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+                    self.assertEqual(result.status, "failed")
+                    self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
+                    self.assertIn("did not confirm its connection", result.summary)
+                    self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "failed"}))
+                    self.assertNotIn("connected", [arguments.get("outcome") for _name, arguments in mcp.calls])
+                    # The browser was stopped before anything was reported.
+                    self.assertTrue(browser.exited)
+                    self.assertTrue(result.cleanup_confirmed)
 
     def test_routing_sends_sign_in_sessions_to_the_session_not_the_assistant(self):
         class Assistant:

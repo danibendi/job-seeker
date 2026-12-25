@@ -110,6 +110,18 @@ export const linkedinScanStopSchema = z.object({
   if (input.reason !== "detail_unavailable" && input.detail_job_id) context.addIssue({ code: "custom", path: ["detail_job_id"], message: "A detail job ID is only valid for unavailable detail evidence" });
 });
 
+/**
+ * How a sign-in session ended, as its worker reports it with
+ * `finish_linkedin_signin`. A connected sign-in names the one account LinkedIn
+ * showed and the connection it was made on: the two-letter country of the
+ * home-type connection the provider confirmed, or `local` for a local browser.
+ */
+export const linkedinSigninFinishSchema = z.object({
+  outcome: z.enum(["connected", "expired", "failed"]),
+  account_name: z.string().min(1).max(200).optional(),
+  connection: z.string().regex(/^([A-Za-z]{2}|local)$/).optional(),
+});
+
 export type LinkedinScanPlan = z.infer<typeof linkedinScanPlanSchema>;
 export type LinkedinScanPage = z.infer<typeof linkedinScanPageSchema>;
 export type LinkedinScanDetails = z.infer<typeof linkedinScanDetailsSchema>;

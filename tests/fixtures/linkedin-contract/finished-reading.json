@@ -1,0 +1,181 @@
+[
+  {
+    "arguments": {
+      "checkpoint": {
+        "linkedin_collection": {
+          "activePhase": "daily_1d",
+          "attempt": 1,
+          "collected": true,
+          "counters": {
+            "detail_acknowledgements": 1,
+            "details": 1,
+            "known": 24,
+            "model_calls": 0,
+            "observed": 25,
+            "page_receipts": 1,
+            "pages": 1,
+            "terminal_gap_receipts": 0
+          },
+          "phaseComplete": true,
+          "phaseSettled": true,
+          "planHash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "resumeRequired": false,
+          "stops": [],
+          "tracks": {
+            "backfill": {
+              "details": 0,
+              "pages": 0
+            },
+            "fresh": {
+              "details": 1,
+              "pages": 1
+            }
+          }
+        }
+      },
+      "message": "LinkedIn daily_1d UI-reported lane traversal finished: 1 pages, 25 observations, 1 detail reads. Evaluations may still be pending."
+    },
+    "call": "progress"
+  },
+  {
+    "arguments": {
+      "result": {
+        "active_phase": "daily_1d",
+        "browser_cost": {
+          "browser_usd": 0.015625,
+          "measured_total_usd": 0.0234375,
+          "network_mb": 2.5,
+          "network_usd": 0.0078125
+        },
+        "browser_usage": {
+          "browserCost": "0.015625",
+          "finishedAt": null,
+          "id": "session-123",
+          "proxyCost": "0.0078125",
+          "proxyUsedMb": 2.5,
+          "startedAt": null,
+          "status": "stopped",
+          "timeoutAt": null
+        },
+        "collection": {
+          "detail_acknowledgements": 1,
+          "details": 1,
+          "known": 24,
+          "model_calls": 0,
+          "observed": 25,
+          "page_receipts": 1,
+          "pages": 1,
+          "terminal_gap_receipts": 0
+        },
+        "coverage_claim": "IDs observed on fetched LinkedIn pages; live offset changes and source caps prevent exhaustive coverage guarantees",
+        "gap_recorded": true,
+        "gaps": [],
+        "pace": {
+          "allowance": {
+            "jobPages": 20,
+            "resultPages": 10,
+            "seconds": 300
+          },
+          "browser": {
+            "languages": [
+              "en"
+            ],
+            "timeZone": "Etc/UTC",
+            "window": {
+              "height": 800,
+              "width": 1280
+            }
+          },
+          "browserClosed": true,
+          "browserOpened": true,
+          "connection": {
+            "addressStable": true,
+            "addressTag": "79fd95b7cb40",
+            "country": "zz",
+            "mode": "managed"
+          },
+          "finalCheck": "clear",
+          "gaps": {
+            "count": 1,
+            "maxSeconds": 1.64,
+            "minSeconds": 1.64,
+            "totalSeconds": 1.6
+          },
+          "jobPages": 1,
+          "jobsByAddress": 0,
+          "jobsFromList": 1,
+          "left": {
+            "jobPages": 0,
+            "searches": 0
+          },
+          "longPauses": {
+            "count": 0,
+            "skipped": 0,
+            "totalSeconds": 0
+          },
+          "onPage": {
+            "accountMenus": 0,
+            "clicks": 1,
+            "commands": 4,
+            "pointerMoves": 45,
+            "scriptClicks": 0,
+            "scriptScrolls": 0,
+            "waitGroups": [
+              63,
+              14,
+              5,
+              8,
+              7,
+              0,
+              0
+            ],
+            "waits": {
+              "count": 97,
+              "maxMs": 7592,
+              "minMs": 8,
+              "totalMs": 57141
+            },
+            "wheelBackNotches": 1,
+            "wheelNotches": 42
+          },
+          "responses": {
+            "errors": 0,
+            "pages": 0,
+            "refused": 0,
+            "slow": 0
+          },
+          "resultPages": 1,
+          "schemaVersion": 1,
+          "seconds": 2,
+          "startSeconds": 0.0,
+          "startWaitSeconds": null,
+          "stopReason": "finished",
+          "trouble": null
+        },
+        "phase_complete": true,
+        "phase_settled": true,
+        "provider_blocked": false,
+        "provider_limits": {
+          "max_pages_per_lane": 40,
+          "page_size": 25,
+          "visible_result_cap_per_lane": 1000
+        },
+        "resume_required": false,
+        "status": "succeeded",
+        "stops": [],
+        "summary": "LinkedIn daily_1d UI-reported lane traversal finished: 1 pages, 25 observations, 1 detail reads. Evaluations may still be pending.",
+        "tracks": {
+          "backfill": {
+            "details": 0,
+            "pages": 0
+          },
+          "fresh": {
+            "details": 1,
+            "pages": 1
+          }
+        }
+      }
+    },
+    "call": "complete"
+  }
+]

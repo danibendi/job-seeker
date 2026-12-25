@@ -23,8 +23,19 @@ if (!source.includes(`const PAGE_ROOT = "${pageRoot}";`) ||
   throw new Error('job_page_scope_changed');
 }
 const jobScope = { root: pageRoot, selected: pageSelected, point: null };
+// What makes a page a sign-in page or a check is written once in the reader
+// and put into both the full look at a page and the quick look before every
+// pointer or wheel event. The same pieces are put together here.
+const checkPathMatch = source.match(/\nconst CHECK_PATH = (\/[^\n]+\/);\n/);
+if (!checkPathMatch) throw new Error('check_path_missing');
+const CHECK_PATH = vm.runInNewContext(checkPathMatch[1]);
+const pageCheckMatch = source.match(/\nconst PAGE_CHECK = (String\.raw`[\s\S]*?`);\n/);
+if (!pageCheckMatch) throw new Error('page_check_template_missing');
+const PAGE_CHECK = vm.runInNewContext(pageCheckMatch[1], { CHECK_PATH });
+const shared = { CHECK_PATH, PAGE_CHECK };
 for (const match of generatedTemplates) {
   const generated = vm.runInNewContext(match[0], {
+    ...shared,
     ...jobScope,
     expansion: { boundaryKnown: true, expansionAmbiguous: false },
   });
@@ -89,8 +100,13 @@ if (!explicitZeroMatch ||
 }
 const explicitZeroResult = vm.runInNewContext(`(${explicitZeroMatch[0]})`);
 const generate = (taggedTemplate, context = {}) =>
-  vm.runInNewContext(taggedTemplate, context);
+  vm.runInNewContext(taggedTemplate, { ...shared, ...context });
 const authExpression = generate(authTemplate);
+// The quick look, and the one place it and the full look take their answer from.
+const quickLookExpression = generate(template(/\nconst CHECK = (`[\s\S]*?`);\n/, 'quick-look'));
+if (authExpression.split(PAGE_CHECK).length !== 2 || quickLookExpression.split(PAGE_CHECK).length !== 2) {
+  throw new Error('page_check_not_shared');
+}
 // The fixture page is served from this machine over plain http. For the checks
 // of who is signed in, the expression's own-site test is pointed at it, the
 // way the reader points it at a test host; everything else is as written.
@@ -103,7 +119,7 @@ const expansionExpression = generate(expansionTemplate, jobScope);
 const detailExpression = expansion => generate(detailTemplate, { ...jobScope, expansion });
 const zeroExpression = generate(zeroTemplate);
 const footerExpression = generate(footerTemplate);
-for (const expression of [authExpression, expansionExpression, detailExpression({boundaryKnown: true})]) {
+for (const expression of [authExpression, quickLookExpression, expansionExpression, detailExpression({boundaryKnown: true})]) {
   new vm.Script(expression);
 }
 
@@ -302,16 +318,26 @@ try {
     throw new Error('description_boundary_failed');
   }
 
+  // Whether the page is a check: what the full look says, which the quick
+  // look the reader takes before every pointer or wheel event must say too.
+  const challengeSeen = async () => {
+    const auth = await evaluate(authExpression);
+    const quick = await evaluate(quickLookExpression);
+    if (quick.signInCheck !== auth.challenge || quick.pathname !== auth.pathname) {
+      throw new Error(`quick_look_disagrees:${JSON.stringify({ quick, challenge: auth.challenge, pathname: auth.pathname })}`);
+    }
+    return auth.challenge;
+  };
   // Security-domain language in an ordinary job description must not become
   // an account challenge when the authenticated navigation is present.
   await evaluate(`document.body.insertAdjacentHTML('afterbegin',
     '<nav class="global-nav"></nav><p id="security-domain-copy">Lead unusual activity and security verification programs.</p>')`);
-  if ((await evaluate(authExpression)).challenge) throw new Error('job_description_challenge_false_positive');
+  if (await challengeSeen()) throw new Error('job_description_challenge_false_positive');
   await evaluate(`const alert = document.createElement('div'); alert.id = 'restriction-alert';
     alert.setAttribute('role', 'alert'); alert.textContent = 'Too many requests'; document.body.append(alert)`);
-  if (!(await evaluate(authExpression)).challenge) throw new Error('visible_restriction_alert_not_detected');
+  if (!await challengeSeen()) throw new Error('visible_restriction_alert_not_detected');
   await evaluate(`document.querySelector('#restriction-alert').remove(); document.querySelector('.global-nav').remove()`);
-  if (!(await evaluate(authExpression)).challenge) throw new Error('no_nav_restriction_not_detected');
+  if (!await challengeSeen()) throw new Error('no_nav_restriction_not_detected');
   await evaluate(`document.querySelector('#security-domain-copy').remove();
     document.body.insertAdjacentHTML('afterbegin', '<nav class="global-nav"></nav>')`);
 
@@ -335,6 +361,7 @@ try {
   const authCase = async (code, html, expected, expression = authOnOwnSite) => {
     await showNavigation(html);
     const auth = await evaluate(expression);
+    if ((await evaluate(quickLookExpression)).signInCheck !== auth.challenge) throw new Error(`quick_look_disagrees:${code}`);
     const seen = { authenticated: auth.authenticated, challenge: auth.challenge,
       identities: auth.identities.join('|'), needsAccountMenu: auth.needsAccountMenu };
     for (const [key, value] of Object.entries(expected)) {
@@ -362,6 +389,15 @@ try {
   await authCase('modern_name_from_elsewhere',
     modern(english, 'Me') + menu([profileLink('Avery Example', 'https://elsewhere-fixture.test')]),
     { ...signedOut, identities: '' });
+  // Exactly one account button, also when a name is already on the page: with
+  // two, nobody can say whose name it is.
+  const twoButtons = `<header><nav>${links(english)}<button>Me</button><button>Me</button></nav></header>`;
+  await authCase('modern_two_buttons_menu_closed', twoButtons, { ...signedOut, identities: '', needsAccountMenu: false });
+  await authCase('modern_two_buttons_menu_open', twoButtons + menu([profileLink('Avery Example')]),
+    { ...signedOut, identities: 'Avery Example', needsAccountMenu: false });
+  await authCase('legacy_two_buttons_one_name',
+    `<nav class="global-nav">${links(english)}${`<button class="global-nav__me">Me${photo('Avery Example')}</button>`.repeat(2)}</nav>`,
+    { ...signedOut, identities: 'Avery Example', needsAccountMenu: false });
   await showNavigation('<nav class="global-nav"></nav>');
 
   await evaluate(`document.querySelector('#more').textContent = 'Expand hidden text';
@@ -389,11 +425,11 @@ try {
   await evaluate(`const frame = document.createElement('iframe');
     frame.id = 'captcha-test'; frame.src = '/captcha'; frame.style.display = 'none';
     document.body.append(frame)`);
-  if ((await evaluate(authExpression)).challenge) throw new Error('hidden_captcha_false_positive');
+  if (await challengeSeen()) throw new Error('hidden_captcha_false_positive');
   await evaluate(`document.querySelector('#captcha-test').style.cssText = 'display:block;border:0;width:0;height:0'`);
-  if ((await evaluate(authExpression)).challenge) throw new Error('zero_size_captcha_false_positive');
+  if (await challengeSeen()) throw new Error('zero_size_captcha_false_positive');
   await evaluate(`document.querySelector('#captcha-test').style.cssText = 'display:block;width:300px;height:150px'`);
-  if (!(await evaluate(authExpression)).challenge) throw new Error('visible_captcha_not_detected');
+  if (!await challengeSeen()) throw new Error('visible_captcha_not_detected');
 
   // The familiar outer wrapper is inert; the nested anonymous scroll container
   // lazily supplies titles only as its cards enter view, like the live search UI.

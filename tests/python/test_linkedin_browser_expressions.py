@@ -90,7 +90,26 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # name read on an earlier page while the session cookie is unchanged.
         # Also here: a list that will not scroll by wheel is left, a covered
         # control is not pressed, and a command stops at its time limit.
-        self.pace_check("evidence", timeout=90)
+        # Each case is a session of its own, so none can lean on what an
+        # earlier one left in the browser: a page in another language, a page
+        # with no name, a browser with no session cookie, and another account.
+        self.pace_check("evidence", "evidence-translated", "evidence-nameless", "evidence-no-cookie",
+                        "evidence-other-account", timeout=150)
+
+    def test_a_check_that_appears_while_the_reader_works_ends_the_reading_there(self) -> None:
+        # The page turns into a check under a click, part-way down a list,
+        # part-way through a job, and while the reader is idle. At most one
+        # more pointer or wheel event follows; nothing is opened afterwards,
+        # what the command had read is not handed over, and every later
+        # command answers the same and touches nothing.
+        self.pace_check("check-click", "check-mid-scroll", "check-mid-job", "check-between-commands", timeout=120)
+
+    def test_a_reader_told_to_end_stops_scrolling_and_still_closes_its_tab(self) -> None:
+        # The signal the worker sends when it stops waiting for a command, and
+        # the system sends when it stops the worker: the reader stops where it
+        # is (at most one more event reaches the page), does nothing for later
+        # commands, and still answers the last question and closes its tab.
+        self.pace_check("signalled-mid-scroll", timeout=60)
 
     def test_stale_blocking_request_is_benign_but_other_cdp_errors_fail(self) -> None:
         completed = subprocess.run(
@@ -144,6 +163,24 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # sign-in session, the menu is opened again. Neither the cookie nor
         # its hash appears in anything the reader writes.
         self.scripted_browser_check("account")
+
+    def test_a_sign_in_page_or_a_check_stops_the_reading_for_good(self) -> None:
+        # The browser reports that the page went to a sign-in page or a check,
+        # or the page turns into one with no new page loaded: mid-scroll,
+        # mid-job and between commands. The reader sends at most one more
+        # input event, opens nothing, gives back nothing it had read, and
+        # answers every later command with the same trouble. A frame inside
+        # the page that goes elsewhere is not the page.
+        self.scripted_browser_check("stop")
+
+    def test_the_readers_last_answer_and_its_closed_tab(self) -> None:
+        # Before the session ends the worker asks once more: a refusal or a
+        # check that came after the last answer is reported then, and the
+        # question touches nothing. Closing has its own short time, also after
+        # a command ran out of time, and says whether the browser confirmed
+        # that the tab is gone. A reader told to end by a signal stops where
+        # it is, still answers both, and closes its own tab when nobody asks.
+        self.scripted_browser_check("ending")
 
     def test_the_worker_accepts_every_browser_method_the_reader_may_name(self) -> None:
         # The reader names the browser method that failed, from a fixed list.

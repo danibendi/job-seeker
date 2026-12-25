@@ -21,12 +21,15 @@ MANAGED = {'mode': 'managed', 'country': 'zz', 'exitIp': '203.0.113.7'}
 
 
 @contextmanager
-def provider(mode, proxy=MANAGED, log=None):
+def provider(mode, proxy=MANAGED, log=None, session=None, usage=None):
     """A local stand-in for the provider.
 
     ``proxy`` is the connection report: a dict sent as JSON, an int sent as that
     HTTP status, or bytes sent as the raw body. ``log`` collects every request
     as (method, path); ``events`` keeps only allocations and stop requests.
+    ``session`` adds to what an allocation answers, for a test that points the
+    worker's reader at a local stand-in for the browser itself. ``usage`` is
+    what the provider reports the browser used, with its state.
     """
     events = []
     class Handler(BaseHTTPRequestHandler):
@@ -52,7 +55,8 @@ def provider(mode, proxy=MANAGED, log=None):
             elif mode == 'missing_id':
                 self.reply({})
             else:
-                self.reply({'id': 'session-123', 'status': 'active', 'cdpUrl': 'wss://synthetic.invalid/cdp'})
+                self.reply({'id': 'session-123', 'status': 'active', 'cdpUrl': 'wss://synthetic.invalid/cdp',
+                            **(session or {})})
 
         def do_PATCH(self):
             events.append('stop_requested')
@@ -73,7 +77,12 @@ def provider(mode, proxy=MANAGED, log=None):
                 else:
                     self.reply(proxy)
                 return
-            self.reply({'id': 'session-123', 'status': 'active' if mode == 'stop_pending' else 'stopped'})
+            if self.path.split('?')[0].endswith('/browsers'):
+                # The list of running browsers: none besides the one a test starts.
+                self.reply({'items': [], 'totalItems': 0})
+                return
+            self.reply({'id': 'session-123', 'status': 'active' if mode == 'stop_pending' else 'stopped',
+                        **(usage or {})})
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
