@@ -71,10 +71,12 @@ describe("other notifications", () => {
   it("describes CV changes, watchlist news and problems", () => {
     expect(tailoringNotification("t1", 3, { title: "Design Program Manager", company: "Northstar Loom Labs" })).toEqual({ category: "tailoring", title: "3 CV changes to review", body: "Design Program Manager at Northstar Loom Labs", url: "/cv?tailoring=t1" });
     expect(watchlistNotification("Northstar Loom Labs", "## Update\n- Found the **Design Program Manager** role.\n- Other")).toMatchObject({ title: "Watchlist: news at Northstar Loom Labs", body: "Found the Design Program Manager role." });
-    expect(failedTaskNotification("search", "Timed out after 20 minutes.\nStack trace")).toMatchObject({ category: "problem", title: "A search failed", body: "Timed out after 20 minutes.", url: "/activity?tab=tasks" });
-    expect(pausedWorkerNotification("Orbit", "usage_limit")).toMatchObject({ title: "Orbit is paused", body: "Usage limit reached. Resume it in Activity." });
-    expect(waitingTaskNotification("search", "", true).title).toBe("LinkedIn needs you to sign in again");
-    expect(waitingTaskNotification("question", "Which CV should I use?", false)).toMatchObject({ title: "A question needs you", body: "Which CV should I use?" });
+    expect(failedTaskNotification("search", "Timed out after 20 minutes.\nStack trace")).toMatchObject({ category: "problem", title: "A search failed", body: "Timed out after 20 minutes.", url: "/operator" });
+    expect(pausedWorkerNotification("Orbit", "usage_limit")).toMatchObject({ title: "Orbit is paused", body: "Usage limit reached. Resume it in Activity.", url: "/activity" });
+    expect(pausedWorkerNotification("Orbit", "login_required")).toMatchObject({ title: "Orbit is paused", body: "Its sign-in expired. Resume it in Operator.", url: "/operator" });
+    expect(waitingTaskNotification("search", "", true)).toMatchObject({ title: "LinkedIn needs you to sign in again", url: "/operator" });
+    expect(waitingTaskNotification("question", "Which CV should I use?", false)).toMatchObject({ title: "A question needs you", body: "Which CV should I use?", url: "/operator" });
+    expect(waitingTaskNotification("search", "", false)).toMatchObject({ title: "A search needs you", body: "Open Operator to continue it.", url: "/operator" });
     expect(failedTaskNotification("cv_tailor", "The CV to tailor no longer exists").title).toBe("CV changes could not be prepared");
   });
 
