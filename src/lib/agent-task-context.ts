@@ -80,14 +80,26 @@ const EARLIER_LINKEDIN_CHECKPOINT_KEYS = new Set(["linkedin_collection", "linked
  * A search checkpoint as a model sees it. When LinkedIn is not active for the
  * model and no LinkedIn stage is recorded for the current attempt, an earlier
  * attempt's `linkedin_collection` and `linkedin_collection_result` are left
- * out. Everything else stays, and so do those keys when the stage ran for this
- * attempt: the public stage that follows it needs them. Other kinds are unchanged.
+ * out, and so is every key of the app's own `_server` state whose name starts
+ * with `linkedin` (an empty `_server` is dropped). Everything else stays, and
+ * so does the whole checkpoint when the stage ran for this attempt: the public
+ * stage that follows it needs it. The stored checkpoint keeps every key, and a
+ * checkpoint the model saves cannot erase them (`mergeWorkerCheckpoint`).
+ * Other kinds are unchanged.
  */
 export function modelCheckpointView(task: TaskContextInput, checkpoint: Record<string, unknown>) {
   if (task.kind !== "search" || linkedinActiveForModel(task)) return checkpoint;
   if (plainRecord(checkpoint.linkedin_collection)?.attempt === task.attemptCount) return checkpoint;
-  if (![...EARLIER_LINKEDIN_CHECKPOINT_KEYS].some((key) => key in checkpoint)) return checkpoint;
-  return Object.fromEntries(Object.entries(checkpoint).filter(([key]) => !EARLIER_LINKEDIN_CHECKPOINT_KEYS.has(key)));
+  const server = plainRecord(checkpoint._server);
+  const serverLinkedin = server ? Object.keys(server).filter((key) => key.startsWith("linkedin")) : [];
+  if (![...EARLIER_LINKEDIN_CHECKPOINT_KEYS].some((key) => key in checkpoint) && serverLinkedin.length === 0) return checkpoint;
+  const view = Object.fromEntries(Object.entries(checkpoint).filter(([key]) => !EARLIER_LINKEDIN_CHECKPOINT_KEYS.has(key)));
+  if (server && serverLinkedin.length > 0) {
+    const kept = Object.fromEntries(Object.entries(server).filter(([key]) => !key.startsWith("linkedin")));
+    if (Object.keys(kept).length > 0) view._server = kept;
+    else delete view._server;
+  }
+  return view;
 }
 
 /** The task as a model sees it: its payload and checkpoint through the model views. */

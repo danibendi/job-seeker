@@ -52,6 +52,9 @@ ACTIVE = payload_with(
 # LinkedIn never asked for: the claim leaves the payload as it was queued.
 ABSENT = payload_with(["public"])
 # A LinkedIn stage recorded by an earlier attempt (these claims are on attempt 2).
+# The app's own bookkeeping from that attempt: two LinkedIn keys, and one unrelated key.
+LINKEDIN_SERVER = {"linkedinBrowserAttempts": [{"attempt": 1, "status": "stopped"}], "linkedinFailureRecovery": {"attempt": 1}}
+RECEIPTS = {"publicSourceReceipts": {"receipt-synthetic": {"http_status": 200}}}
 EARLIER_ATTEMPT = {
     "linkedin_collection": {"attempt": 1, "collected": True},
     "linkedin_collection_result": {"collection": {"pages": 2}},
@@ -134,6 +137,35 @@ class CodexPromptViewTest(unittest.TestCase):
         skipped = self.prompt(search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(stage_only)))
         absent = self.prompt(search_claim(copy.deepcopy(ABSENT)))
         self.assertEqual(skipped, absent)
+
+    def test_the_apps_linkedin_bookkeeping_follows_the_linkedin_stage(self) -> None:
+        checkpoint = {**copy.deepcopy(EARLIER_ATTEMPT), "_server": {**copy.deepcopy(LINKEDIN_SERVER), **RECEIPTS}}
+        # LinkedIn inactive, stage from an earlier attempt: only the linkedin… _server keys go.
+        claim = search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(checkpoint))
+        self.assertEqual(self.prompt(claim)[1]["checkpoint"], {"message": "Synthetic progress", "_server": RECEIPTS})
+        self.assertEqual(claim.task["checkpoint"], checkpoint)
+        # Nothing else left in _server: it is dropped from the view.
+        only_linkedin = search_claim(copy.deepcopy(SKIPPED), checkpoint={**copy.deepcopy(EARLIER_ATTEMPT), "_server": copy.deepcopy(LINKEDIN_SERVER)})
+        self.assertNotIn("_server", self.prompt(only_linkedin)[1]["checkpoint"])
+        # The stage ran in this attempt: the checkpoint, _server included, is shown whole.
+        current = {**checkpoint, "linkedin_collection": {"attempt": 2, "collected": True}}
+        self.assertEqual(self.prompt(search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(current)))[1]["checkpoint"], current)
+        # LinkedIn active for the model: shown whole.
+        self.assertEqual(self.prompt(search_claim(copy.deepcopy(ACTIVE), checkpoint=copy.deepcopy(checkpoint)))[1]["checkpoint"], checkpoint)
+        # A _server that is not a plain object is left alone.
+        odd = {**copy.deepcopy(EARLIER_ATTEMPT), "_server": ["linkedinBrowserAttempts"]}
+        self.assertEqual(self.prompt(search_claim(copy.deepcopy(SKIPPED), checkpoint=odd))[1]["checkpoint"]["_server"], ["linkedinBrowserAttempts"])
+
+    def test_skipped_linkedin_bookkeeping_looks_like_none(self) -> None:
+        stage = {key: value for key, value in EARLIER_ATTEMPT.items() if key != "message"}
+        cases = (
+            ({**stage, "_server": copy.deepcopy(LINKEDIN_SERVER)}, {}),
+            ({**stage, "_server": {**copy.deepcopy(LINKEDIN_SERVER), **RECEIPTS}}, {"_server": RECEIPTS}),
+        )
+        for skipped_checkpoint, absent_checkpoint in cases:
+            skipped = self.prompt(search_claim(copy.deepcopy(SKIPPED), checkpoint=copy.deepcopy(skipped_checkpoint)))
+            absent = self.prompt(search_claim(copy.deepcopy(ABSENT), checkpoint=copy.deepcopy(absent_checkpoint)))
+            self.assertEqual(skipped, absent)
 
     def test_other_kinds_are_unchanged(self) -> None:
         claim = TaskClaim(

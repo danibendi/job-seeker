@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cvVariants, requests, strategySections } from "../src/db/schema";
-import { LINKEDIN_INACTIVE_INSTRUCTION } from "../src/lib/agent-task-context";
+import { mergeWorkerCheckpoint } from "../src/lib/agent-task-contract";
+import { LINKEDIN_INACTIVE_INSTRUCTION, modelCheckpointView } from "../src/lib/agent-task-context";
 import { getTaskContext, getTaskContextSection, type TaskRow, type TaskTx } from "../src/lib/task-capabilities";
 
 vi.mock("@/lib/linkedin-store", () => ({ linkedinPolicy: vi.fn(async () => ({ policyHash: "a".repeat(64), settings: {}, effectivePolicy: {} })) }));
@@ -11,7 +12,11 @@ const requestId = "55555555-5555-4555-8555-555555555555";
 type Scenario = { name: string; task: Record<string, unknown>; request: Record<string, unknown>; checkpoint?: Record<string, unknown>; active: string[]; linkedinForModel: boolean; linkedinCheckpointForModel: boolean };
 
 // A LinkedIn stage recorded by an earlier attempt (this task is on attempt 2).
-const earlierAttempt = { linkedin_collection: { attempt: 1, collected: true }, linkedin_collection_result: { collection: { pages: 2 } }, message: "Synthetic progress" };
+const linkedinStage = { linkedin_collection: { attempt: 1, collected: true }, linkedin_collection_result: { collection: { pages: 2 } } };
+// The app's own bookkeeping from that attempt: two LinkedIn keys and one unrelated key.
+const linkedinServer = { linkedinBrowserAttempts: [{ attempt: 1, status: "stopped" }], linkedinFailureRecovery: { attempt: 1 } };
+const receipts = { publicSourceReceipts: { "receipt-synthetic": { http_status: 200 } } };
+const earlierAttempt = { ...linkedinStage, _server: { ...linkedinServer, ...receipts }, message: "Synthetic progress" };
 
 function searchPayload(sources: string[], extra: Record<string, unknown> = {}) {
   return { candidateId: "candidate-synthetic", sources: [...sources], budgets: { maxPages: 10 }, execution: { executor: "codex", sources: [...sources], maxPages: 10 }, ...extra };
@@ -39,7 +44,7 @@ const scenarios: Scenario[] = [
   {
     name: "LinkedIn already read by the worker's fixed code",
     task: searchPayload(["linkedin", "public"], { requestedSources: ["linkedin", "public"], linkedinPace: { synthetic: true }, linkedinAccount: { expectedName: "Synthetic Owner", connectedAt: "2030-01-01T00:00:00.000Z" } }),
-    checkpoint: { linkedin_collection: { attempt: 2, collected: true }, linkedin_collection_result: { collection: { pages: 2 } }, public_search_remaining_budget: { remaining: { maxPages: 8 } } },
+    checkpoint: { linkedin_collection: { attempt: 2, collected: true }, linkedin_collection_result: { collection: { pages: 2 } }, public_search_remaining_budget: { remaining: { maxPages: 8 } }, _server: { linkedinBrowserAttempts: [{ attempt: 2, status: "stopped" }], ...receipts } },
     request: searchPayload(["linkedin", "public"]),
     active: ["public"],
     linkedinForModel: false,
@@ -97,8 +102,15 @@ function expectModelView(view: { task: { payload: ModelPayload; checkpoint: Reco
   for (const key of ["linkedin_collection", "linkedin_collection_result"].filter((name) => name in checkpoint)) {
     expect(key in view.task.checkpoint).toBe(scenario.linkedinCheckpointForModel);
   }
-  for (const key of Object.keys(checkpoint).filter((name) => !name.startsWith("linkedin_collection"))) {
+  for (const key of Object.keys(checkpoint).filter((name) => !name.startsWith("linkedin_collection") && name !== "_server")) {
     expect(view.task.checkpoint[key]).toEqual(checkpoint[key]);
+  }
+  // The app's _server state loses only its linkedin… keys, and only when the LinkedIn stage is hidden.
+  const server = checkpoint._server as Record<string, unknown> | undefined;
+  if (server) {
+    const seen = view.task.checkpoint._server as Record<string, unknown>;
+    if (scenario.linkedinCheckpointForModel) expect(seen).toEqual(server);
+    else expect(seen).toEqual(Object.fromEntries(Object.entries(server).filter(([key]) => !key.startsWith("linkedin"))));
   }
   const instructions = view.instructions.join("\n");
   if (scenario.linkedinForModel) {
@@ -148,14 +160,38 @@ describe("task context as a model sees it", () => {
     expect(task.checkpoint).toEqual(scenario.checkpoint ?? {});
   });
 
-  it("gives a skipped and an unrequested LinkedIn the same model view", async () => {
-    // Only an earlier attempt's LinkedIn stage in the checkpoint, which the model view hides.
-    const { message: _message, ...linkedinOnly } = earlierAttempt;
-    void _message;
-    const [skipped, absent] = [{ ...scenarios[0], checkpoint: linkedinOnly }, scenarios[3]];
-    const skippedContext = await getTaskContext(taskRow(skipped), database(skipped.request)) as Record<string, unknown>;
-    const absentContext = await getTaskContext(taskRow(absent), database(absent.request)) as Record<string, unknown>;
+  it.each([
+    { name: "only an earlier LinkedIn stage", skipped: linkedinStage, absent: {} },
+    { name: "an earlier LinkedIn stage and the app's LinkedIn bookkeeping", skipped: { ...linkedinStage, _server: linkedinServer }, absent: {} },
+    { name: "LinkedIn bookkeeping beside other app state", skipped: { ...linkedinStage, _server: { ...linkedinServer, ...receipts } }, absent: { _server: receipts } },
+  ])("gives a skipped and an unrequested LinkedIn the same model view: $name", async ({ skipped: skippedCheckpoint, absent: absentCheckpoint }) => {
+    const [skipped, absent] = [{ ...scenarios[0], checkpoint: skippedCheckpoint }, { ...scenarios[3], checkpoint: absentCheckpoint }];
     const comparable = (context: Record<string, unknown>) => ({ ...context, serverNowUtc: null });
-    expect(comparable(skippedContext)).toEqual(comparable(absentContext));
+    const skippedTx = database(skipped.request);
+    const absentTx = database(absent.request);
+    expect(comparable(await getTaskContext(taskRow(skipped), skippedTx) as Record<string, unknown>))
+      .toEqual(comparable(await getTaskContext(taskRow(absent), absentTx) as Record<string, unknown>));
+    // The same holds in the paged context's task section.
+    const big = "Synthetic CV line. ".repeat(6_000);
+    const [skippedBig, absentBig] = [database(skipped.request, big), database(absent.request, big)];
+    const skippedManifest = await getTaskContext(taskRow(skipped), skippedBig) as unknown as { context_version: string };
+    const absentManifest = await getTaskContext(taskRow(absent), absentBig) as unknown as { context_version: string };
+    expect(await readSection(taskRow(skipped), skippedBig, skippedManifest.context_version, "task"))
+      .toEqual(await readSection(taskRow(absent), absentBig, absentManifest.context_version, "task"));
+  });
+
+  it("keeps the hidden keys in what is stored when a model saves a checkpoint from its view", () => {
+    const task = taskRow(scenarios[0]);
+    const view = modelCheckpointView(task, task.checkpoint);
+    expect(view).not.toHaveProperty("linkedin_collection");
+    expect(view._server).toEqual(receipts);
+    const stored = mergeWorkerCheckpoint(task.checkpoint, { ...view, message: "Saved by the model" });
+    expect(stored).toEqual({ ...earlierAttempt, message: "Saved by the model" });
+  });
+
+  it("drops an emptied _server from the view and leaves one that is not a plain object alone", () => {
+    const task = taskRow(scenarios[0]);
+    expect(modelCheckpointView(task, { ...linkedinStage, _server: linkedinServer })).toEqual({});
+    expect(modelCheckpointView(task, { ...linkedinStage, _server: ["linkedinBrowserAttempts"] })).toEqual({ _server: ["linkedinBrowserAttempts"] });
   });
 });

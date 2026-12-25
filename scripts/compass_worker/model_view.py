@@ -82,9 +82,11 @@ def model_checkpoint(task: Mapping[str, Any]) -> Any:
 
     When LinkedIn is not active for the model and no LinkedIn stage is recorded
     for the current attempt, an earlier attempt's ``linkedin_collection`` and
-    ``linkedin_collection_result`` are left out. Everything else stays, and so
-    do those keys when the stage ran for this attempt: the public stage that
-    follows it needs them.
+    ``linkedin_collection_result`` are left out, and so is every key of the
+    app's own ``_server`` state whose name starts with ``linkedin`` (an empty
+    ``_server`` is dropped). Everything else stays, and so does the whole
+    checkpoint when the stage ran for this attempt: the public stage that
+    follows it needs it.
     """
     checkpoint = task.get("checkpoint")
     if task.get("kind") != "search" or not isinstance(checkpoint, dict) or linkedin_active_for_model(task):
@@ -92,7 +94,15 @@ def model_checkpoint(task: Mapping[str, Any]) -> Any:
     stage = checkpoint.get("linkedin_collection")
     if isinstance(stage, dict) and stage.get("attempt") == _attempt(task):
         return checkpoint
-    return {key: value for key, value in checkpoint.items() if key not in _EARLIER_LINKEDIN_CHECKPOINT_KEYS}
+    view = {key: value for key, value in checkpoint.items() if key not in _EARLIER_LINKEDIN_CHECKPOINT_KEYS}
+    server = checkpoint.get("_server")
+    if isinstance(server, dict) and any(key.startswith("linkedin") for key in server):
+        kept = {key: value for key, value in server.items() if not key.startswith("linkedin")}
+        if kept:
+            view["_server"] = kept
+        else:
+            view.pop("_server", None)
+    return view
 
 
 __all__ = [
