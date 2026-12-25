@@ -40,7 +40,9 @@ export function supportedExecutor(value: string | null | undefined, allowed: rea
  * The only source list the direct model API's worker runs: public search and
  * nothing else. This mirrors the worker's own rule
  * (`scripts/compass_worker/api.py`: a list whose set is exactly `{"public"}`),
- * so the app never queues or assigns a search that worker would refuse.
+ * so Setup, queueing a new search and Assign never give it a search it would
+ * refuse. A claim does not check this: a search that reaches the API another
+ * way (queued before this rule, then retried) is stopped by the worker's refusal.
  */
 export function isPublicOnlySources(sources: unknown) {
   return Array.isArray(sources) && sources.length > 0 && sources.every((source) => source === "public");
