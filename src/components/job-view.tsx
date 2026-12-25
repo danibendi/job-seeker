@@ -14,7 +14,7 @@ import { addNote, bringBackJob } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE, roleTailoringState } from "@/lib/cv-tailoring";
 import type { getJobDetail } from "@/lib/data";
 import { daysAgo, fitBand, formatDate, formatShortDate, formatTime, formatWeekday, humanize, initials, scoreTone, shortSource, workModeLabel } from "@/lib/format";
-import { JOB_STATUS_LABELS } from "@/lib/job-workflow";
+import { savedForLaterAfterMoves, stageLabel } from "@/lib/job-workflow";
 import { DEFAULT_TIME_ZONE } from "@/lib/time";
 import { inPostingCheckScope, isPostingMoved, postingDayLabel, postingMoveExplanation, postingNotice } from "@/lib/posting-status";
 
@@ -48,6 +48,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
   const zone = timeZone ?? DEFAULT_TIME_ZONE;
   const assistant = data.workspace.assistantLabel;
   const moved = isPostingMoved(job);
+  const closed = ["rejected", "withdrawn", "archived", "irrelevant"].includes(job.status);
   const moveExplanation = postingMoveExplanation(job, now, zone, assistant);
   const posting = postingNotice(job, now, zone);
   const broughtBack = job.postingBroughtBackAt && inPostingCheckScope(job) ? `Brought back ${postingDayLabel(job.postingBroughtBackAt, now, zone)}. ${assistant} will not move it again.` : null;
@@ -60,8 +61,9 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
     { k: "Posting", v: posting?.text ?? null, warn: posting?.warn },
     { k: "Best CV", v: data.cv?.name ?? null },
   ].filter((fact) => fact.v);
+  const savedAfterMove = savedForLaterAfterMoves(data.history, data.activity, Boolean(job.triagedAt));
   const timeline = [
-    ...data.history.map((item) => ({ id: item.id, date: item.createdAt, text: item.note && Object.hasOwn(TRIAGE_NOTES, item.note) ? TRIAGE_NOTES[item.note] : item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${JOB_STATUS_LABELS[item.toStatus]}${item.note ? ` · ${item.note}` : ""}` })),
+    ...data.history.map((item, index) => ({ id: item.id, date: item.createdAt, text: item.note && Object.hasOwn(TRIAGE_NOTES, item.note) ? TRIAGE_NOTES[item.note] : item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${stageLabel(item.toStatus, savedAfterMove[index])}${item.note ? ` · ${item.note}` : ""}` })),
     ...data.activity.filter((item) => item.type !== "status_changed" && item.type !== "request_created").map((item) => ({ id: item.id, date: item.createdAt, text: item.type === "note_added" ? String(item.payload?.note ?? item.message) : item.message })),
   ].sort((a, b) => +new Date(b.date) - +new Date(a.date));
   const suggestions = [
@@ -86,8 +88,8 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
         <Score value={job.fitScore} size="lg" />
       </div>
       <div className="cluster" style={{ marginTop: 12 }}>
-        <span className={`pill ${["rejected", "withdrawn", "archived", "irrelevant"].includes(job.status) ? "" : job.status === "offer" ? "good" : "brand"}`}>{moved ? "Closed" : JOB_STATUS_LABELS[job.status]}</span>
-        {job.fitScore != null && <span className={`pill ${tone === "low" ? "" : tone}`}>{fitBand(job.fitScore)}</span>}
+        <span className={`pill ${closed ? "" : job.status === "offer" ? "good" : "brand"}`}>{moved ? "Closed" : stageLabel(job.status, job.triagedAt)}</span>
+        {job.fitScore != null && !closed && !moved && <span className={`pill ${tone === "low" ? "" : tone}`}>{fitBand(job.fitScore)}</span>}
         {job.workMode && <span className="pill outline">{workModeLabel(job.workMode)}</span>}
         {company.tier === "a" && <span className="pill night">Priority</span>}
         {job.analysisStatus !== "complete" && <span className="pill warn">{job.analysisStatus === "failed" ? "Analysis failed" : "Analysis pending"}</span>}

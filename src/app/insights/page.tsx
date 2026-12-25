@@ -20,6 +20,7 @@ export default async function InsightsPage() {
   return <>
     <AppBar title="Insights" back="/more" />
     {!weeks.length && !data.funnel.length && !data.reasons.length && !data.rejectionReasons.length ? <EmptyState title="Nothing to show yet" /> : <>
+      <div className="overline" style={{ marginBottom: 8 }}>In each stage now</div>
       <div className="stat-grid funnel">{funnel.map((item) => <div className="stat" key={item.status}><div className="value">{item.count}</div><div className="label">{JOB_STATUS_LABELS[item.status]}</div></div>)}</div>
 
       {weeks.length > 0 && <section className="section card card-pad">

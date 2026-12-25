@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SEARCH_SETTINGS, cutText, effectiveSearchPolicy, normalizeLocations, normalizeRemote, normalizeRemoteSearchLocations, normalizeSchedule, parseList, scheduleSummary, searchFormValues, uniqueTokens } from "../src/lib/settings";
+import { DEFAULT_SEARCH_SETTINGS, cutText, effectiveSearchPolicy, generalSettingsMessage, normalizeLocations, normalizeRemote, normalizeRemoteSearchLocations, normalizeSchedule, parseList, scheduleSummary, searchFormValues, uniqueTokens } from "../src/lib/settings";
 
 describe("settings", () => {
   it("parses comma, semicolon, and newline separated lists without duplicates", () => {
@@ -101,4 +101,23 @@ describe("settings", () => {
     });
   });
 
+});
+
+describe("general settings message", () => {
+  const before = { timeZone: "Europe/London", followUpDays: 7, target: { applicationsTarget: 3, conversationsTarget: 2 } };
+  const same = { timeZone: "Europe/London", followUpDays: 7, applicationsTarget: 3, conversationsTarget: 2 };
+
+  it("names only what the save changed", () => {
+    expect(generalSettingsMessage(before, { ...same, applicationsTarget: 5 })).toBe("Updated the weekly goals.");
+    expect(generalSettingsMessage(before, { ...same, conversationsTarget: 4 })).toBe("Updated the weekly goals.");
+    expect(generalSettingsMessage(before, { ...same, timeZone: "Europe/Prague" })).toBe("Updated the time zone.");
+    expect(generalSettingsMessage(before, { ...same, followUpDays: 10 })).toBe("Updated the follow-up days.");
+    expect(generalSettingsMessage(before, { ...same, applicationsTarget: 5, timeZone: "Europe/Prague" })).toBe("Updated the weekly goals and the time zone.");
+    expect(generalSettingsMessage(before, { timeZone: "Europe/Prague", followUpDays: 10, applicationsTarget: 5, conversationsTarget: 2 })).toBe("Updated the weekly goals, the time zone and the follow-up days.");
+  });
+
+  it("says it saved when nothing changed, and counts a first weekly goal as a change", () => {
+    expect(generalSettingsMessage(before, same)).toBe("Saved general settings.");
+    expect(generalSettingsMessage({ ...before, target: null }, same)).toBe("Updated the weekly goals.");
+  });
 });
