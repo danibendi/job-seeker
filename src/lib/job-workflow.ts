@@ -67,6 +67,32 @@ export function moveMessage(from: { status: JobStatus; triaged: Date | string | 
   return `Moved role from ${stageLabel(from.status, from.triaged)} to ${stageLabel(to.status, to.triaged)}.`;
 }
 
+type HistoryMove = { createdAt: Date | string; fromTriaged: boolean | null };
+type ActivityLine = { type: string; createdAt: Date | string; payload: Record<string, unknown> | null };
+
+/**
+ * Whether each move in a role's history (newest first, as it is loaded) left the role saved for later.
+ * A move records only the bucket the role came from, so the one it went to is read from what happened
+ * next: the first later switch between To review and Saved for later (those write an activity line and
+ * no history entry), else the bucket the next move started from, else the role as it is now.
+ */
+export function savedForLaterAfterMoves(history: HistoryMove[], activity: ActivityLine[], savedNow: boolean) {
+  // Both kinds of switch only ever flip the bucket, so each tells what the role was just before it.
+  const switches = activity.flatMap((line) => {
+    if (line.type === "triage_changed" && typeof line.payload?.saved_for_later === "boolean") return [{ at: +new Date(line.createdAt), before: !line.payload.saved_for_later }];
+    // "Later" from the review card: only a role still to review can get it.
+    if (line.type === "feedback_added" && line.payload?.verdict === "maybe") return [{ at: +new Date(line.createdAt), before: false }];
+    return [];
+  }).sort((a, b) => a.at - b.at);
+  return history.map((move, index) => {
+    const next = index ? history[index - 1] : null;
+    const from = +new Date(move.createdAt);
+    const until = next ? +new Date(next.createdAt) : Infinity;
+    const first = switches.find((item) => item.at > from && item.at < until);
+    return first ? first.before : next ? Boolean(next.fromTriaged) : savedNow;
+  });
+}
+
 const STAGE_CODES = new RegExp(`\\b(${[...JOB_STATUSES].sort((a, b) => b.length - a.length).join("|")})\\b`, "g");
 const OLD_MOVE_LINE = /^(Moved role (from \w+ )?to \w+\.|Undid the move to \w+\.)$/;
 

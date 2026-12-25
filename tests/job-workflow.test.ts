@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { availableJobTransitions, canReachDestination, canTransitionJob, isJobDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, moveMessage, plainStageNames, quickAdvanceStatus, resolveJobDestination, stageLabel } from "../src/lib/job-workflow";
+import { availableJobTransitions, canReachDestination, canTransitionJob, isJobDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, moveMessage, plainStageNames, quickAdvanceStatus, resolveJobDestination, savedForLaterAfterMoves, stageLabel } from "../src/lib/job-workflow";
 
 describe("job workflow", () => {
   it("never quick-advances terminal or offer states", () => {
@@ -68,5 +68,35 @@ describe("job workflow", () => {
     expect(plainStageNames("Moved role from Saved for later to Shortlisted.")).toBe("Moved role from Saved for later to Shortlisted.");
     expect(plainStageNames("Moved role from Applied to Offer.")).toBe("Moved role from Applied to Offer.");
     expect(plainStageNames("Asked whether the offer applied to remote staff.")).toBe("Asked whether the offer applied to remote staff.");
+  });
+
+  describe("where each move in a role's history left it", () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 0, 5, 9, minute));
+    const move = (minute: number, fromTriaged: boolean | null) => ({ createdAt: at(minute), fromTriaged });
+    const switched = (minute: number, savedForLater: boolean) => ({ type: "triage_changed", createdAt: at(minute), payload: { saved_for_later: savedForLater } });
+    const later = (minute: number) => ({ type: "feedback_added", createdAt: at(minute), payload: { verdict: "maybe", resulting_status: "sourced" } });
+
+    it("reads the newest move from the role as it is now, and older ones from where the next move started", () => {
+      expect(savedForLaterAfterMoves([move(30, true), move(20, false), move(10, null)], [], true)).toEqual([true, true, false]);
+      expect(savedForLaterAfterMoves([move(10, null)], [], false)).toEqual([false]);
+    });
+
+    it("keeps a move to To review as it was when the role is saved for later afterwards", () => {
+      // Shortlisted → To review at :20, then Saved for later from the Board at :25.
+      expect(savedForLaterAfterMoves([move(20, false), move(10, false)], [switched(25, true)], true)).toEqual([false, false]);
+      // The same with "Later" on the review card, and a Shortlist after it whose row says it came from Saved for later.
+      expect(savedForLaterAfterMoves([move(30, true), move(20, false), move(10, false)], [later(25)], true)).toEqual([true, false, false]);
+    });
+
+    it("keeps a move to Saved for later as it was when the role is returned to review afterwards", () => {
+      expect(savedForLaterAfterMoves([move(20, false), move(10, false)], [switched(25, false)], false)).toEqual([true, false]);
+      // Two switches after one move: the first one tells where the move went.
+      expect(savedForLaterAfterMoves([move(10, null)], [switched(15, false), switched(12, true)], false)).toEqual([false]);
+    });
+
+    it("looks only at switches between a move and the next one, and ignores other activity", () => {
+      const activity = [switched(5, true), switched(35, false), { type: "feedback_added", createdAt: at(15), payload: { verdict: "relevant" } }, { type: "note_added", createdAt: at(16), payload: { note: "Called them" } }, { type: "triage_changed", createdAt: at(17), payload: null }];
+      expect(savedForLaterAfterMoves([move(30, true), move(20, true), move(10, null)], activity, false)).toEqual([true, true, true]);
+    });
   });
 });
