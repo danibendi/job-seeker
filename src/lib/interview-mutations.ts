@@ -154,6 +154,7 @@ async function synchronizeStatus(
     note: `Automatically synchronized from ${stage.replaceAll("_", " ")} interview`,
     fromTriaged: Boolean(before?.triagedAt),
     actor,
+    createdAt: now,
   });
   return { from_status: currentStatus, to_status: nextStatus };
 }

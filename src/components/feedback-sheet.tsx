@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { addFeedback, addPassReasons } from "@/lib/actions";
 import { FEEDBACK_REASONS } from "@/db/schema";
 import { Sheet } from "@/components/sheet";
@@ -25,6 +25,16 @@ export const VERDICT_COPY: Record<Verdict, { title: string; sub: (assistant: str
   irrelevant: { title: "Pass on this role?", sub: reasonsUse, confirm: "Pass" },
 };
 
+/**
+ * Keeps a sheet open while its save is on the way: Cancel, Escape, Close and the backdrop do nothing until the answer arrives.
+ * Otherwise the sheet could be dismissed and opened for another role, and the first save's answer would close that one and drop what was typed.
+ */
+function useCloseUnlessSaving(onClose: () => void) {
+  const saving = useRef(false);
+  const close = useCallback(() => { if (!saving.current) onClose(); }, [onClose]);
+  return { saving, close };
+}
+
 function ReasonFields({ assistant }: { assistant: string }) {
   return <>
     <div className="cluster">{FEEDBACK_REASONS.map((reason) => <label className="chip-toggle" key={reason}><input type="checkbox" name="reasons" value={reason} /><span>{REASON_LABELS[reason]}</span></label>)}</div>
@@ -36,11 +46,12 @@ function ReasonFields({ assistant }: { assistant: string }) {
 export function FeedbackSheet({ jobId, verdict, assistantLabel, onClose, onDone }: { jobId: string; verdict: Verdict | null; assistantLabel?: string; onClose: () => void; onDone?: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const { saving, close } = useCloseUnlessSaving(onClose);
   const copy = verdict ? VERDICT_COPY[verdict] : null;
   const assistant = assistantLabel?.trim() || "your assistant";
 
   async function submit(form: FormData) {
-    setPending(true); setError("");
+    saving.current = true; setPending(true); setError("");
     try {
       // Null: another tab or the assistant moved the role first, so nothing was saved.
       if (!await addFeedback(form)) {
@@ -52,17 +63,17 @@ export function FeedbackSheet({ jobId, verdict, assistantLabel, onClose, onDone 
     } catch {
       setError("That did not save. Try again.");
     } finally {
-      setPending(false);
+      saving.current = false; setPending(false);
     }
   }
 
-  return <Sheet open={Boolean(verdict)} onClose={onClose} title={copy?.title ?? ""} subtitle={copy?.sub(assistant)} initialFocus='input[type="checkbox"]'>
+  return <Sheet open={Boolean(verdict)} onClose={close} title={copy?.title ?? ""} subtitle={copy?.sub(assistant)} initialFocus='input[type="checkbox"]'>
     {verdict && <form action={submit}>
       <input type="hidden" name="jobId" value={jobId} />
       <input type="hidden" name="verdict" value={verdict} />
       <ReasonFields assistant={assistant} />
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="sheet-actions"><Button className="btn-secondary" type="button" onClick={onClose}>Cancel</Button><Button className={verdict === "irrelevant" ? "btn-night" : "btn-primary"} disabled={pending}>{pending ? "Saving…" : copy?.confirm}</Button></div>
+      <div className="sheet-actions"><Button className="btn-secondary" type="button" disabled={pending} onClick={close}>Cancel</Button><Button className={verdict === "irrelevant" ? "btn-night" : "btn-primary"} disabled={pending}>{pending ? "Saving…" : copy?.confirm}</Button></div>
     </form>}
   </Sheet>;
 }
@@ -76,10 +87,11 @@ export function PassReasonSheet({ pass, assistantLabel, onClose, onSaved }: {
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const { saving, close } = useCloseUnlessSaving(onClose);
   const assistant = assistantLabel?.trim() || "your assistant";
 
   async function submit(form: FormData) {
-    setPending(true); setError("");
+    saving.current = true; setPending(true); setError("");
     try {
       const { reasons } = await addPassReasons(form);
       onSaved(reasons, Boolean(form.get("note")?.toString().trim()));
@@ -87,17 +99,17 @@ export function PassReasonSheet({ pass, assistantLabel, onClose, onSaved }: {
     } catch {
       setError("That did not save. Try again.");
     } finally {
-      setPending(false);
+      saving.current = false; setPending(false);
     }
   }
 
-  return <Sheet open={Boolean(pass)} onClose={onClose} title="What put you off?" subtitle={reasonsUse(assistant)} initialFocus='input[type="checkbox"]'>
+  return <Sheet open={Boolean(pass)} onClose={close} title="What put you off?" subtitle={reasonsUse(assistant)} initialFocus='input[type="checkbox"]'>
     {pass && <form action={submit} aria-label={`Reasons for passing on ${pass.title}`}>
       <input type="hidden" name="jobId" value={pass.jobId} />
       <input type="hidden" name="feedbackId" value={pass.feedbackId} />
       <ReasonFields assistant={assistant} />
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="sheet-actions"><Button className="btn-secondary" type="button" onClick={onClose}>Cancel</Button><Button className="btn-primary" disabled={pending}>{pending ? "Saving…" : "Save"}</Button></div>
+      <div className="sheet-actions"><Button className="btn-secondary" type="button" disabled={pending} onClick={close}>Cancel</Button><Button className="btn-primary" disabled={pending}>{pending ? "Saving…" : "Save"}</Button></div>
     </form>}
   </Sheet>;
 }

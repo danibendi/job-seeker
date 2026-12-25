@@ -314,7 +314,7 @@ export async function moveJob(form: FormData) {
     }
     if (!canTransitionJob(current.status, toStatus)) throw new Error(`Cannot move a job from ${current.status} to ${toStatus}. Available: ${availableJobTransitions(current.status).join(", ") || "none"}`);
     await tx.update(jobs).set({ status: toStatus, statusChangedAt: now, ...(toStatus === "sourced" ? { triagedAt: triaged ? now : null } : {}) }).where(eq(jobs.id, jobId));
-    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus, note, fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus, note, fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     const payload: Record<string, unknown> = { job_id: jobId, from_status: current.status, to_status: toStatus, note };
     if (toStatus === "sourced") payload.saved_for_later = triaged;
     if (toStatus === "applied") {
@@ -339,7 +339,7 @@ export async function undoLastJobMove(form: FormData) {
     // Put the job back in the bucket it came from: rows written before the flag existed leave the triage state alone.
     const triage = latest.fromTriaged == null ? {} : { triagedAt: latest.fromTriaged ? current.triagedAt ?? now : null };
     await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage }).where(eq(jobs.id, jobId));
-    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: latest.fromStatus, note: "Undid the previous status move", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+    await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: latest.fromStatus, note: "Undid the previous status move", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: latest.fromStatus, undo: true }, `Undid the move to ${current.status}.`, jobId);
   });
   revalidatePath("/");
@@ -676,13 +676,15 @@ export async function recordRejection(form: FormData) {
   await getDb().transaction(async (tx) => {
     const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, jobId)).limit(1).for("update");
     if (!current) throw new Error("Job not found");
+    // Read the clock once the role's row is locked: a history entry dated by the transaction's start could sort before a move that finished first.
+    const now = new Date();
     await tx.insert(rejections).values({ jobId, occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded }).onConflictDoUpdate({
       target: rejections.jobId,
-      set: { occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded, updatedAt: new Date() },
+      set: { occurredAt, stage, reasonCategory, reasonDetail, learningMd, responseNeeded, updatedAt: now },
     });
     if (current.status !== "rejected") {
       await tx.update(jobs).set({ status: "rejected", statusChangedAt: occurredAt }).where(eq(jobs.id, jobId));
-      await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: "rejected", note: reasonDetail || "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "owner" });
+      await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: "rejected", note: reasonDetail || "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
     }
     await emitOwnerEvent(tx, "rejection_recorded", { job_id: jobId, occurred_at: occurredAt.toISOString(), stage, reason_category: reasonCategory, reason_detail: reasonDetail, learning_md: learningMd, response_needed: responseNeeded }, "Recorded a rejection and its learning.", jobId);
   });
