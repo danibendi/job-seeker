@@ -1,5 +1,5 @@
 {
-  "id": "a3dec9ad-bb51-4e6e-9bb9-d3717861444c",
+  "id": "c8574bb8-649b-44de-af66-45ad4adde9a1",
   "prevId": "199b4737-55e0-4c1f-94a7-58adf6528ba3",
   "version": "7",
   "dialect": "postgresql",
@@ -1684,6 +1684,52 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.job_posting_opens": {
+      "name": "job_posting_opens",
+      "schema": "",
+      "columns": {
+        "job_id": {
+          "name": "job_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "opened_at": {
+          "name": "opened_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "job_posting_opens_job_id_jobs_id_fk": {
+          "name": "job_posting_opens_job_id_jobs_id_fk",
+          "tableFrom": "job_posting_opens",
+          "tableTo": "jobs",
+          "columnsFrom": [
+            "job_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.job_status_history": {
       "name": "job_status_history",
       "schema": "",
@@ -2072,114 +2118,6 @@
       },
       "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.linkedin_connection": {
-      "name": "linkedin_connection",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "varchar(40)",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "'owner'"
-        },
-        "status": {
-          "name": "status",
-          "type": "varchar(20)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'not_connected'"
-        },
-        "account_name": {
-          "name": "account_name",
-          "type": "varchar(200)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "connected_at": {
-          "name": "connected_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signed_out_at": {
-          "name": "signed_out_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_task_id": {
-          "name": "signin_task_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_live_url": {
-          "name": "signin_live_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_ready_at": {
-          "name": "signin_ready_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_expires_at": {
-          "name": "signin_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_outcome": {
-          "name": "signin_outcome",
-          "type": "varchar(20)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_ended_at": {
-          "name": "signin_ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signin_cleanup_until": {
-          "name": "signin_cleanup_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "linkedin_connection_signin_task_id_agent_tasks_id_fk": {
-          "name": "linkedin_connection_signin_task_id_agent_tasks_id_fk",
-          "tableFrom": "linkedin_connection",
-          "tableTo": "agent_tasks",
-          "columnsFrom": [
-            "signin_task_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -4107,8 +4045,7 @@
         "search",
         "question",
         "linkedin_evaluate",
-        "cv_tailor",
-        "linkedin_signin"
+        "cv_tailor"
       ]
     },
     "public.agent_task_status": {

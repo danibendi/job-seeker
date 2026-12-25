@@ -66,6 +66,31 @@ An independent browser pass confirmed the pause, hold, resume and single complet
 
 Not tested: unattended operation and whether it fits the ChatGPT subscription terms, a real usage-limit response from the provider, an expired sign-in, LinkedIn collection, and a worker installed on a separate host.
 
+## Watchlist sites, 2 December 2026
+
+An attended run on the [fictional demo](../examples/demo/README.md) checked that each search reads the due Watchlist sites and reports on each. The app ran as a Next.js development server against a new local PostgreSQL 18 database, behind a private HTTPS address; a production build ran the protocol harness and the tour capture against separate disposable databases. Searches ran through the queued worker with Codex CLI 0.171.0, GPT-6.2 Sol at medium effort, signed in with a ChatGPT subscription; every model call below is real. Schedules and notifications stayed off. The Watchlist held real public career sites; their roles were screened against the fictional candidate. Browser checks used Chromium through Playwright at 390 × 844.
+
+| Flow | Result |
+| --- | --- |
+| Prerequisite: **Search now** with the public source, before this change | Saved a live London service-design role (81 s, 8 web searches, 1 server verification, 1 save). An earlier attempt saved nothing. |
+| Full list: a Greenhouse board (64 roles) | The worker step read the board's list itself: 64 open roles, the same count as the board's own list at that moment. Codex screened all 64 and recorded each decision (33 s); none fit the fictional profile. |
+| Only new: that check moved back a day and one recorded role deleted | The row said "1 new since yesterday"; the role was screened. |
+| Careers page linking to Ashby | The app found the Ashby board on the careers page and read it in full: 31 roles, as on the board. |
+| Careers page on another system | The first run showed that Codex's page reader gave role titles without their links, and the assistant reported the page as unreadable. Roles may now be reported without a link; the rerun recorded 39 roles "read by Orbit · may miss roles" with the assistant's note, and screened all 39. |
+| Address that does not exist | Recorded by the app as "The site's address was not found" without the assistant; the other due sites were checked in the same search. |
+| Not due: a weekly site checked two days earlier | Not frozen into the search and not checked again. |
+| Too many new roles | A 129-role first check: 80 roles screened, 49 waited and were screened by the next search. |
+| A role already saved by web search | A 95-role board held a London role the web search had saved earlier. The app linked it to that job as saved; no job was saved twice (12 jobs, no repeated link or company/title/place key). |
+| Web search unchanged: Watchlist sites off, public search on | Saved two live London roles (141 s, 13 web searches, 3 verifications, 2 saves). No Watchlist check was recorded and the result carried no Watchlist coverage. |
+
+A live Ashby job page passed the server's vacancy verification through the posting in its data block; the previous code refused the same page as too small. The protocol harness passed all 82 checks on a fresh database, including the worker step, guard-refused and unresolvable addresses (which appear nowhere in the model's task data), assistant reports, saved-decision rules and the derived coverage; one check fetches the reserved `example.com` page. The migration applied twice to a fresh database, which stayed neutral with Watchlist sites off, and to the populated demo database. 180 TypeScript and 195 Python tests, type checking, lint (no errors) and the production build passed. A last real search on the final code screened 26 waiting roles and recorded five unreachable sites without the assistant.
+
+At 390 px over the private HTTPS address, every Watchlist state rendered without page errors or horizontal overflow: a first check with roles still to look at, new since yesterday, nothing new, read by the assistant, could not check, not checked yet, and the line shown while Watchlist sites is off. A saved role's link opened its job.
+
+Three independent review rounds by GPT-6.2 Sol found eleven, six and eight issues, and a CodeRabbit review eight more; all were fixed: among them site addresses that reached the model's task data (searches now carry only site IDs), a context section that older direct-API workers rejected, malformed board addresses, saved decisions that could name an unrelated job, partial list reads counted as complete, retries that kept an earlier failure, and the direct model API accepting Watchlist searches it cannot run (it is now refused in settings and when a search is queued).
+
+Not tested: Hermes and the direct API with Watchlist sites, a scheduled search, LinkedIn together with Watchlist sites, other job systems such as Workday, and a role saved from a Watchlist list end to end (no live role on the boards used fitted the fictional profile; the save path is the one the public search used above).
+
 ## Dependency security update, 24 November 2026
 
 `npm audit --omit=dev` flagged six packages with 18 advisories: Next.js (critical), the MCP server SDK, Zod, sharp, nanoid and source-map-js. The update moves to Next.js 15.5.29, MCP server SDK 2.3.1, Zod 4.6.7, sharp 0.35.5, nanoid 3.3.20 and source-map-js 1.2.4, each within its current major version. The production scan now reports no vulnerabilities.
@@ -79,6 +104,49 @@ Checks ran on Node.js 24.19.0 against a disposable local PostgreSQL 18:
 - Two workers' claim tokens made 100 concurrent context reads. Each response contained only its own task.
 - Owner MCP requests of 5 MB, and 6 MB streamed without a declared length, were refused with 413. A 3.9 MB request succeeded. Arguments with 100,001 elements were refused before validation on both endpoints.
 - On the fictional demo, a real browser (Chromium through Playwright) passed sign-in, a wrong password, saving a role note and reloading, and Pipeline stage filters. Over HTTP, owner tool discovery, worker claim and task context, and refusal of the owner credential on the worker endpoints also passed. Home, CV, Activity and Settings rendered without console errors, and Pipeline and a role page fit a 390 px phone width.
+
+## Operator page and plain search list, 30 November 2026
+
+Operator controls moved from the job seeker's Settings and Activity to **More → Operator** (Tasks, Setup, Run log); Activity → Searches became a plain list, and Resume on Activity's status row lifts a usage-limit pause. Checks ran on a production build against a disposable local PostgreSQL 16 holding the [fictional demo](../examples/demo/README.md) plus 26 synthetic searches, one Codex worker registration and stand-in Codex CLIs (usage limit, missing sign-in, success). No model was called.
+
+| Flow | Result |
+| --- | --- |
+| Settings → Schedule | Only the schedule and CV suggestions remain. |
+| Operator → Setup | Public roles per search saved as 10, kept after reload and after a separate schedule save. |
+| Activity → Searches | 20 rows in plain words, no worker text; Show more adds 20 and lands on the first new row. A search with 5 finished evaluations reads "Done · 5 roles checked"; one with 8 of 14 pending reads "Checking roles · 6 of 14". |
+| Usage-limit Resume | Paused at the limit, the status row offered Resume and the held search read "On hold". Resume cleared the pause and the requeued search reached Done without a manual reload. |
+| Sign-in pause | No Resume on Activity; Operator's Resume worker cleared it. |
+| Retry | Retrying a failed search in Operator → Tasks ran it to completion. |
+| Old links | `/activity?tab=tasks` and `?tab=runs` redirect to Operator → Tasks and Run log on the visitor's own host; a `#task-` anchor scrolls to the task. |
+
+Against the real database, Resume with one held task the retry rules refuse and one they accept lifted both pauses, requeued only the acceptable task and left the other on hold. Lint (no errors), type checking and 149 TypeScript tests passed, and the 19 tour screenshots were recaptured without browser errors or horizontal overflow. Two independent browser passes (Chromium, 390 × 844 and 1440 × 900) and two code reviews preceded the final build.
+
+Known separately (DEV-140): tab links and the background refresh sometimes do nothing in Chromium. A test showed it also happens with the service worker blocked, so the service worker is not its cause.
+## Search review, 1 December 2026
+
+The career-advisor search review (DEV-127) was checked on Node.js 24.19.0 against disposable local PostgreSQL 18 databases holding only the [fictional demo](../examples/demo/README.md), with Codex CLI 0.171.0 signed in with a ChatGPT subscription and GPT-6.2 Sol at medium effort. Before building, one real demo question was answered in 18 s to confirm the existing Codex worker still worked.
+
+Each of the ticket's acceptance flows ran in Chromium at 390 × 844 through the app's own screens, with a real Codex worker unless stated:
+
+| Flow | Result |
+| --- | --- |
+| Start a review with a note | Six questions grounded in the demo's decisions and interviews were saved in 21 s and appeared first under **Needs you** on Home. |
+| Answer and send | A three-change proposal arrived in 17 s, each change with its current value, proposed value and reason. The search settings were byte-for-byte unchanged. |
+| Accept two, skip one, apply | Target roles and office locations changed; the skipped preferences note did not. **Activity** named the applied changes. |
+| Undo | Every Search and Where value returned to its earlier state; the card said "Changes undone". |
+| Hand edit before Apply | After a role was added in Settings, Apply showed "Nothing was applied" and the added role stayed. |
+| Assistant stops | With `tests/fixtures/codex-usage-limit.py` standing in for the CLI while drafting, the review showed the paused state and Home the paused assistant. After **Resume worker** and **Retry**, one proposal was delivered on the second attempt with one completion event. |
+| Hand edit on Where | A work-mode change saved and showed after reload. |
+
+`npm run verify:protocol` passed 70 checks on a fresh database, 20 of them new: claiming by kind and never receiving a review without asking for it, refusal to complete before output is saved, question and proposal validation, phase separation, the settings fingerprint and its refusal when stale, unchanged settings after a proposal, a recovered attempt that completes without redrafting, replay of identical and refusal of changed completions, progress that keeps no worker-supplied text, and a server-written task summary with no model text in Activity. Applying the migration twice to the demo database was a no-op the second time. Type checking, lint (no errors), 154 TypeScript and 188 Python tests, the build and the privacy scan passed.
+
+An independent browser pass on the tailnet owner preview (production build, Chrome 151, phone and 1280 × 900 desktop) repeated starting, answering, applying two of five changes, Undo, the stale-proposal refusal, Dismiss and the empty-answer error with the real Codex worker. All passed; it found that the empty-answer error sat below the phone viewport, so action errors now scroll into view, and that a pick-several question mixed an all-or-none option with individual ones, so the question instructions now forbid that. One unidentified 404 appeared once on desktop and did not recur.
+
+Not tested: Hermes and direct-API workers (the app starts reviews only on Codex), a real provider usage-limit response, unattended operation, and the paused review on Home with a second Codex worker online.
+
+`tests/search-review-concurrency.test.ts` forces both orders of Apply and a Search save, the same with an older applied review (the former deadlock), Undo on either side of a save, and Schedule and General saves that keep Undo, against PostgreSQL. It runs only when `JOB_SEEKER_DISPOSABLE_DATABASE=true` and `JOB_SEEKER_TEST_DATABASE_URL` name a migrated disposable database, and passed there; the normal suite skips it.
+
+After CodeRabbit's review, a browser recheck on the preview confirmed that the empty-answer error lands inside the phone viewport and that a failed submission (the browser taken offline) keeps the picked answers and typed text.
 
 ## Boundaries of the evidence
 

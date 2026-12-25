@@ -142,7 +142,7 @@ export function normalizeLocations(value: unknown): OfficeLocation[] {
   const out: OfficeLocation[] = [];
   for (const item of value) {
     const record = asRecord(item);
-    const city = String(record.city ?? "").trim().slice(0, 80);
+    const city = String(record.city ?? "").trim().slice(0, 80).trim();
     const country = String(record.country ?? "").trim().toUpperCase();
     const radius = Number(record.radiusKm);
     if (!city || !COUNTRY_CODE.test(country)) continue;
@@ -158,7 +158,7 @@ export function normalizeRemoteSearchLocations(value: unknown): RemoteSearchLoca
   const out: RemoteSearchLocation[] = [];
   for (const item of value) {
     const record = asRecord(item);
-    const city = String(record.city ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
+    const city = String(record.city ?? "").trim().replace(/\s+/g, " ").slice(0, 80).trim();
     const country = String(record.country ?? record.countryCode ?? "").trim().toUpperCase();
     if (!city || !COUNTRY_CODE.test(country)) continue;
     if (out.some((existing) => existing.city.toLowerCase() === city.toLowerCase() && existing.country === country)) continue;

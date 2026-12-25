@@ -52,7 +52,7 @@ p { margin: 0; }
 .faint { color: var(--ink-3); }
 .small { font-size: 12.5px; }
 .tiny { font-size: 11.5px; }
-.overline { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.overline { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); text-decoration: none; }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hidden { display: none !important; }
 .only-desktop { display: none !important; }
@@ -120,6 +120,9 @@ p { margin: 0; }
 .row .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .row .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .row .chev { color: var(--line-2); width: 18px; }
+.row .note, .board-card .note, .rv-head .note { display: block; color: var(--ink-2); font-size: 12px; font-weight: 600; margin-top: 3px; }
+.row .note.warn, .board-card .note.warn, .rv-head .note.warn { color: var(--warn-ink); }
+.fact .v.warn { color: var(--warn-ink); }
 .monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-family: var(--font-display); font-weight: 650; font-size: 16px; color: var(--brand-ink); background: var(--brand-soft); flex: 0 0 40px; }
 .monogram.sm { width: 34px; height: 34px; border-radius: 10px; font-size: 14px; flex-basis: 34px; }
 .monogram.lg { width: 52px; height: 52px; border-radius: 16px; font-size: 22px; flex-basis: 52px; }
@@ -231,6 +234,14 @@ p { margin: 0; }
 .settings-foot .status { font-size: 12.5px; color: var(--good-ink); }
 .settings-foot .status.bad { color: var(--bad-ink); }
 .settings-group { display: grid; gap: 8px; }
+/* Settings → Notifications: this device, then any detail under its row. */
+.dev-body { display: grid; gap: 10px; padding: 0 14px 14px 64px; margin-top: -4px; }
+.dev-body > p { margin: 0; }
+.dev-choice { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; }
+.dev-choice .check { font-size: 14px; font-weight: 600; min-height: 36px; }
+.dev-steps { gap: 8px; }
+.dev-steps .bullet { font-size: 13.5px; align-items: center; }
+svg.inl { display: inline-block; width: 16px; height: 16px; vertical-align: -3px; margin-left: 2px; color: var(--ink-2); }
 .settings-group + .settings-group { padding-top: 16px; border-top: 1px solid var(--line); }
 .day-picks { display: flex; gap: 6px; flex-wrap: wrap; }
 .day-picks .chip-toggle span { min-height: 36px; padding: 0 12px; }
@@ -263,6 +274,10 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .label { display: block; font-size: 12.5px; font-weight: 700; color: var(--ink-2); margin: 0 0 6px; }
 .label .opt { color: var(--ink-3); font-weight: 500; }
 .field-group { display: grid; gap: 14px; }
+/* A choice with a single supported option, shown as text rather than a select */
+.fixed-choice { font-weight: 600; font-size: 14.5px; padding: 2px 0; }
+/* A select beside small buttons (task cards): the same height as .btn-sm */
+select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11px; border-radius: 11px; font-size: 13.5px; background-position: right 10px center; }
 .field-grid { display: grid; gap: 14px; }
 .hint { color: var(--ink-3); font-size: 12px; margin-top: 6px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 6px 0; }
@@ -330,6 +345,27 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .disclosure.quiet { border: 0; background: transparent; }
 .disclosure.quiet summary { padding-inline: 0; }
 .disclosure.quiet .body { padding-inline: 0; }
+/* Watchlist: the check report in each row (DEV-132). */
+.ck-res.warn { display: inline-flex; align-items: center; gap: 4px; color: var(--warn-ink); font-weight: 650; }
+.ck-res svg { width: 12px; height: 12px; flex: 0 0 12px; }
+.ck { display: grid; gap: 8px; font-size: 13.5px; line-height: 1.45; }
+.ck p { margin: 0; }
+.ck-new { display: grid; gap: 2px; }
+.ck-h { font-weight: 650; }
+.ck-rest { color: var(--ink-2); }
+.ck-saved { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.ck-k { color: var(--good-ink); font-weight: 650; padding: 6px 0; }
+.ck-links { display: grid; min-width: 0; }
+.ck-role { display: block; padding: 6px 0; min-width: 0; }
+.ck-role .ck-rt { display: block; color: var(--brand); font-weight: 650; text-wrap: pretty; }
+.ck-role .ck-chev { display: inline-block; width: 15px; height: 15px; margin-left: 2px; vertical-align: -3px; stroke-width: 2.4; }
+.ck-role:hover .ck-rt { text-decoration: underline; text-underline-offset: 3px; }
+.ck-note { color: var(--ink-2); }
+.ck-note p { margin: 0; }
+.ck-prob { display: flex; align-items: flex-start; gap: 6px; color: var(--warn-ink); font-weight: 650; text-wrap: pretty; }
+.ck-ctx { display: grid; gap: 1px; color: var(--ink-3); font-size: 12.5px; }
+.wl-off { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; color: var(--ink-3); font-size: 12.5px; line-height: 1.4; }
+.wl-off svg { width: 14px; height: 14px; flex: 0 0 14px; }
 
 /* ---------- Markdown reader ---------- */
 .md { font-size: 14.5px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
@@ -434,6 +470,19 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .status-card .list > * { border-top: 0; }
 .status-card.act { margin-top: 0; margin-bottom: 12px; }
 .row.plain-icon { grid-template-columns: auto minmax(0, 1fr); cursor: default; }
+/* Activity status row: a Resume button when the assistant is paused at its usage limit */
+.row.plain-icon.has-action { grid-template-columns: auto minmax(0, 1fr) auto; }
+.resume-action { display: grid; justify-items: end; gap: 4px; }
+.nw { white-space: nowrap; }
+/* Activity → Searches: one compact row per search, in one card */
+.search-list > * + * { border-top: 1px solid var(--line); }
+.srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
+.srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+.show-more { margin-top: 12px; }
+#more-searches, [id^="task-"] { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
+.timeline-icon.spin svg { animation: icon-spin 1.1s linear infinite; }
+@keyframes icon-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .timeline-icon.spin svg { animation: none; } }
 .qa { display: grid; gap: 8px; }
 .qa-item { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
 .qa-q { font-weight: 650; font-size: 13.5px; }
@@ -500,6 +549,84 @@ select.field { appearance: none; background-image: url("data:image/svg+xml,%3Csv
   .appbar { margin: -28px -40px 18px; padding: 14px 32px 10px; }
   .page-head h1 { font-size: 32px; }
 }
+
+/* Home: one-tap review and "Did you apply?" (DEV-123).
+   A row's head links to the role through a .hit layer; the buttons sit outside it. */
+.rv-card, .ny-card { overflow: hidden; }
+.hit { position: absolute; z-index: 1; }
+.hit:focus-visible { outline-offset: -3px; border-radius: 0; }
+.rv-open { padding: 12px 14px; }
+.rv-head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 7px; }
+.rv-head .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
+.rv-head .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+.rv-head .chev { color: var(--line-2); width: 18px; }
+.rv-head .hit { inset: -12px -14px -4px; }
+.rv-why { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; font-weight: 600; color: var(--ink-2); line-height: 1.35; }
+.fx { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; max-width: 100%; }
+.fx .mk { display: grid; place-items: center; flex: none; }
+.fx .mk svg { width: 13px; height: 13px; stroke-width: 2.6; }
+.fx.plus .mk { color: var(--good-ink); }
+.fx.minus .mk { color: var(--warn-ink); }
+.rv-acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0 46px; }
+.rv-acts .btn, .dya-acts .btn { padding: 0 14px; }
+.rv-err { margin: 8px 0 0 46px; }
+.rv-err-done { margin: 0 14px 10px 60px; }
+.rv-done { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; min-height: 56px; }
+.rv-done .monogram { background: var(--neutral-soft); color: var(--neutral-ink); }
+.rv-status { font-weight: 650; font-size: 14px; }
+.rv-dacts { display: flex; gap: 6px; }
+.row.dya-ask { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
+.dya-text { position: relative; min-width: 0; }
+.dya-text .title { text-wrap: pretty; }
+.dya-text .hit { inset: -12px -14px -4px -64px; }
+.dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
+.dya-ask .dya-err { grid-column: 2; margin-top: 0; }
+.dya > .dya-err { margin: 0 14px 10px 64px; }
+.rv-where { font-weight: 600; }
+
+/* Search review (DEV-127): Settings card rows follow the Where tab's location rows */
+.settings-card-inner { display: grid; gap: 18px; }
+.rv-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); min-height: 58px; color: inherit; }
+.rv-row .menu-icon { width: 32px; height: 32px; border-radius: 10px; }
+.rv-row .menu-icon svg { width: 15px; height: 15px; }
+.rv-row .title { display: block; font-weight: 650; font-size: 13.5px; line-height: 1.3; }
+.rv-row .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 1px; }
+.rv-row .chev { color: var(--line-2); width: 18px; }
+.review-button-form { display: inline-grid; justify-items: start; }
+.review-button-form .error { margin-top: 4px; }
+.review-page > .card { margin-bottom: 12px; }
+.msg .msg-body { padding: 0 14px 14px 64px; margin-top: -4px; }
+.menu-icon.spin svg { animation: review-spin 1.1s linear infinite; }
+@keyframes review-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .menu-icon.spin svg { animation: none; } }
+.q { border: 0; margin: 0; padding: 0; min-width: 0; }
+.settings-group + .q { padding-top: 16px; border-top: 1px solid var(--line); }
+.q-legend { display: grid; gap: 2px; padding: 0; margin-bottom: 0; }
+.q-text { font-weight: 650; font-size: 14px; line-height: 1.35; }
+.q-chips { gap: 6px; }
+.q-chips .chip-toggle span { min-height: 36px; padding: 0 12px; }
+.own-link { justify-self: start; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; margin: -2px 0 -4px; padding: 0; border: 0; background: none; color: var(--ink-3); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.own-link.on { color: var(--brand-ink); }
+.own-link svg { width: 14px; height: 14px; }
+.proposal { gap: 12px; }
+.proposal h2 { font-size: 17px; }
+.dchips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dchip { height: auto; min-height: 26px; padding: 3px 10px; white-space: normal; font-size: 12.5px; }
+.dchip.drop s { text-decoration-thickness: 1.5px; }
+.dchips .arrow { width: 16px; height: 16px; }
+.dtext { display: grid; gap: 6px; }
+.dtext p { margin: 0; padding: 8px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.45; white-space: pre-line; }
+.dtext .drop { background: var(--bad-soft); color: var(--bad-ink); }
+.dtext .drop s { text-decoration-thickness: 1px; }
+.dtext .add { background: var(--good-soft); color: var(--good-ink); }
+.dtext .none { background: var(--neutral-soft); color: var(--neutral-ink); }
+.proposal .dec { margin-top: 10px; }
+.proposal .dec .btn svg { width: 15px; height: 15px; }
+.proposal .dec .btn-good.on { background: var(--good-ink); color: #fff; }
+.proposal .dec .btn-secondary.on { background: var(--neutral-soft); border-color: var(--line-2); }
+.proposal .ch.skipped .ch-body { opacity: 0.5; }
+.apply-row { margin-top: 4px; }
+.apply-row .btn:disabled { cursor: not-allowed; }
 
 /* Last in the file so the wide-screen layout above (sidebar column, review rail)
    cannot narrow the CV in a landscape print. */

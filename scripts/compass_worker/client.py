@@ -102,14 +102,15 @@ class CompassClient:
             raise ValueError("Compass bearer token is required")
         self._token = token
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
-        if task_kinds is not None and (not task_kinds or any(kind not in {"search", "linkedin_evaluate", "question", "cv_tailor", "linkedin_signin"} for kind in task_kinds)):
+        if task_kinds is not None and (not task_kinds or any(kind not in {"search", "linkedin_evaluate", "question", "cv_tailor", "search_review", "linkedin_signin"} for kind in task_kinds)):
             raise ValueError("Invalid worker task kind filter")
         self.task_kinds = task_kinds
         # Nonsecret pause state from the latest claim response, if any.
         self.worker_pause: dict[str, Any] | None = None
         self._opener = build_opener(_NoRedirectHandler())
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None,
+                 *, timeout_seconds: float | None = None) -> dict[str, Any]:
         payload = None if body is None else encode_json_body(body)
         request = Request(
             join_app_path(self.base_url, path),
@@ -123,7 +124,7 @@ class CompassClient:
             },
         )
         try:
-            with self._opener.open(request, timeout=self.timeout_seconds) as response:
+            with self._opener.open(request, timeout=timeout_seconds or self.timeout_seconds) as response:
                 raw = response.read(1_000_001)
                 if len(raw) > 1_000_000:
                     raise ApiError("Compass API response exceeded 1 MB")
@@ -193,6 +194,19 @@ class CompassClient:
         if message is not None:
             body["message"] = message
         return self._request("POST", f"/api/worker/tasks/{quote(task_id, safe='')}/progress", body)
+
+    def check_watchlist(self, task_id: str, claim_token: str) -> dict[str, Any]:
+        """Ask the app to read the due Watchlist sites' full job lists for this search.
+
+        The app does the reading behind its public-source guards; each call handles
+        what fits its time budget and reports how many sites remain.
+        """
+        return self._request(
+            "POST",
+            f"/api/worker/tasks/{quote(task_id, safe='')}/watchlist",
+            {"claim_token": claim_token},
+            timeout_seconds=max(self.timeout_seconds, 60.0),
+        )
 
     def complete(self, task_id: str, claim_token: str, result: dict[str, Any]) -> dict[str, Any]:
         return self._request(

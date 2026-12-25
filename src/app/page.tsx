@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AlertTriangle, CalendarClock, ChevronRight, FileText, LogIn, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
-import { Score } from "@/components/score";
+import { NeedsYou } from "@/components/needs-you";
+import { RefreshWhenStale } from "@/components/refresh-when-stale";
+import { ReviewNext, type ReviewRow } from "@/components/review-next";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getTodayData } from "@/lib/data";
@@ -10,8 +12,13 @@ import { getLinkedinSignInNeeded } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
+import { reviewReasons } from "@/lib/review";
 import { zonedDateParts } from "@/lib/time";
+import { postingRowWarning } from "@/lib/posting-status";
 import { redirect } from "next/navigation";
+import { hasDatabase } from "@/db";
+import { ReviewLinkRow } from "@/components/search-review/review-rows";
+import { getActiveSearchReview, getSearchReviewView } from "@/lib/search-review-store";
 
 export const metadata: Metadata = { title: "Home" };
 export const dynamic = "force-dynamic";
@@ -21,16 +28,32 @@ const REVIEW_ROWS = 5;
 export default async function HomePage() {
   const [data, linkedinSignIn] = await Promise.all([getTodayData(), getLinkedinSignInNeeded()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
+  const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
+  const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
+  // Questions and a proposal wait here; while the assistant works, the status row names the review.
+  const reviewNeedsYou = searchReview && ["questions", "proposal", "failed", "paused"].includes(searchReview.display) ? searchReview : null;
+  const reviewWaiting = Boolean(searchReview && ["preparing_questions", "drafting"].includes(searchReview.display));
   const now = new Date();
   const { hour } = zonedDateParts(now, data.timeZone);
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: data.timeZone, weekday: "long", day: "numeric", month: "long" }).format(now);
-  const needsYou = data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0) + (linkedinSignIn ? 1 : 0);
-  const review = data.jobs.slice(0, REVIEW_ROWS);
+  const otherNeeds = (reviewNeedsYou ? 1 : 0) + data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0) + (linkedinSignIn ? 1 : 0);
+  // Every role still to review goes to the client list, so the next role can join as soon as one is decided.
+  const review: ReviewRow[] = data.jobs.map(({ job, company }) => ({
+    id: job.id,
+    title: job.title,
+    company: company.name,
+    initials: initials(company.name),
+    meta: `${company.name}${job.location ? ` · ${job.location}` : ""}${job.workMode ? ` · ${workModeLabel(job.workMode)}` : ""}${company.tier === "a" ? " · Priority" : ""}`,
+    fitScore: job.fitScore,
+    reasons: reviewReasons(job.fitFactors),
+    posting: postingRowWarning(job, now, data.timeZone),
+  }));
 
-  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
+  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0 || reviewWaiting;
 
   return <>
+    <RefreshWhenStale renderedAt={now.getTime()} />
     <TaskRefresh active={busy || data.assistantStatus.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
     <header className="page-head">
       <div><div className="overline">{longDate}</div><h1>{greeting}, {data.workspace.ownerName}</h1></div>
@@ -48,61 +71,46 @@ export default async function HomePage() {
 
     <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
 
-    {needsYou > 0 && <section className="section">
-      <div className="section-head"><h2>Needs you</h2></div>
-      <div className="card"><div className="list">
-        {data.tailorings.map(({ tailoring, job, company }) => <div className="row" key={tailoring.id}>
-          <span className="menu-icon"><FileText aria-hidden /></span>
-          <Link href={`/cv?tailoring=${tailoring.id}`} style={{ minWidth: 0 }}><span className="title truncate">CV changes for {company.name}</span><span className="meta truncate">{tailoring.changes.filter((change) => change.decision === "pending").length} to decide · {job.title}</span></Link>
-          <form action={dismissTailoring}><input type="hidden" name="tailoringId" value={tailoring.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
-        </div>)}
-        {data.followUps.map(({ job, company }) => <div className="row" key={job.id}>
-          <span className="menu-icon"><CalendarClock aria-hidden /></span>
-          <Link href={`/jobs/${job.id}`} style={{ minWidth: 0 }}><span className="title truncate">Follow up with {company.name}</span><span className="meta truncate">{job.title}</span></Link>
-          <form action={completeFollowUp}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Done</SubmitButton></form>
-        </div>)}
-        {data.failedRequests.map((request) => <div className="row" key={request.id} style={{ alignItems: "flex-start" }}>
-          <span className="menu-icon" style={{ background: "var(--bad-soft)", color: "var(--bad-ink)" }}><MessageCircleWarning aria-hidden /></span>
-          <span style={{ minWidth: 0 }}>
-            {request.purpose === CV_TAILORING_PURPOSE
-              ? (() => {
-                const text = <><span className="title truncate">{data.workspace.assistantLabel} could not prepare CV changes</span><span className="meta truncate">{[request.jobTitle, request.company].filter(Boolean).join(" · ") || "The role was removed"}</span></>;
-                return request.jobId ? <Link href={`/jobs/${request.jobId}`} style={{ display: "block", minWidth: 0 }}>{text}</Link> : text;
-              })()
-              : <><span className="title truncate">{data.workspace.assistantLabel} could not answer</span><span className="meta truncate">{request.text}</span></>}
-            <span className="cluster" style={{ gap: 4, marginTop: 8 }}>
-              <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>
-              <form action={dismissRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
-            </span>
+    <NeedsYou prompts={data.applyPrompts.map(({ job, company, openedAt }) => ({ jobId: job.id, title: job.title, company: company.name, openedAt: openedAt.toISOString() }))} otherCount={otherNeeds}>
+      {reviewNeedsYou && <ReviewLinkRow view={reviewNeedsYou} assistantLabel={data.workspace.assistantLabel} timeZone={data.timeZone} context="home" />}
+      {data.tailorings.map(({ tailoring, job, company }) => <div className="row" key={tailoring.id}>
+        <span className="menu-icon"><FileText aria-hidden /></span>
+        <Link href={`/cv?tailoring=${tailoring.id}`} style={{ minWidth: 0 }}><span className="title truncate">CV changes for {company.name}</span><span className="meta truncate">{tailoring.changes.filter((change) => change.decision === "pending").length} to decide · {job.title}</span></Link>
+        <form action={dismissTailoring}><input type="hidden" name="tailoringId" value={tailoring.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
+      </div>)}
+      {data.followUps.map(({ job, company }) => <div className="row" key={job.id}>
+        <span className="menu-icon"><CalendarClock aria-hidden /></span>
+        <Link href={`/jobs/${job.id}`} style={{ minWidth: 0 }}><span className="title truncate">Follow up with {company.name}</span><span className="meta truncate">{job.title}</span></Link>
+        <form action={completeFollowUp}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Done</SubmitButton></form>
+      </div>)}
+      {data.failedRequests.map((request) => <div className="row" key={request.id} style={{ alignItems: "flex-start" }}>
+        <span className="menu-icon" style={{ background: "var(--bad-soft)", color: "var(--bad-ink)" }}><MessageCircleWarning aria-hidden /></span>
+        <span style={{ minWidth: 0 }}>
+          {request.purpose === CV_TAILORING_PURPOSE
+            ? (() => {
+              const text = <><span className="title truncate">{data.workspace.assistantLabel} could not prepare CV changes</span><span className="meta truncate">{[request.jobTitle, request.company].filter(Boolean).join(" · ") || "The role was removed"}</span></>;
+              return request.jobId ? <Link href={`/jobs/${request.jobId}`} style={{ display: "block", minWidth: 0 }}>{text}</Link> : text;
+            })()
+            : <><span className="title truncate">{data.workspace.assistantLabel} could not answer</span><span className="meta truncate">{request.text}</span></>}
+          <span className="cluster" style={{ gap: 4, marginTop: 8 }}>
+            <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>
+            <form action={dismissRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
           </span>
-        </div>)}
-        {linkedinSignIn && <Link className="row interactive" href="/settings?tab=search#linkedin">
-          <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><LogIn aria-hidden /></span>
-          <span style={{ minWidth: 0 }}><span className="title truncate">Sign in to LinkedIn again</span><span className="meta truncate">Searches skip LinkedIn until you do</span></span>
-          <ChevronRight className="chev" aria-hidden />
-        </Link>}
-        {data.recentFailure && <Link className="row interactive" href="/activity?tab=runs">
-          <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><AlertTriangle aria-hidden /></span>
-          <span style={{ minWidth: 0 }}><span className="title truncate">{humanize(data.recentFailure.workflow)} failed</span><span className="meta">See what happened</span></span>
-          <ChevronRight className="chev" aria-hidden />
-        </Link>}
-      </div></div>
-    </section>}
+        </span>
+      </div>)}
+      {linkedinSignIn && <Link className="row interactive" href="/settings?tab=search#linkedin">
+        <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><LogIn aria-hidden /></span>
+        <span style={{ minWidth: 0 }}><span className="title truncate">Sign in to LinkedIn again</span><span className="meta truncate">Searches skip LinkedIn until you do</span></span>
+        <ChevronRight className="chev" aria-hidden />
+      </Link>}
+      {data.recentFailure && <Link className="row interactive" href="/operator?tab=log">
+        <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><AlertTriangle aria-hidden /></span>
+        <span style={{ minWidth: 0 }}><span className="title truncate">{humanize(data.recentFailure.workflow)} failed</span><span className="meta">See what happened</span></span>
+        <ChevronRight className="chev" aria-hidden />
+      </Link>}
+    </NeedsYou>
 
-    <section className="section">
-      <div className="section-head"><h2>Review next</h2>{data.stats.review > REVIEW_ROWS && <Link href="/pipeline?stage=sourced">All {data.stats.review}</Link>}</div>
-      {review.length ? <div className="card"><div className="list">
-        {review.map(({ job, company }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
-          <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
-          <span style={{ minWidth: 0 }}>
-            <span className="title truncate">{job.title}</span>
-            <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}{job.workMode ? ` · ${workModeLabel(job.workMode)}` : ""}{company.tier === "a" ? " · Priority" : ""}</span>
-          </span>
-          <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={job.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
-        </Link>)}
-      </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
-      {data.stats.hidden > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{data.stats.hidden} low-fit {data.stats.hidden === 1 ? "role" : "roles"} hidden · <Link className="link" href="/pipeline?stage=sourced&min=0">show</Link></p>}
-    </section>
+    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} movedToClosed={data.stats.movedToClosed} assistantLabel={data.workspace.assistantLabel} />
 
     {data.interviews.length > 0 && <section className="section">
       <div className="section-head"><h2>Coming up</h2><Link href="/interviews">All</Link></div>

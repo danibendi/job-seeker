@@ -51,7 +51,8 @@ The seed covers:
 - two CV variants and a small generated fictional PDF source document;
 - two upcoming interviews with fictional interviewers, questions, checklists, and prep briefs;
 - answered, open, and failed requests plus succeeded, waiting, cancelled, and historical search tasks, all explicitly marked synthetic;
-- completed/skipped synthetic run history, a timeline, digest, strategy, agencies, outreach, watchlist sources, and events.
+- completed/skipped synthetic run history, a timeline, digest, strategy, agencies, outreach, and events;
+- Watchlist sites with fictional checks: a first full list with roles still to look at, a role saved since yesterday, a site that did not answer, a site Orbit read, and one not checked yet. "Watchlist sites" is on, but no executor is assigned, so no search runs.
 
 The seed does not create queued or running tasks, worker credentials, schedule occurrences, LinkedIn ingestion records, pending outbox events, or enabled notifications. It never starts a worker, model, browser, schedule, or external request.
 
@@ -65,14 +66,16 @@ Stable tour routes returned by the script include:
 | Interview preparation | `/interviews/00000007-0000-4000-8000-000000000001` |
 | CV variant and document | `/cv?variant=design-program-leadership` |
 | Proposed CV tailoring | `/cv?tailoring=00000006-0000-4000-8000-000000000001` |
-| Task history | `/activity?tab=tasks` |
+| Search history | `/activity?tab=searches` |
+| Task history (operator) | `/operator` |
 | Requests | `/activity?tab=requests` |
 | Insights | `/insights` |
 | Agencies | `/agencies` |
 | Watchlist | `/watchlist` |
-| Disabled schedule/executors | `/settings?tab=schedule` |
+| Disabled schedule | `/settings?tab=schedule` |
+| Unassigned executors | `/operator?tab=setup` |
 
-The tables that must be empty are the workspace business tables: companies/jobs and their workflow children, CVs/documents, interviews, directories, strategy/events/targets, requests/rejections, automation and activity history, settings/preferences, outbox and LinkedIn ingestion/search state, and agent tasks. Migration metadata and login-attempt audit rows are outside the business-data check.
+The tables that must be empty are the workspace business tables: companies/jobs and their workflow children, CVs/documents, interviews, directories, strategy/events/targets, requests/rejections, automation and activity history, settings/preferences, outbox and LinkedIn ingestion/search state, the LinkedIn connection, notification devices and messages, and agent tasks. Migration metadata and login-attempt audit rows are outside the business-data check.
 
 ## Fictional evaluation cases
 
@@ -85,7 +88,7 @@ python -m scripts.compass_worker.evaluation examples/demo/linkedin-evaluation-ca
   --variant MODEL:EFFORT --variant OTHER_MODEL:EFFORT --batch-size 1 --output /path/outside/the/repo.json
 ```
 
-To run the cases through the app instead, add a `LINKEDIN_COLLECTOR_TOKEN` to the demo's protected environment file, start the app, choose an evaluation executor in **Settings → Schedule**, and queue them through the real collector endpoint:
+To run the cases through the app instead, add a `LINKEDIN_COLLECTOR_TOKEN` to the demo's protected environment file, start the app, choose an evaluation executor in **Operator → Setup**, and queue them through the real collector endpoint:
 
 ```bash
 export JOB_SEEKER_DEMO_EVALUATIONS=I_UNDERSTAND_THIS_REQUIRES_THE_FICTIONAL_DEMO_DATABASE
@@ -95,7 +98,7 @@ JOB_SEEKER_DEMO_URL=http://localhost:3000 node --env-file=.env.local scripts/dem
 
 The script refuses a database that does not hold the fictional workspace. It queues one `linkedin_evaluate` task per case and starts no worker. A worker for that executor then evaluates them; **Activity → Timeline** shows each decision, and only the eligible role enters the job list.
 
-`tests/fixtures/codex-usage-limit.py` stands in for the Codex CLI when testing what happens at a subscription usage limit. With `COMPASS_CODEX_BIN` pointing at it, the first claimed task waits for the owner, the worker is paused, and later tasks stay queued until the worker is resumed in **Activity → Tasks**.
+`tests/fixtures/codex-usage-limit.py` stands in for the Codex CLI when testing what happens at a subscription usage limit. With `COMPASS_CODEX_BIN` pointing at it, the first claimed task waits for the owner, the worker is paused, and later tasks stay queued until the worker is resumed: by **Resume** on Activity's status row, which also requeues the held task unless retry checks refuse it, or by **Resume worker** in **Operator → Tasks**.
 
 ## Capture the product tour
 

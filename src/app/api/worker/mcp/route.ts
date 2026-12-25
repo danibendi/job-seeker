@@ -10,11 +10,15 @@ import { bearerToken, readWorkerJson, WorkerHttpError, workerError } from "@/lib
 import { TASK_CONTEXT_SECTION_NAMES } from "@/lib/agent-task-context";
 import { toolInputLimit } from "@/lib/mcp-limits";
 import { PublicSourceFetchError, verifyPublicSource } from "@/lib/public-source-fetch";
-import { authorizeTaskClaim, cvTailoringSaveSchema, discoveredJobSchema, finishLinkedinEvaluation, saveCvTailoring, getTaskContext, getTaskContextSection, linkedinEvaluationSchema, publicDiscoveredJobSchema, requireTaskKind, saveDiscoveredJob, storePublicSourceReceipt, taskIdentitySchema, withTask, type TaskPrincipal } from "@/lib/task-capabilities";
+import { authorizeTaskClaim, cvTailoringSaveSchema, discoveredJobSchema, finishLinkedinEvaluation, saveCvTailoring, getTaskContext, getTaskContextSection, linkedinEvaluationSchema, publicDiscoveredJobSchema, requireTaskKind, saveDiscoveredJob, storePublicSourceReceipt, taskIdentitySchema, taskSavesPublicVacancies, withTask, type TaskPrincipal } from "@/lib/task-capabilities";
+import { recordAssistantSiteCheck, recordWatchlistDecisions, watchlistDecisionsSchema, watchlistSiteCheckSchema } from "@/lib/watchlist-checks";
 import { linkedinIngestBatchSchema } from "@/lib/linkedin-ingestion";
 import { linkedinScanDetailsSchema, linkedinScanPageSchema, linkedinScanPlanSchema, linkedinScanStopSchema } from "@/lib/linkedin-scan-contract";
 import { getOrCreateLinkedinScanState, recordLinkedinScanDetails, recordLinkedinScanPage, recordLinkedinScanStop } from "@/lib/linkedin-scan";
 import { ingestLinkedinBatch, lookupLinkedinJobs } from "@/lib/linkedin-store";
+import { scheduleNotificationDispatch } from "@/lib/notifications";
+import { REVIEW_FIELDS, REVIEW_LIMITS } from "@/lib/search-review";
+import { submitSearchReviewProposal, submitSearchReviewQuestions } from "@/lib/search-review-store";
 import { finishLinkedinSignin, openLinkedinSignin, withoutSigninSecrets } from "@/lib/linkedin-connection-store";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,6 +49,28 @@ async function authorized(request: Request) {
           cursor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
         }).safeExtend(taskIdentitySchema.shape),
       }, async (input) => result(await withTask(input, principal, (task, tx) => getTaskContextSection(task, input, tx))));
+      server.registerTool("submit_search_review_questions", {
+        description: `For a search_review task in its questions phase: save ${REVIEW_LIMITS.minQuestions} to ${REVIEW_LIMITS.maxQuestions} tap questions for the owner. Each has a lowercase id, short text, choice one or many, and 2 to ${REVIEW_LIMITS.maxOptions} short options. Changes no settings.`,
+        inputSchema: z.object({
+          questions: z.array(z.object({
+            id: z.string().max(40),
+            text: z.string().max(300),
+            choice: z.enum(["one", "many"]),
+            options: z.array(z.string().max(80)).max(REVIEW_LIMITS.maxOptions),
+          })).max(REVIEW_LIMITS.maxQuestions),
+        }).safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => submitSearchReviewQuestions(task, input.questions, tx))));
+      server.registerTool("submit_search_review_proposal", {
+        description: "For a search_review task in its proposal phase: save proposed setting changes for the owner to accept or skip. Each change names one field, its complete new value and a one-line reason. Values are validated with the Settings rules and limits; values equal to the current setting are dropped. An empty list records that no change is needed. Changes no settings.",
+        inputSchema: z.object({
+          settings_fingerprint: z.string().length(64).describe("request.settingsFingerprint from this task's context; a changed value means the settings were edited and the context must be reloaded"),
+          changes: z.array(z.object({
+            field: z.enum(REVIEW_FIELDS),
+            value: z.union([z.string().max(4_000), z.number(), z.boolean(), z.null(), z.array(z.union([z.string().max(200), z.object({ city: z.string().max(120), country: z.string().max(8), radiusKm: z.number().optional() })])).max(40)]),
+            reason: z.string().max(300),
+          })).max(REVIEW_FIELDS.length),
+        }).safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => submitSearchReviewProposal(task, input.changes, input.settings_fingerprint, tx))));
       server.registerTool("get_task_time", { description: "Get current UTC time immediately before a direct source verification, without reloading task context.", inputSchema: taskIdentitySchema }, async (input) => result(await withTask(input, principal, async (task) => ({ serverNowUtc: new Date().toISOString(), attemptStartedAt: task.startedAt?.toISOString() ?? null }))));
       server.registerTool("verify_public_source", {
         description: "Have Job Seeker independently fetch the exact public employer/ATS URL before save_job. Returns a current server receipt only for public DNS, HTTP 200 static HTML that matches the submitted employer/title, has vacancy-shaped sections and an apply signal, and has no explicit closed/expired/soft-404 signal. This is a fail-closed static HTML check, not proof that an application submission will succeed.",
@@ -56,7 +82,7 @@ async function authorized(request: Request) {
       }, async (input) => {
         const task = await authorizeTaskClaim(input, principal);
         requireTaskKind(task, ["search"]);
-        if (!Array.isArray(task.payload.sources) || !task.payload.sources.includes("public")) throw new WorkerHttpError("Public search is not enabled for this task", 403);
+        if (!taskSavesPublicVacancies(task)) throw new WorkerHttpError("Public search is not enabled for this task", 403);
         let receipt;
         try {
           receipt = await verifyPublicSource({ taskId: task.id, attempt: task.attemptCount, url: input.url, expectedTitle: input.expected_title, expectedCompany: input.expected_company });
@@ -85,7 +111,20 @@ async function authorized(request: Request) {
       server.registerTool("open_linkedin_signin", { description: "For a linkedin_signin task only: hand over the hosted browser's live sign-in link once LinkedIn's sign-in page is open. The owner sees it only on the signed-in Settings card. Returns when the window closes.", inputSchema: taskIdentitySchema.extend({ live_url: z.string().min(1).max(4_000) }) }, async (input) => result(await withoutSigninSecrets(() => withTask(input, principal, (task, tx) => openLinkedinSignin(task, input, tx)))));
       server.registerTool("finish_linkedin_signin", { description: "For a linkedin_signin task only, after the hosted browser has stopped: connected with the one account name LinkedIn showed, expired when the window closed without a sign-in, or failed.", inputSchema: taskIdentitySchema.extend({ outcome: z.enum(["connected", "expired", "failed"]), account_name: z.string().min(1).max(200).optional() }) }, async (input) => result(await withoutSigninSecrets(() => withTask(input, principal, (task, tx) => finishLinkedinSignin(task, input, tx)))));
       server.registerTool("save_job", { description: "Save an eligible public-web job with both a current worker attestation and the matching server receipt from verify_public_source. Missing, stale, non-200, identity-mismatched, soft-closed or expired evidence is refused. LinkedIn requires separate evaluation.", inputSchema: taskIdentitySchema.extend({ job: publicDiscoveredJobSchema }) }, async (input) => result(await withTask(input, principal, (task, tx) => saveDiscoveredJob(task, input.job, tx))));
-      server.registerTool("save_cv_tailoring", { description: "Save this CV tailoring attempt's proposal before completing the task. Each change quotes current wording copied exactly from the supplied CV, found once and not overlapping another change; a change that does not match is refused. Send no changes with a reason when nothing is worth changing. Resending the same content is safe.", inputSchema: cvTailoringSaveSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => result(await withTask(input, principal, (task, tx) => saveCvTailoring(task, input, tx))));
+      server.registerTool("record_watchlist_site", {
+        description: "Report one Watchlist site from watchlist.sites_to_read after opening its page directly: outcome checked with every open role the page shows (title, place, and link when shown) and a one-sentence note, or outcome failed with a reason of a few words when the page cannot be read. Call once per site. The reply lists the roles that are new to the site, to screen with the others.",
+        inputSchema: watchlistSiteCheckSchema.safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => recordAssistantSiteCheck(task, input, tx))));
+      server.registerTool("record_watchlist_decisions", {
+        description: "Record what this search decided about Watchlist roles (role_id from watchlist.roles_to_screen or new_roles): saved with the job_id save_job returned, or not_fit with a short reason. Up to 200 per call. A role that is already decided keeps its first decision.",
+        inputSchema: watchlistDecisionsSchema.safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => recordWatchlistDecisions(task, input, tx))));
+      server.registerTool("save_cv_tailoring", { description: "Save this CV tailoring attempt's proposal before completing the task. Each change quotes current wording copied exactly from the supplied CV, found once and not overlapping another change; a change that does not match is refused. Send no changes with a reason when nothing is worth changing. Resending the same content is safe.", inputSchema: cvTailoringSaveSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => {
+        const saved = await withTask(input, principal, (task, tx) => saveCvTailoring(task, input, tx));
+        // The app, not the worker, tells the owner about the proposal.
+        scheduleNotificationDispatch();
+        return result(saved);
+      });
       server.registerTool("complete_linkedin_evaluation", { description: "Atomically record one policy-fenced structured evaluation and, when promoted, its evidence-bound Job Seeker job.", inputSchema: taskIdentitySchema.extend({ status: z.enum(["promoted", "rejected", "needs_review"]), reason: z.string().min(1).max(10_000), policy_hash: z.string().length(64), evaluation: linkedinEvaluationSchema, job: discoveredJobSchema.optional() }) }, async (input) => result(await withTask(input, principal, (task, tx) => finishLinkedinEvaluation(task, input, tx))));
     }, { serverInfo: { name: "compass-task", version: "1.0.0" }, ...toolInputLimit });
     return await handler(bounded);

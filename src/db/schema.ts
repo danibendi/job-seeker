@@ -50,9 +50,12 @@ export const linkedinSnapshotState = pgEnum("linkedin_snapshot_state", [
   "needs_review",
   "failed_transient",
 ]);
-export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor", "linkedin_signin"]);
+export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "linkedin_evaluate", "cv_tailor", "search_review", "linkedin_signin"]);
 export const agentTaskExecutor = pgEnum("agent_task_executor", ["hermes", "codex", "api", "unassigned"]);
 export const agentTaskStatus = pgEnum("agent_task_status", ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"]);
+
+export type PostingCheckResult = "open" | "closed" | "unknown";
+export type PostingMoveReason = "posting_closed" | "not_seen_open";
 
 export type FitFactor = {
   factor: string;
@@ -134,6 +137,18 @@ export const jobs = pgTable("jobs", {
   status: jobStatus("status").notNull().default("sourced"),
   statusChangedAt: timestamp("status_changed_at", { withTimezone: true }).notNull().defaultNow(),
   triagedAt: timestamp("triaged_at", { withTimezone: true }),
+  /** When the posting re-check last fetched this role's page (see `src/lib/posting-checks.ts`). */
+  postingCheckedAt: timestamp("posting_checked_at", { withTimezone: true }),
+  postingCheckResult: varchar("posting_check_result", { length: 20 }).$type<PostingCheckResult>(),
+  /** Set while one run is fetching this posting, so other runs neither fetch nor age-move it. */
+  postingCheckClaimedAt: timestamp("posting_check_claimed_at", { withTimezone: true }),
+  /** Last time the posting was seen open; when null, the role counts as seen open when it was found. */
+  postingSeenOpenAt: timestamp("posting_seen_open_at", { withTimezone: true }),
+  /** Set while a check-moved role sits in Closed; cleared by Bring back. */
+  postingMovedAt: timestamp("posting_moved_at", { withTimezone: true }),
+  postingMovedReason: varchar("posting_moved_reason", { length: 20 }).$type<PostingMoveReason>(),
+  /** The owner brought this role back; posting checks never move it again. */
+  postingBroughtBackAt: timestamp("posting_brought_back_at", { withTimezone: true }),
 }, (table) => [
   uniqueIndex("jobs_dedupe_key_unique").on(table.dedupeKey),
   index("jobs_status_idx").on(table.status),
@@ -161,6 +176,17 @@ export const feedback = pgTable("feedback", {
   note: text("note"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index("feedback_job_idx").on(table.jobId)]);
+
+/**
+ * The owner's latest opening of a role's original posting, so Home can ask
+ * "Did you apply?". Kept off the role's timeline and the event outbox.
+ */
+export const jobPostingOpens = pgTable("job_posting_opens", {
+  jobId: uuid("job_id").primaryKey().references(() => jobs.id, { onDelete: "cascade" }),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+  /** When the owner answered the question; it asks again only after a later opening. */
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+});
 
 export const cvTailorings = pgTable("cv_tailorings", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -252,6 +278,49 @@ export const watchlistItems = pgTable("watchlist_items", {
   lastFindingsMd: text("last_findings_md"),
 }, (table) => [uniqueIndex("watchlist_url_unique").on(table.url)]);
 
+// One check of a Watchlist site by a search: read in full by the app
+// (method full_list) or by the assistant, or derived as not checked.
+export const watchlistChecks = pgTable("watchlist_checks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  watchlistItemId: uuid("watchlist_item_id").notNull().references(() => watchlistItems.id, { onDelete: "cascade" }),
+  taskId: uuid("task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  method: varchar("method", { length: 20 }).notNull(),
+  jobSystem: varchar("job_system", { length: 20 }),
+  outcome: varchar("outcome", { length: 20 }).notNull(),
+  /** True only when every role on the site's full lists was read; only such a check may retire roles. */
+  complete: boolean("complete").notNull().default(false),
+  openCount: integer("open_count"),
+  newCount: integer("new_count"),
+  error: text("error"),
+  noteMd: text("note_md"),
+}, (table) => [
+  index("watchlist_checks_item_idx").on(table.watchlistItemId, table.checkedAt),
+  uniqueIndex("watchlist_checks_task_item_unique").on(table.taskId, table.watchlistItemId),
+]);
+
+// Every role a check saw on a site, with what a search decided about it.
+export const watchlistRoles = pgTable("watchlist_roles", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  watchlistItemId: uuid("watchlist_item_id").notNull().references(() => watchlistItems.id, { onDelete: "cascade" }),
+  externalId: varchar("external_id", { length: 1000 }).notNull(),
+  title: varchar("title", { length: 500 }).notNull(),
+  location: text("location"),
+  url: text("url").notNull(),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+  firstCheckId: uuid("first_check_id").references(() => watchlistChecks.id, { onDelete: "set null" }),
+  decision: varchar("decision", { length: 20 }).notNull().default("pending"),
+  decisionNote: text("decision_note"),
+  jobId: uuid("job_id").references(() => jobs.id, { onDelete: "set null" }),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  decidedByTaskId: uuid("decided_by_task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+}, (table) => [
+  uniqueIndex("watchlist_roles_item_external_unique").on(table.watchlistItemId, table.externalId),
+  index("watchlist_roles_pending_idx").on(table.decision, table.watchlistItemId),
+  index("watchlist_roles_first_check_idx").on(table.firstCheckId),
+]);
+
 export const strategySections = pgTable("strategy_sections", {
   id: uuid("id").primaryKey().defaultRandom(),
   key: varchar("key", { length: 120 }).notNull(),
@@ -340,6 +409,49 @@ export const notificationPreferences = pgTable("notification_preferences", {
   timeZone: varchar("time_zone", { length: 80 }).notNull().default("UTC"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// One row per browser or installed app that turned phone notifications on.
+// The endpoint and keys come from the browser's push subscription; they are a
+// delivery capability, so diagnostics never print them.
+export const pushDevices = pgTable("push_devices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  endpoint: text("endpoint").notNull(),
+  p256dh: varchar("p256dh", { length: 200 }).notNull(),
+  auth: varchar("auth", { length: 64 }).notNull(),
+  /** "all": every kind switched on in What to send. "problems": only automation problems. */
+  scope: varchar("scope", { length: 20 }).notNull().default("all"),
+  lastDeliveredAt: timestamp("last_delivered_at", { withTimezone: true }),
+  ...timestamps,
+}, (table) => [uniqueIndex("push_devices_endpoint_unique").on(table.endpoint)]);
+
+// Notifications the app has decided to send. The unique key makes a retried
+// completion, failure or tool call queue the same message only once.
+export const pushMessages = pgTable("push_messages", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageKey: varchar("message_key", { length: 240 }).notNull(),
+  category: varchar("category", { length: 40 }).notNull(),
+  /** The search request whose summary waits for its role scores. */
+  requestId: uuid("request_id"),
+  title: varchar("title", { length: 200 }),
+  body: text("body"),
+  url: varchar("url", { length: 500 }),
+  /** A search summary is sent once its roles are scored, or at this time at the latest. */
+  readyBy: timestamp("ready_by", { withTimezone: true }),
+  attempts: integer("attempts").notNull().default(0),
+  /** Not picked up again before this time: a search still being scored, or a retry. */
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  /** Devices that already received it, so a retry reaches only the others. */
+  deliveredTo: jsonb("delivered_to").$type<string[]>().notNull().default([]),
+  /** Devices whose last attempt failed for the moment: the only ones a retry goes to. */
+  retryTo: jsonb("retry_to").$type<string[]>().notNull().default([]),
+  delivered: integer("delivered").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("push_messages_key_unique").on(table.messageKey),
+  index("push_messages_pending_idx").on(table.sentAt, table.createdAt),
+]);
 
 export const searchSettings = pgTable("search_settings", {
   id: varchar("id", { length: 40 }).primaryKey().default("owner"),
@@ -472,6 +584,27 @@ export const agentTasks = pgTable("agent_tasks", {
   index("agent_tasks_request_idx").on(table.requestId),
   index("agent_tasks_snapshot_idx").on(table.snapshotId),
   index("agent_tasks_parent_idx").on(table.parentTaskId),
+]);
+
+// One career-advisor review of the search settings (DEV-127). The assistant
+// writes only questions and a proposal; applying is the signed-in owner's action.
+export const searchReviews = pgTable("search_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  status: varchar("status", { length: 30 }).notNull().default("questions_pending"),
+  noteMd: text("note_md"),
+  questions: jsonb("questions").$type<Array<Record<string, unknown>>>(),
+  answers: jsonb("answers").$type<Record<string, unknown>>(),
+  changes: jsonb("changes").$type<Array<Record<string, unknown>>>(),
+  basedOnHash: varchar("based_on_hash", { length: 64 }),
+  previousSettings: jsonb("previous_settings").$type<Record<string, unknown>>(),
+  appliedHash: varchar("applied_hash", { length: 64 }),
+  appliedChangeIds: jsonb("applied_change_ids").$type<string[]>(),
+  appliedAt: timestamp("applied_at", { withTimezone: true }),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("search_reviews_status_idx").on(table.status, table.createdAt),
 ]);
 
 export const agentExecutionSettings = pgTable("agent_execution_settings", {

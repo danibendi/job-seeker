@@ -355,6 +355,7 @@ class HermesKanbanAdapter:
         *,
         linkedin_collected: bool = False,
         public_remaining_budget: Mapping[str, int] | None = None,
+        watchlist: bool = False,
     ) -> str:
         body = (
             "Compass worker card (compass-hermes-v1).\n"
@@ -423,6 +424,13 @@ class HermesKanbanAdapter:
                     "or less, start no new discovery and complete promptly with the durable results "
                     "already available."
                 )
+                if watchlist:
+                    body += (
+                        " Watchlist screening is not discovery: the limits above apply to opening "
+                        "new pages, but keep screening the supplied Watchlist roles by title and "
+                        "record each decision with record_watchlist_decisions until 30 seconds "
+                        "remain, then complete."
+                    )
         return body
 
     @staticmethod
@@ -492,6 +500,7 @@ class HermesKanbanAdapter:
                 kind,
                 linkedin_collected=self._linkedin_collection_completed(claim.task, attempt),
                 public_remaining_budget=self._public_remaining_budget(claim.task),
+                watchlist="watchlist" in (claim.task.get("payload", {}).get("sources") or []),
             ),
             "--assignee",
             assignee,

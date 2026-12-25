@@ -31,6 +31,18 @@ set -a
 . "$SCRIPT_DIR/app.env"
 set +a
 
+# Phone-notification sender keys must belong together; refuse before any Vercel request.
+if [ -n "${WEB_PUSH_VAPID_PUBLIC_KEY:-}${WEB_PUSH_VAPID_PRIVATE_KEY:-}" ]; then
+  node --input-type=module -e '
+    import { createECDH } from "node:crypto";
+    const point = Buffer.from(process.env.WEB_PUSH_VAPID_PUBLIC_KEY ?? "", "base64url");
+    const scalar = Buffer.from(process.env.WEB_PUSH_VAPID_PRIVATE_KEY ?? "", "base64url");
+    const pair = createECDH("prime256v1");
+    try { pair.setPrivateKey(Buffer.concat([Buffer.alloc(Math.max(0, 32 - scalar.length)), scalar])); } catch { process.exit(1); }
+    process.exit(point.length === 65 && pair.getPublicKey().equals(point) ? 0 : 1);
+  ' || { echo "web push sender keys are missing one half or do not belong together" >&2; exit 2; }
+fi
+
 PROJECT="$PROJECT" ACCOUNT_ID="$ACCOUNT_ID" STATE_FILE="$STATE_FILE" FUNCTION_REGION="$FUNCTION_REGION" node <<'NODE'
 import { constants, lstatSync, readFileSync, writeFileSync } from "node:fs";
 const { PROJECT: project, ACCOUNT_ID: accountId, STATE_FILE: stateFile, FUNCTION_REGION: functionRegion } = process.env;
@@ -87,7 +99,9 @@ if (body.accountId !== accountId || body.framework !== "nextjs" || body.nodeVers
 }
 NODE
 
-for name in DATABASE_URL DATABASE_URL_UNPOOLED AUTH_PASSWORD_HASH SESSION_SECRET OWNER_MCP_TOKEN COMPASS_WORKERS_JSON COMPASS_SCHEDULER_TOKEN JOB_SEEKER_SOURCE_REVISION; do
+for name in DATABASE_URL DATABASE_URL_UNPOOLED AUTH_PASSWORD_HASH SESSION_SECRET OWNER_MCP_TOKEN COMPASS_WORKERS_JSON COMPASS_SCHEDULER_TOKEN JOB_SEEKER_SOURCE_REVISION WEB_PUSH_VAPID_PUBLIC_KEY WEB_PUSH_VAPID_PRIVATE_KEY WEB_PUSH_CONTACT; do
+  # Phone-notification keys are optional.
+  [ -n "$(printenv "$name" || true)" ] || continue
   printenv "$name" | vercel env add "$name" production --project "$PROJECT" --scope "$SCOPE" --sensitive --force --yes >/dev/null
 done
 

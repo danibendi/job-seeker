@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Pipeline } from "@/components/pipeline";
-import { getPipelineData, getSearchSettings } from "@/lib/data";
+import { getAppTimeZone, getPipelineData, getSearchSettings } from "@/lib/data";
+import { postingRowWarning } from "@/lib/posting-status";
 import { createManualJob } from "@/lib/actions";
 import { SaveForm } from "@/components/save-form";
 import { Input, Textarea } from "@/components/ui/input";
@@ -10,7 +11,9 @@ export const dynamic = "force-dynamic";
 
 export default async function PipelinePage({ searchParams }: { searchParams: Promise<{ stage?: string; min?: string; view?: string }> }) {
   const query = await searchParams;
-  const [items, settings] = await Promise.all([getPipelineData(), getSearchSettings()]);
+  const [rows, settings, timeZone] = await Promise.all([getPipelineData(), getSearchSettings(), getAppTimeZone()]);
+  const now = new Date();
+  const items = rows.map((item) => ({ ...item, posting: postingRowWarning(item.job, now, timeZone) }));
   const requestedMin = query.min == null ? NaN : Number(query.min);
   const initialMin = Number.isInteger(requestedMin) && requestedMin >= 0 && requestedMin <= 100 ? requestedMin : (query.stage === "sourced" ? settings.minimumFitScore : 0);
   const active = items.filter((item) => ["to_apply", "applied", "screening", "interviewing", "offer"].includes(item.job.status)).length;

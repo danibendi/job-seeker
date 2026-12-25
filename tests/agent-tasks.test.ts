@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyExpiredTask,
   getDueScheduleOccurrence,
@@ -11,7 +11,8 @@ import {
   stableJsonHash,
 } from "../src/lib/agent-task-contract";
 import type { SearchSchedule } from "../src/lib/settings";
-import { assertSearchSourcesConfigured, isPartialSearchResult, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
+import { assertSearchSourcesConfigured, getAgentExecutionSettings, isPartialSearchResult, legacyRequestTask, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
+import { assertSearchExecutorSources } from "../src/lib/executor-options";
 import {
   LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS,
   LINKEDIN_DAILY_LOOKBACK_SECONDS,
@@ -42,6 +43,18 @@ describe("agent task contract", () => {
     expect(inserted).toMatchObject({ searchExecutor: "api", searchSources: [] });
     expect(() => assertSearchSourcesConfigured([])).toThrow(/at least one search source/i);
     expect(() => assertSearchSourcesConfigured(["public"])).not.toThrow();
+    // The direct model API cannot read sites or record Watchlist decisions.
+    expect(() => assertSearchExecutorSources("api", ["public", "watchlist"])).toThrow(/cannot check Watchlist sites/);
+    expect(() => assertSearchExecutorSources("codex", ["watchlist"])).not.toThrow();
+    expect(() => assertSearchExecutorSources("api", ["public"])).not.toThrow();
+    // Nor can it open LinkedIn, alone or beside public search; Setup and queueing refuse that too.
+    expect(() => assertSearchExecutorSources("api", ["linkedin"])).toThrow(/cannot read LinkedIn/);
+    expect(() => assertSearchExecutorSources("api", ["public", "linkedin"])).toThrow(/cannot read LinkedIn/);
+    expect(() => assertSearchExecutorSources("api", ["linkedin", "watchlist", "public"])).toThrow(/cannot check Watchlist sites/);
+    expect(() => assertSearchExecutorSources("api", ["public", "something-new"])).toThrow(/public search only/);
+    for (const executor of ["codex", "hermes", "unassigned"]) expect(() => assertSearchExecutorSources(executor, ["linkedin", "watchlist", "public"]), executor).not.toThrow();
+    // Saving Setup with no source chosen yet stays allowed; queueing a search is what needs one.
+    expect(() => assertSearchExecutorSources("api", [])).not.toThrow();
   });
 
   it("classifies explicit and server-derived partial search results", () => {
@@ -104,6 +117,59 @@ describe("agent task contract", () => {
       .toBe(searchScopeKey({ remote: true, roles: ["TPM"] }, ["public", "board"]));
     expect(searchScopeKey({ roles: ["TPM"], schedule: { time: "09:00" } }, ["public"]))
       .toBe(searchScopeKey({ roles: ["TPM"], schedule: { time: "14:00" } }, ["public"]));
+  });
+});
+
+describe("retrying a request from before tasks", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  // Setup saved before this installation stopped offering Codex.
+  async function executionWith(searchSources: string[]) {
+    const stored = {
+      id: "owner", searchExecutor: "codex", evaluationExecutor: "codex", searchSources,
+      maxPages: 10, maxDetailFetches: 30, maxDurationSeconds: 1200, updatedAt: new Date(0),
+    } as const;
+    const tx = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [stored] }) }) }) } as unknown as AgentTaskTransaction;
+    return getAgentExecutionSettings(tx);
+  }
+  const search = { id: "11111111-1111-4111-8111-111111111111", purpose: "search_now", payload: { text: "Find design operations roles" } };
+
+  it("queues nothing for the direct API when the fallback assistant cannot run the saved sources", async () => {
+    vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "api,hermes");
+    const linkedin = await executionWith(["public", "linkedin"]);
+    // The stored Codex choice is no longer offered, so the first listed assistant runs searches.
+    expect(linkedin.searchExecutor).toBe("api");
+    expect(legacyRequestTask(search, linkedin, "candidate-1")).toEqual({ refusal: "The direct model API cannot read LinkedIn. Choose Codex or Hermes for searches, or switch LinkedIn off." });
+    expect(legacyRequestTask(search, await executionWith(["public", "watchlist"]), "candidate-1")).toEqual({ refusal: "The direct model API cannot check Watchlist sites. Choose Codex or Hermes for searches, or switch Watchlist sites off." });
+  });
+
+  it("queues nothing for the direct API when no source is selected, and agrees with its worker on every list", async () => {
+    vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "api,hermes");
+    expect(legacyRequestTask(search, await executionWith([]), "candidate-1")).toEqual({ refusal: "Enable at least one search source before starting a search" });
+    // The worker (scripts/compass_worker/api.py) runs a list whose set is exactly {"public"}.
+    for (const sources of [[], ["public"], ["public", "public"], ["linkedin"], ["watchlist"], ["public", "linkedin"], ["public", "watchlist"], ["public", "other"], ["other"]]) {
+      const workerRuns = sources.length > 0 && sources.every((source) => source === "public");
+      expect("input" in legacyRequestTask(search, await executionWith(sources), "candidate-1"), JSON.stringify(sources)).toBe(workerRuns);
+    }
+    // A question is not a search: question-only Setup stays valid.
+    expect(legacyRequestTask({ ...search, purpose: "question" }, await executionWith([]), "candidate-1")).toMatchObject({ input: { kind: "question", executor: "api", payload: { sources: [] } } });
+  });
+
+  it("queues a public-only search, and any question, for the direct API", async () => {
+    vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "api,hermes");
+    expect(legacyRequestTask(search, await executionWith(["public"]), "candidate-1")).toEqual({ input: {
+      requestId: search.id, kind: "search", executor: "api", dedupeKey: `legacy-request:${search.id}`,
+      payload: { text: "Find design operations roles", candidateId: "candidate-1", sources: ["public"], budgets: { maxPages: 10, maxDetailFetches: 30, maxDurationSeconds: 1200 } },
+    } });
+    const question = legacyRequestTask({ ...search, purpose: "question" }, await executionWith(["public", "linkedin"]), "candidate-1");
+    expect(question).toMatchObject({ input: { kind: "question", executor: "api" } });
+  });
+
+  it("keeps the stored assistant, with every saved source, while this installation offers it", async () => {
+    vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "codex,api");
+    expect(legacyRequestTask(search, await executionWith(["public", "linkedin", "watchlist"]), "candidate-1")).toMatchObject({ input: { kind: "search", executor: "codex", payload: { sources: ["public", "linkedin", "watchlist"] } } });
+    // As before this rule: another assistant's retry is queued with whatever Setup holds.
+    expect(legacyRequestTask(search, await executionWith([]), "candidate-1")).toMatchObject({ input: { kind: "search", executor: "codex", payload: { sources: [] } } });
   });
 });
 
