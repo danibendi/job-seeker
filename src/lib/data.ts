@@ -231,6 +231,14 @@ async function loadAssistantStatus(
   return { status, lastSuccessfulSearchAt };
 }
 
+/** Whether Activity's status row offers Resume right now: a usage-limit pause is holding the assistant. */
+export async function isAssistantResumable() {
+  if (!hasDatabase()) return false;
+  const [settings, timeZone, workspace] = await Promise.all([getSearchSettings(), getAppTimeZone(), getWorkspace()]);
+  const { status } = await loadAssistantStatus(getDb(), { settings, timeZone, assistantLabel: workspace.assistantLabel, now: new Date() });
+  return status.resumable;
+}
+
 export async function getTodayData() {
   if (!hasDatabase()) return {
     jobs: [], applyPrompts: [], tailorings: [], interviews: [], followUps: [], failedRequests: [], pendingRequests: 0, recentFailure: null,
