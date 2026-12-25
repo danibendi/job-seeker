@@ -1,4 +1,3 @@
-import { Fragment } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
@@ -13,7 +12,7 @@ import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
 import { getSettingsData, isSearchQueued } from "@/lib/data";
-import { LIMITS, searchFormValues } from "@/lib/settings";
+import { LIMITS, searchFormValues, type SearchFormField } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
 import { vapidConfig } from "@/lib/web-push";
 import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
@@ -59,6 +58,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     tab === "search" && hasDatabase() ? getWorkspace() : Promise.resolve(null),
     tab === "search" ? getLinkedinCard() : Promise.resolve(null),
   ]);
+  // A field of "What to look for" starts again from its saved value when that value changes; the form and its other fields stay as they are.
+  const saved = searchFormValues(settings);
+  const fieldKey = (field: SearchFormField) => `${field}:${stableJsonHash(saved[field]).slice(0, 16)}`;
 
   return <>
     <AppBar title="Settings" back="/more" />
@@ -78,16 +80,13 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     {tab === "search" && <div className="stack">
     {review && <SearchReviewCard active={review.active} lastApplied={review.lastApplied} assistantLabel={workspace?.assistantLabel.trim() || "Assistant"} timeZone={timeZone} flash={reviewFlash} />}
     <SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
-      {/* Keyed inside the form: the fields start again from the saved values when those change (a review applied, an undo), while the form keeps its "Saved". */}
-      <Fragment key={stableJsonHash(searchFormValues(settings)).slice(0, 16)}>
       <h2>What to look for</h2>
-      <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Programme manager" />
-      <FitSlider initial={settings.minimumFitScore} />
-      <TokenField name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
-      <TokenField name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
-      <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Unpaid internship" />
-      <div><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} rows={6} style={{ fieldSizing: "content", minHeight: 96, maxHeight: 310 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
-      </Fragment>
+      <TokenField key={fieldKey("targetRoles")} name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Programme manager" />
+      <FitSlider key={fieldKey("minimumFitScore")} initial={settings.minimumFitScore} />
+      <TokenField key={fieldKey("languages")} name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
+      <TokenField key={fieldKey("excludedCompanies")} name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
+      <TokenField key={fieldKey("excludedKeywords")} name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Unpaid internship" />
+      <div key={fieldKey("notesMd")}><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} rows={6} style={{ fieldSizing: "content", minHeight: 96, maxHeight: 310 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
     </SaveForm>
     {linkedin && <LinkedinCardView card={linkedin} timeZone={timeZone} />}
     </div>}
