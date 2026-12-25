@@ -598,7 +598,9 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .rv-err-done { margin: 0 14px 10px 60px; }
 .rv-done { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 14px; min-height: 56px; }
 .rv-done .monogram { background: var(--neutral-soft); color: var(--neutral-ink); }
-.rv-status { font-weight: 650; font-size: 14px; }
+/* A decided row still names its role: two roles at one company share a monogram. */
+.rv-role { display: block; color: var(--ink-3); font-size: 12px; line-height: 1.3; }
+.rv-status { display: block; font-weight: 650; font-size: 14px; }
 .rv-dacts { display: flex; gap: 6px; }
 .row.dya-ask { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
 .dya-text { position: relative; min-width: 0; }
