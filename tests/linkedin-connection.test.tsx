@@ -6,6 +6,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/components/save-form", () => ({ SaveForm: ({ label }: { label?: string }) => React.createElement("button", null, label ?? "Save") }));
 import { AgentTaskList } from "@/components/agent-task-list";
 import { LinkedinCardView } from "@/components/settings/linkedin-card";
+import { revealScrollDelta } from "@/components/settings/linkedin-card-actions";
 import { buildTaskContextInstructions, linkedinStageFinished } from "@/lib/agent-task-context";
 import type { AgentTaskRecord } from "@/lib/agent-tasks";
 import {
@@ -225,5 +226,33 @@ describe("LinkedIn card and Activity rendering", () => {
       const requeued = { ...cancelled, status: "queued", lastError: null } as AgentTaskRecord;
       expect(renderToStaticMarkup(<AgentTaskList tasks={[requeued]} timeZone="UTC" />)).not.toContain("LinkedIn skipped:");
     }
+  });
+});
+
+describe("bringing a grown LinkedIn card into view", () => {
+  // A 390 × 844 phone: the app bar covers the top 68 px and the bottom navigation the last 62.
+  const view = { top: 68, bottom: 782 };
+
+  it("scrolls the card's last line above the bottom navigation, keeping its top below the app bar", () => {
+    // Waiting for the sign-in: the card grew from 300 to 420 px and now ends under the navigation.
+    expect(revealScrollDelta({ top: 400, bottom: 820 }, view)).toBe(50);
+    const moved = { top: 400 - 50, bottom: 820 - 50 };
+    expect(moved.bottom).toBeLessThanOrEqual(view.bottom);
+    expect(moved.top).toBeGreaterThanOrEqual(view.top);
+  });
+
+  it("leaves the page alone when the card is already in full view or entirely off screen", () => {
+    expect(revealScrollDelta({ top: 100, bottom: 700 }, view)).toBe(0);
+    expect(revealScrollDelta({ top: 900, bottom: 1300 }, view)).toBe(0);
+    expect(revealScrollDelta({ top: -500, bottom: 40 }, view)).toBe(0);
+  });
+
+  it("brings a card whose top is under the app bar down below it", () => {
+    expect(revealScrollDelta({ top: 20, bottom: 500 }, view)).toBe(-60);
+  });
+
+  it("shows the last line first when the card is taller than the space", () => {
+    expect(revealScrollDelta({ top: 300, bottom: 1100 }, view)).toBe(330);
+    expect(revealScrollDelta({ top: 0, bottom: 760 }, view)).toBe(0);
   });
 });
