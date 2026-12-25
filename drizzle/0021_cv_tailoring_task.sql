@@ -34,10 +34,23 @@ UPDATE "agent_tasks" SET
 UPDATE "agent_tasks" SET "checkpoint" = "checkpoint" || '{"supersededBy":"cv_tailor"}'::jsonb
   WHERE "kind" = 'question'
     AND "request_id" IN (SELECT "id" FROM "requests" WHERE "purpose" = 'cv_tailoring');--> statement-breakpoint
-UPDATE "requests" SET
-    "status" = 'failed',
-    "error_md" = 'CV tailoring now prepares a proposal to review; retry to start it.',
-    "updated_at" = now()
-  WHERE "purpose" = 'cv_tailoring' AND "status" IN ('open', 'in_progress')
-    -- Compared as text: a new enum label cannot be used in the transaction that adds it.
-    AND NOT EXISTS (SELECT 1 FROM "agent_tasks" WHERE "agent_tasks"."request_id" = "requests"."id" AND "agent_tasks"."kind"::text = 'cv_tailor');
+-- A new enum label cannot be used in the transaction that adds it. That covers
+-- 'cv_tailor' above (hence the text comparison). On some PostgreSQL versions (16,
+-- not 18) it also covers 'failed' when an empty database runs 0002 and this file
+-- in one transaction, as Drizzle applies all pending migrations together.
+-- PL/pgSQL analyses the UPDATE only when it runs, and an empty database has no
+-- matching requests, so the guard keeps a fresh install from reading 'failed'.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM "requests"
+      WHERE "purpose" = 'cv_tailoring' AND "status" IN ('open', 'in_progress')
+        AND NOT EXISTS (SELECT 1 FROM "agent_tasks" WHERE "agent_tasks"."request_id" = "requests"."id" AND "agent_tasks"."kind"::text = 'cv_tailor')
+  ) THEN
+    UPDATE "requests" SET
+        "status" = 'failed',
+        "error_md" = 'CV tailoring now prepares a proposal to review; retry to start it.',
+        "updated_at" = now()
+      WHERE "purpose" = 'cv_tailoring' AND "status" IN ('open', 'in_progress')
+        AND NOT EXISTS (SELECT 1 FROM "agent_tasks" WHERE "agent_tasks"."request_id" = "requests"."id" AND "agent_tasks"."kind"::text = 'cv_tailor');
+  END IF;
+END $$;

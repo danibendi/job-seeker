@@ -2,10 +2,13 @@
 
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { hash } from "bcryptjs";
-import { parseEnvFile, quoteEnvValue } from "./lib/env-file.mjs";
+import { parseEnvFile, setEnvValue } from "./lib/env-file.mjs";
+import { createRedactor, runRedacted } from "./lib/redact.mjs";
+
+// Until the env file is read there is nothing to mask.
+let redact = (text) => String(text);
 
 function usage() {
   console.log(`Usage: npm run setup -- [options]
@@ -41,19 +44,6 @@ function argumentsFor(argv) {
   return result;
 }
 
-function setEnvLine(text, name, value) {
-  const lines = text.split(/\r?\n/);
-  const matcher = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`);
-  const replacement = `${name}=${quoteEnvValue(value)}`;
-  const index = lines.findIndex((line) => matcher.test(line));
-  if (index >= 0) lines[index] = replacement;
-  else {
-    if (lines.at(-1)?.trim()) lines.push("");
-    lines.push(replacement);
-  }
-  return lines.join("\n").replace(/\n*$/, "\n");
-}
-
 async function existingFile(file) {
   try {
     const stat = await lstat(file);
@@ -77,46 +67,57 @@ async function passwordFrom(options) {
   return process.env.JOB_SEEKER_LOGIN_PASSWORD ?? "";
 }
 
-function requireDatabase(values, migrate) {
-  if (values.DATABASE_URL) return;
-  if (migrate) throw new Error("DATABASE_URL is required. Put it in the environment file or process environment.");
-}
-
 async function main() {
   const options = argumentsFor(process.argv.slice(2));
   if (options.help) return usage();
 
   const target = path.resolve(options.envFile);
   let contents = await existingFile(target);
-  let values = parseEnvFile(contents);
+  const written = new Map();
+  const write = (name, value) => {
+    contents = setEnvValue(contents, name, value);
+    written.set(name, value);
+  };
+  // Read the file as the app would, except that the names setup writes or decides
+  // on take the file's own assignment instead of an exported value shadowing it.
+  const decided = ["SESSION_SECRET", "AUTH_PASSWORD_HASH", "OWNER_MCP_TOKEN"];
+  const exportedExcept = (names) => Object.fromEntries(Object.entries(process.env).filter(([name]) => !names.includes(name)));
 
   for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
-    if (process.env[name]) {
-      contents = setEnvLine(contents, name, process.env[name]);
-      values[name] = process.env[name];
-    }
+    if (process.env[name]) write(name, process.env[name]);
   }
 
-  if (!values.SESSION_SECRET) {
-    values.SESSION_SECRET = randomBytes(48).toString("base64url");
-    contents = setEnvLine(contents, "SESSION_SECRET", values.SESSION_SECRET);
-  }
+  const inserted = [];
+  let values = parseEnvFile(contents, { fromFile: [...decided, ...written.keys()], inserted });
+  redact = createRedactor({ fileValues: values, inserted, environment: process.env });
+
+  if (!values.SESSION_SECRET) write("SESSION_SECRET", randomBytes(48).toString("base64url"));
 
   const password = await passwordFrom(options);
   if (password) {
     if (password.length < 12) throw new Error("The login password must contain at least 12 characters");
-    values.AUTH_PASSWORD_HASH = await hash(password, 12);
-    contents = setEnvLine(contents, "AUTH_PASSWORD_HASH", values.AUTH_PASSWORD_HASH);
+    write("AUTH_PASSWORD_HASH", await hash(password, 12));
   } else if (!values.AUTH_PASSWORD_HASH) {
     throw new Error("Provide JOB_SEEKER_LOGIN_PASSWORD or --password-file on the first setup run");
   }
 
-  if (options.ownerMcp && !values.OWNER_MCP_TOKEN) {
-    values.OWNER_MCP_TOKEN = randomBytes(32).toString("hex");
-    contents = setEnvLine(contents, "OWNER_MCP_TOKEN", values.OWNER_MCP_TOKEN);
+  if (options.ownerMcp && !values.OWNER_MCP_TOKEN) write("OWNER_MCP_TOKEN", randomBytes(32).toString("hex"));
+
+  values = parseEnvFile(contents, { fromFile: [...decided, ...written.keys()] });
+  for (const [name, value] of written) {
+    if (values[name] !== value) {
+      throw new Error(`${name} could not be set in the environment file; remove its other assignments and run setup again`);
+    }
   }
 
-  requireDatabase(values, options.migrate);
+  // The migration reads the finished file as the app does, with the exported
+  // variables except those setup has just written there.
+  const migrationEnvironment = exportedExcept([...written.keys(), "JOB_SEEKER_LOGIN_PASSWORD"]);
+  const migrationValues = parseEnvFile(contents, { env: migrationEnvironment, inserted });
+  redact = createRedactor({ fileValues: { ...values, ...migrationValues }, inserted, environment: process.env });
+  if (options.migrate && !{ ...migrationEnvironment, ...migrationValues }.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required. Put it in the environment file or process environment.");
+  }
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, contents, { encoding: "utf8", mode: 0o600 });
   await chmod(target, 0o600);
@@ -132,19 +133,13 @@ async function main() {
   }
 
   const command = process.platform === "win32" ? "npm.cmd" : "npm";
-  const migrationEnvironment = { ...process.env, ...values };
-  delete migrationEnvironment.JOB_SEEKER_LOGIN_PASSWORD;
-  const migration = spawnSync(command, ["run", "db:migrate"], {
-    cwd: process.cwd(),
-    env: migrationEnvironment,
-    stdio: "inherit",
-  });
+  const migration = runRedacted(command, ["run", "db:migrate", "--", "--env-file", target], { env: migrationEnvironment }, redact);
   if (migration.error || migration.status !== 0) throw new Error("Database migration failed");
   console.log("Database migration: passed");
   console.log("Next step: start the app and finish /onboarding in your browser.");
 }
 
 main().catch((error) => {
-  console.error(`Setup failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  console.error(redact(`Setup failed: ${error instanceof Error ? error.message : "unknown error"}`));
   process.exitCode = 1;
 });
