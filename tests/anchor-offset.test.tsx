@@ -40,7 +40,7 @@ describe('in-page link offset below the sticky app bar', () => {
     expect(html).toMatch(/^<header class="appbar">.*<span hidden="" data-appbar-height=""><\/span><\/header>$/);
   });
 
-  it('follows the app bar when it grows, such as when Search now shows an error, and clears the value when it leaves', () => {
+  it('follows the app bar when it grows, such as when large text wraps its actions, and clears the value when it leaves', () => {
     const values = new Map<string, string>();
     const root = { style: { setProperty: (name: string, value: string) => values.set(name, value), removeProperty: (name: string) => values.delete(name) } };
     let height = 56;

@@ -193,6 +193,46 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     }
   });
 
+  // DEV-192: a refused Search now gives its reason in the page, not inside the sticky app bar.
+  await page.goto("/operator?tab=setup");
+  await page.waitForLoadState("networkidle");
+  for (const source of await page.getByRole("group", { name: "Sources" }).getByRole("checkbox").all()) await source.uncheck();
+  await click("Save Setup without sources", page.getByRole("button", { name: "Save", exact: true }), async () => {
+    await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible(clickDeadline);
+  });
+  await openActivity("timeline");
+  const barHeight = () => page.locator(".appbar").evaluate((bar) => bar.getBoundingClientRect().height);
+  const normalHeight = await barHeight();
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await click("Search now without sources → reason below the app bar", page.getByRole("button", { name: "Search now", exact: true }), async () => {
+    const reason = page.locator("p.error[role=alert]");
+    await expect(reason).toHaveText("Enable at least one search source in Operator → Setup first", clickDeadline);
+    await expect(page.locator(".appbar [role=alert]")).toHaveCount(0);
+    expect(await barHeight()).toBe(normalHeight);
+    await expect(page.locator(".appbar-title")).toBeInViewport({ ratio: 1 });
+    // It is scrolled into view, clear of the sticky bar, even when the page was scrolled down.
+    await expect.poll(async () => ((await reason.boundingBox())?.y ?? 0) - normalHeight, clickDeadline).toBeGreaterThanOrEqual(0);
+  });
+
+  await click("Operator → Setup in the reason", page.getByRole("alert").getByRole("link", { name: "Operator → Setup", exact: true }), async () => {
+    await expect(page).toHaveURL("/operator?tab=setup", clickDeadline);
+    await expect(page.getByRole("group", { name: "Sources" })).toBeVisible(clickDeadline);
+  });
+
+  // In a card, the reason gets the full line under the buttons, which stay together.
+  await page.goto("/settings?tab=schedule");
+  await page.waitForLoadState("networkidle");
+  await click("Search now in Settings → reason under the buttons", page.getByRole("button", { name: "Search now", exact: true }), async () => {
+    const foot = page.locator(".settings-foot", { has: page.getByRole("button", { name: "Search now", exact: true }) });
+    await expect(foot.getByRole("alert")).toHaveText("Enable at least one search source in Operator → Setup first", clickDeadline);
+    expect(await foot.evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      const reason = row.querySelector("[role=alert]")!.getBoundingClientRect();
+      const others = [...row.children].filter((child) => !child.matches("[role=alert]")).map((child) => child.getBoundingClientRect().bottom);
+      return { below: reason.top >= Math.max(...others), last: Math.abs(reason.bottom - box.bottom) < 1, full: Math.abs(reason.width - box.width) < 1 };
+    })).toEqual({ below: true, last: true, full: true });
+  });
+
   // Retry queues work. Keep it after the navigation checks so the Activity
   // refresh that can follow a queued task cannot rescue a stalled click.
   await openActivity("requests");

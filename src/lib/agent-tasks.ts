@@ -60,7 +60,7 @@ import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } fro
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
-import { assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
+import { SETUP_PLACE, SearchRefusedError, assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
 
 type Database = ReturnType<typeof getDb>;
 export type AgentTaskTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -303,10 +303,10 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
   });
 }
 
-const NO_SEARCH_SOURCE = "Enable at least one search source before starting a search";
+const NO_SEARCH_SOURCE = `Enable at least one search source in ${SETUP_PLACE} first`;
 
 export function assertSearchSourcesConfigured(sources: readonly string[]) {
-  if (!sources.length) throw new Error(NO_SEARCH_SOURCE);
+  if (!sources.length) throw new SearchRefusedError(NO_SEARCH_SOURCE);
 }
 
 /**

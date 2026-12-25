@@ -3,14 +3,13 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight, Ban, Bot, CircleCheck, Clock3, FileText, LoaderCircle, MessageCircle, Search, Settings2, ThumbsUp } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { TaskRefresh } from "@/components/task-refresh";
-import { AppBar } from "@/components/app-bar";
 import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { HashScroll } from "@/components/hash-scroll";
 import { Markdown } from "@/components/markdown";
 import { ResumeAssistant } from "@/components/resume-assistant";
-import { SearchNow } from "@/components/search-now";
+import { SearchNowAppBar } from "@/components/search-now";
 import { SubmitButton } from "@/components/submit-button";
 import { retryRequest } from "@/lib/actions";
 import { getActivityData } from "@/lib/data";
@@ -77,7 +76,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   return <>
     <HashScroll />
     <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
-    <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} running={searchRunning} />} />
+    <SearchNowAppBar title="Agent activity" back="/more" queued={searchQueued} running={searchRunning} />
     <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />
     <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</nav>
 

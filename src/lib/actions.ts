@@ -36,7 +36,7 @@ import {
 } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, legacyRequestTask, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
-import { assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch, selectableExecutors } from "@/lib/executor-options";
+import { SearchRefusedError, assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch, selectableExecutors } from "@/lib/executor-options";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
 import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
@@ -880,12 +880,19 @@ export async function saveScheduleSettings(form: FormData) {
   revalidateSettings();
 }
 
-export async function queueSearchNow() {
+/** Returns a refusal instead of throwing it: production builds replace the text of a thrown error. */
+export async function queueSearchNow(): Promise<{ ok: true } | { ok: false; error: string }> {
   await requireAgentControlSession();
-  const result = await enqueueSearchTask({ purpose: "search_now" });
+  let result: Awaited<ReturnType<typeof enqueueSearchTask>>;
+  try {
+    result = await enqueueSearchTask({ purpose: "search_now" });
+  } catch (error) {
+    if (error instanceof SearchRefusedError) return { ok: false, error: error.message };
+    throw error;
+  }
   if (result.created) schedulePostingRecheck(result.task.id);
   revalidatePath("/"); revalidatePath("/activity"); revalidatePath("/settings"); revalidatePath("/operator");
-  return result.created ? "queued" as const : "already_queued" as const;
+  return { ok: true };
 }
 
 export async function saveAgentExecution(form: FormData) {

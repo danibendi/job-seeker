@@ -75,10 +75,16 @@ export function searchExecutorSourcesRefusal(executor: string, sources: readonly
   return null;
 }
 
+/** Where search sources are switched on. Search now links these words to the screen. */
+export const SETUP_PLACE = "Operator → Setup";
+
+/** Why a search cannot be queued, in words meant for the person who asked for it. */
+export class SearchRefusedError extends Error {}
+
 /** Refuses a search configuration the direct model API cannot run, in Operator → Setup and when a search is queued. */
 export function assertSearchExecutorSources(executor: string, sources: readonly string[]) {
   const refusal = searchExecutorSourcesRefusal(executor, sources);
-  if (refusal) throw new Error(refusal);
+  if (refusal) throw new SearchRefusedError(refusal);
 }
 
 /**
