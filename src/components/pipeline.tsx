@@ -69,8 +69,16 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
     if (!scroller || !active) return;
     const box = scroller.getBoundingClientRect();
     const tab = active.getBoundingClientRect();
-    if (tab.right > box.right) scroller.scrollLeft += tab.right - box.right + 16;
-    else if (tab.left < box.left) scroller.scrollLeft -= box.left - tab.left + 16;
+    if (tab.left >= box.left && tab.right <= box.right) return;
+    // The strip settles with some tab at its left edge and springs back from a smaller nudge,
+    // so go to the nearest such resting place that shows the whole tab.
+    const startOf = (item: Element) => scroller.scrollLeft + item.getBoundingClientRect().left - box.left;
+    const end = scroller.scrollWidth - scroller.clientWidth;
+    const start = startOf(active);
+    const rests = [...scroller.querySelectorAll('[role="tab"]')].map((item) => Math.min(startOf(item), end))
+      .filter((rest) => rest <= start && start + tab.width <= rest + scroller.clientWidth);
+    const from = scroller.scrollLeft;
+    scroller.scrollLeft = rests.length ? rests.reduce((best, rest) => Math.abs(rest - from) < Math.abs(best - from) ? rest : best) : Math.min(start, end);
   }, [stage, view]);
 
   const filtered = useMemo(() => {
