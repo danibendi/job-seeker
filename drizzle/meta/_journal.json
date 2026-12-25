@@ -183,6 +183,13 @@
       "when": 1798179646789,
       "tag": "0025_search_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798179781725,
+      "tag": "0026_watchlist_checks",
+      "breakpoints": true
     }
   ]
 }
