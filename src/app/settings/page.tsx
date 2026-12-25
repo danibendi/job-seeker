@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
 import { SaveForm } from "@/components/save-form";
+import { FitSlider } from "@/components/settings/fit-slider";
 import { LocationsForm } from "@/components/settings/locations-form";
 import { ScheduleForm } from "@/components/settings/schedule-form";
 import { TokenField } from "@/components/settings/token-field";
@@ -64,7 +65,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "general" && <SaveForm action={saveGeneralSettings} className="card card-pad settings-card">
       <h2>General</h2>
-      <p className="small muted">Edit the workspace name, owner, assistant label, locale, and stable candidate ID in <Link className="link" href="/onboarding?edit=1">Workspace identity</Link>.</p>
+      <p className="small muted">Edit your name, the workspace name, assistant label and locale in <Link className="link" href="/onboarding?edit=1">Workspace identity</Link>.</p>
       <div><label className="label" htmlFor="tz">Time zone</label><Select id="tz" name="timeZone" defaultValue={timeZone}>{timeZoneOptions().map((zone) => <option value={zone} key={zone}>{zone.replaceAll("_", " ")}</option>)}</Select></div>
       <div className="field-grid">
         <div><label className="label" htmlFor="apps">Applications per week</label><Input id="apps" type="number" name="applicationsTarget" min={0} max={50} inputMode="numeric" defaultValue={target?.applicationsTarget ?? 3} required /></div>
@@ -78,10 +79,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <SaveForm key={stableJsonHash(settings).slice(0, 16)} action={saveSearchPreferences} className="card card-pad settings-card">
       <h2>What to look for</h2>
       <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Technical programme manager" />
-      <div>
-        <div className="between"><label className="label" htmlFor="min-fit" style={{ margin: 0 }}>Minimum fit score</label><output className="score sm good" htmlFor="min-fit">{settings.minimumFitScore}</output></div>
-        <input id="min-fit" className="range" type="range" name="minimumFitScore" min={0} max={100} step={5} defaultValue={settings.minimumFitScore} style={{ marginTop: 8 }} />
-      </div>
+      <FitSlider initial={settings.minimumFitScore} />
       <TokenField name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
       <TokenField name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
       <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Essential hands-on ML research" />

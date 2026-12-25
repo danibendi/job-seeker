@@ -21,6 +21,9 @@ import { inPostingCheckScope, isPostingMoved, postingDayLabel, postingMoveExplan
 type Detail = NonNullable<Awaited<ReturnType<typeof getJobDetail>>>;
 const steps = ["sourced", "to_apply", "applied", "screening", "interviewing", "offer"] as const;
 
+/** A one-tap decision is stored as "Triage decision: <verdict>"; the role's history says it in the words of the buttons. */
+const TRIAGE_NOTES: Record<string, string> = { "Triage decision: relevant": "Shortlisted", "Triage decision: maybe": "Saved for later", "Triage decision: irrelevant": "Passed" };
+
 export function JobView({ data, timeZone }: { data: Detail; timeZone?: string }) {
   const { job, company } = data;
   const factors = [...(job.fitFactors ?? [])];
@@ -58,7 +61,7 @@ export function JobView({ data, timeZone }: { data: Detail; timeZone?: string })
     { k: "Best CV", v: data.cv?.name ?? null },
   ].filter((fact) => fact.v);
   const timeline = [
-    ...data.history.map((item) => ({ id: item.id, date: item.createdAt, text: item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${JOB_STATUS_LABELS[item.toStatus]}${item.note ? ` · ${item.note}` : ""}` })),
+    ...data.history.map((item) => ({ id: item.id, date: item.createdAt, text: item.note && Object.hasOwn(TRIAGE_NOTES, item.note) ? TRIAGE_NOTES[item.note] : item.actor === "system" && item.toStatus === "archived" ? `${assistant} moved to Closed${item.note ? ` · ${item.note}` : ""}` : `${item.actor === "assistant" ? "Assistant moved" : "Moved"} to ${JOB_STATUS_LABELS[item.toStatus]}${item.note ? ` · ${item.note}` : ""}` })),
     ...data.activity.filter((item) => item.type !== "status_changed" && item.type !== "request_created").map((item) => ({ id: item.id, date: item.createdAt, text: item.type === "note_added" ? String(item.payload?.note ?? item.message) : item.message })),
   ].sort((a, b) => +new Date(b.date) - +new Date(a.date));
   const suggestions = [
