@@ -17,6 +17,8 @@ export type ReviewRow = {
   meta: string;
   fitScore: number | null;
   reasons: ReviewReason[];
+  /** A warning about the role's posting, such as how long since it was seen open (DEV-129). */
+  posting?: string | null;
 };
 
 /** `explained`: reasons or a note were saved; Add a reason then goes, so a second save cannot wipe the note. */
@@ -29,7 +31,7 @@ const FAILED = "That did not save. Try again.";
  * Review next on Home: decide each role with one tap. A decided row shrinks to its outcome with
  * Undo until Home reloads, and the next role joins so the list keeps `size` roles to decide.
  */
-export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; assistantLabel: string }) {
+export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; movedToClosed?: number; assistantLabel: string }) {
   const [order, setOrder] = useState<string[]>([]);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -142,7 +144,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
           <div className="rv-open">
             <div className="rv-head">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
-              <span style={{ minWidth: 0 }}><span className="title truncate">{row.title}</span><span className="meta truncate">{row.meta}</span></span>
+              <span style={{ minWidth: 0 }}><span className="title truncate">{row.title}</span><span className="meta truncate">{row.meta}</span>{row.posting && <span className="note warn truncate">{row.posting}</span>}</span>
               <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={row.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
               {row.reasons.length > 0 && <span className="rv-why">{row.reasons.map((reason) => <span className={`fx ${reason.direction === "+" ? "plus" : "minus"}`} key={`${reason.direction}${reason.factor}`}>
                 <span className="mk">{reason.direction === "+" ? <Check aria-hidden /> : <Minus aria-hidden />}</span>
@@ -161,6 +163,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
       })}
     </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
     {hidden > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{hidden} low-fit {hidden === 1 ? "role" : "roles"} hidden · <Link className="link" href="/pipeline?stage=sourced&min=0">show</Link></p>}
+    {movedToClosed > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{movedToClosed} {movedToClosed === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <Link className="link" href="/pipeline?stage=closed">show</Link></p>}
 
     <PassReasonSheet
       pass={reasonFor ? { jobId: reasonFor.row.id, feedbackId: reasonFor.receipt.feedbackId ?? "", title: reasonFor.row.title } : null}

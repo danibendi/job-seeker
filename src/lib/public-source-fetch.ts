@@ -104,7 +104,7 @@ function pinnedLookup(hostname: string, addresses: Awaited<ReturnType<typeof res
   }) as LookupFunction;
 }
 
-type FetchedPage = { finalUrl: URL; status: number; contentType: string; body: Buffer };
+type FetchedPage = { finalUrl: URL; status: number; contentType: string; body: Buffer; redirected: boolean };
 
 async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0): Promise<FetchedPage> {
   const addresses = await resolvePinnedAddress(initialUrl.hostname, deadline);
@@ -139,6 +139,15 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
         "User-Agent": "JobSeekerSourceVerifier/1.0",
       },
     }, (response) => {
+      // Gone is gone: a 404 or 410 settles a posting check whatever its body's size or encoding.
+      if (response.statusCode === 404 || response.statusCode === 410) {
+        response.destroy();
+        if (settled) return;
+        settled = true;
+        finish();
+        resolve({ status: response.statusCode, headers: response.headers, data: Buffer.alloc(0) });
+        return;
+      }
       const chunks: Buffer[] = [];
       let size = 0;
       const declared = Number(response.headers["content-length"] ?? 0);
@@ -183,11 +192,19 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
     if (!location) throw new PublicSourceFetchError("Source redirect did not provide a destination");
     const redirected = publicHttpsUrl(new URL(location, initialUrl).href);
     if (redirected.hostname !== initialUrl.hostname) throw new PublicSourceFetchError("Source redirect changed hostname");
-    return fetchPinnedHtml(redirected, deadline, redirects + 1);
+    const followed = await fetchPinnedHtml(redirected, deadline, redirects + 1);
+    return { ...followed, redirected: true };
   }
   const contentType = String(body.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
-  return { finalUrl: initialUrl, status: body.status, contentType, body: body.data };
+  return { finalUrl: initialUrl, status: body.status, contentType, body: body.data, redirected: false };
 }
+
+const ACCENT_MARKS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", uml: "\u0308", tilde: "\u0303", ring: "\u030a", cedil: "\u0327", caron: "\u030c" };
+const NAMED_ENTITIES: Record<string, string> = {
+  ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", sbquo: "‚", bdquo: "„", hellip: "…", middot: "·", bull: "•",
+  szlig: "ß", aelig: "æ", AElig: "Æ", oslash: "ø", Oslash: "Ø", oelig: "œ", OElig: "Œ", eth: "ð", thorn: "þ",
+  euro: "€", pound: "£", yen: "¥", cent: "¢", copy: "©", reg: "®", trade: "™", deg: "°", times: "×", shy: "",
+};
 
 function decodeEntities(value: string) {
   const codePoint = (raw: string, radix: number) => {
@@ -197,6 +214,9 @@ function decodeEntities(value: string) {
   return value
     .replace(/&#(\d{1,7});/g, (_, code) => codePoint(code, 10))
     .replace(/&#x([0-9a-f]{1,6});/gi, (_, code) => codePoint(code, 16))
+    // Accented letters (&eacute; → é, &Ccedil; → Ç …) and common punctuation; other names stay as written.
+    .replace(/&([A-Za-z])(acute|grave|circ|uml|tilde|ring|cedil|caron);/g, (_, letter: string, mark: string) => `${letter}${ACCENT_MARKS[mark]}`.normalize("NFC"))
+    .replace(/&([A-Za-z]{2,8});/g, (entity, name: string) => NAMED_ENTITIES[name] ?? entity)
     .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">");
 }
@@ -278,4 +298,159 @@ export async function verifyPublicSource(input: {
     apply_signal: true,
     vacancy_section_signal_count: inspection.vacancySectionSignalCount,
   });
+}
+
+export type PostingCheckOutcome = "open" | "closed" | "unknown";
+export type PostingPage = { status: number; contentType: string; html: string; redirected: boolean };
+
+/** Words that mark a bot wall, sign-in or consent page when they are its title or main heading. */
+const REFUSAL_PAGE = /\b(?:access denied|forbidden|captcha|are you (?:a )?human|verify you are (?:a )?human|verifying you are human|just a moment|checking your browser|security check|enable javascript|unusual traffic|request (?:was )?blocked|attention required|sign in|log in|login|rate limit(?:ed)?|too many requests|cookies?|consent|privacy (?:settings|preferences|choices))\b/i;
+/** Markup that only challenge, bot-check and sign-in pages carry (not the reCAPTCHA many application forms embed). */
+// Turnstile and reCAPTCHA widgets also sit inside ordinary application forms, so they are not listed;
+// a full-page check still shows as its title or main heading ("Verifying you are human").
+const CHALLENGE_MARKUP = /cf-challenge|challenge-platform|px-captcha|_incapsula_|datadome|<input[^>]+type=["']?password/i;
+/** Ways a live vacancy lets someone apply. */
+/**
+ * A working way to apply: an Apply link, button or submit control, an apply URL, or an upload
+ * form. Wording such as "You can no longer apply" is not one.
+ */
+const APPLICATION_CONTROLS = [
+  /<(?:a|button)\b[^>]*>(?:\s|<[^>]+>)*(?:apply|submit (?:your |an |my )?application|start (?:your |an |my )?application)\b/i,
+  /<a\b[^>]*\bhref\s*=\s*["']?[^"'\s>]*apply/i,
+  /<input\b[^>]*\btype\s*=\s*["']?file\b/i,
+];
+
+function offersApplication(html: string) {
+  if (APPLICATION_CONTROLS.some((pattern) => pattern.test(html))) return true;
+  // A submit input labelled Apply, whatever order its attributes come in.
+  return [...html.matchAll(/<input\b[^>]*>/gi)].some(([tag]) => /\btype\s*=\s*["']?submit\b/i.test(tag) && /\bvalue\s*=\s*(?:"[^"]*\bapply\b|'[^']*\bapply\b|apply\b)/i.test(tag));
+}
+/** A careers listing: where a removed vacancy's link usually lands. */
+const JOB_LISTING_TEXT = /\b(?:open (?:positions|roles|jobs|vacancies)|current (?:openings|vacancies|opportunities)|job openings|all jobs|\d+ (?:open )?(?:jobs|roles|positions|vacancies))\b/i;
+/** Below this much visible text a page is a shell or an interstitial, not evidence of anything. */
+const MIN_EVIDENCE_TEXT = 500;
+
+/** Like normalizedText, but keeps letters and digits in every script (Hebrew, Arabic, CJK …). */
+function unicodeText(value: string) {
+  return decodeEntities(value).normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** The page's visible text split into its own blocks (headings, paragraphs, list items, cells …). */
+function visibleBlocks(html: string) {
+  return html
+    .replace(/<!--[^]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg)\b[^>]*>[^]*?<\/\1\s*>/gi, " ")
+    .split(/<\/?(?:p|div|li|ul|ol|h[1-6]|section|article|header|footer|main|aside|nav|br|tr|td|th|dt|dd|blockquote|button|form|label)\b[^>]*>/i)
+    .map((block) => visibleStaticText(block))
+    .filter(Boolean);
+}
+
+/**
+ * A block that is itself a notice that a vacancy is closed: short, and not a
+ * question or a condition ("Posting closed?", "Is this posting closed …",
+ * "When a job is closed, we will email you").
+ */
+function isClosureNotice(block: string, title: string) {
+  if (block.length > 240 || block.includes("?")) return false;
+  const pattern = new RegExp(SOFT_CLOSED.source, "gi");
+  for (const match of block.matchAll(pattern)) {
+    const before = block.slice(Math.max(0, (match.index ?? 0) - 40), match.index ?? 0);
+    // About this vacancy: either it names the saved role, or it is a bare notice ("Sorry, this job
+    // is no longer available"), not an entry about another role ("Lead Designer: position filled").
+    const lead = block.slice(0, match.index ?? 0);
+    if (!` ${unicodeText(block)} `.includes(` ${title} `) && (lead.includes(":") || unicodeText(lead).split(" ").filter(Boolean).length > 3)) continue;
+    // "When a job posting is closed", "if the role's job is closed": the wording follows a condition word.
+    if (/\b(?:when|if|once|after|until|before|unless|whether|is|was|are|has)\s+(?:(?:the|this|that|a|an|any|your|our)\s+)?(?:[\p{L}'’]+\s+)?$/iu.test(before)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The part of the page about this vacancy: asides, and everything after a "Similar
+ * roles" / "Related jobs" / "Other openings" heading, describe other vacancies.
+ */
+function vacancyContent(html: string) {
+  const withoutAsides = html.replace(/<aside\b[^>]*>[^]*?<\/aside\s*>/gi, " ");
+  // Judge each heading by its visible text, so inline markup (<span>Related</span> jobs) still counts.
+  const related = [...withoutAsides.matchAll(/<h([1-6])\b[^>]*>([^]*?)<\/h\1\s*>/gi)]
+    .find((match) => /^(?:similar|related|other|more|recommended|recent|latest)\b.{0,40}\b(?:jobs?|roles?|positions?|openings?|vacanc(?:y|ies)|opportunities)\b/i.test(visibleStaticText(match[2])));
+  return related?.index != null ? withoutAsides.slice(0, related.index) : withoutAsides;
+}
+
+/** Text of the given elements, each block separately. */
+function elementsText(html: string, tags: string) {
+  return [...html.matchAll(new RegExp(`<(${tags})\\b[^>]*>([^]*?)<\\/\\1\\s*>`, "gi"))].map((match) => visibleStaticText(match[2])).join(" · ");
+}
+
+/** The page without site-wide chrome, where a "Search jobs" link says nothing about this page. */
+function mainContent(html: string) {
+  return html.replace(/<(nav|header|footer)\b[^>]*>[^]*?<\/\1\s*>/gi, " ");
+}
+
+/**
+ * A link to one vacancy: its path after /jobs/, /careers/ etc. carries an ID of five or
+ * more digits, as Greenhouse, Workday, Lever and most ATSs use. Word slugs are not
+ * counted: they cannot be told apart from team, category or place pages
+ * (/careers/product-and-design, /careers/united-arab-emirates), and a listing that only
+ * uses slugs simply leaves the role "unknown" for the 30-day rule.
+ */
+function isVacancyLink(href: string) {
+  const match = href.match(/\/(?:jobs?|careers?|positions?|vacanc(?:y|ies)|openings?|roles?)\/([^?#]+)/i);
+  return Boolean(match && /\d{5,}/.test(match[1]));
+}
+
+const LOCATION_PICKER = /\b(?:(?:choose|select|change|pick)\s+(?:your\s+)?(?:country|region|location|language|site)|by\s+(?:country|region|location|language|office|city))\b/i;
+
+function looksLikeJobListing(html: string) {
+  const main = mainContent(html);
+  const headings = elementsText(main, "h1|h2|h3");
+  if (LOCATION_PICKER.test(headings)) return false;
+  const jobLinks = new Set([...main.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#]+)["']/gi)].map((match) => match[1]).filter(isVacancyLink));
+  return jobLinks.size >= 3 || JOB_LISTING_TEXT.test(headings);
+}
+
+/**
+ * Decides whether a saved role's posting is still open from one direct fetch.
+ *
+ * A page that shows the role's title is open, unless it also carries a closure
+ * notice and offers no way to apply (then closed), or is itself a sign-in or
+ * challenge page (then unknown); a notice next to a way to apply is unknown.
+ * A page without the title is closed only on clear evidence: HTTP 404 or 410, a
+ * closure notice, or a same-host redirect to a careers listing. Anything else
+ * (refusals, challenge, consent or sign-in pages, language or country pickers,
+ * empty app shells, errors, a page without the title and without a redirect) is
+ * "unknown" and leaves the role where it is.
+ */
+export function classifyPostingPage(page: PostingPage, expectedTitle: string): PostingCheckOutcome {
+  if (page.status === 404 || page.status === 410) return "closed";
+  if (page.status !== 200 || !new Set(["text/html", "application/xhtml+xml"]).has(page.contentType)) return "unknown";
+  const title = unicodeText(expectedTitle);
+  if (!title) return "unknown";
+  const blocks = visibleBlocks(page.html);
+  const visible = blocks.join(" ");
+  const notice = visibleBlocks(vacancyContent(page.html)).some((block) => isClosureNotice(block, title));
+  // Every copy of the role's own title is removed, so "Cookie Policy Manager" is not a cookie banner.
+  const titlePattern = new RegExp(` ${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?= )`, "gu");
+  const withoutRoleTitle = (text: string) => ` ${unicodeText(text)} `.replace(titlePattern, " ");
+  if (` ${unicodeText(visible)} `.includes(` ${title} `)) {
+    // Page title and main heading only: a cookie banner's smaller heading on a live posting is not a refusal.
+    if (CHALLENGE_MARKUP.test(page.html) || REFUSAL_PAGE.test(withoutRoleTitle(elementsText(page.html, "title|h1")))) return "unknown";
+    if (!notice) return "open";
+    return offersApplication(page.html) ? "unknown" : "closed";
+  }
+  if (CHALLENGE_MARKUP.test(page.html) || REFUSAL_PAGE.test(withoutRoleTitle(elementsText(page.html, "title|h1|h2")))) return "unknown";
+  if (notice) return "closed";
+  if (visible.length < MIN_EVIDENCE_TEXT) return "unknown";
+  return page.redirected && looksLikeJobListing(page.html) ? "closed" : "unknown";
+}
+
+export async function checkPostingStillOpen(input: { url: string; expectedTitle: string; timeoutMs?: number }): Promise<PostingCheckOutcome> {
+  try {
+    const fetched = await fetchPinnedHtml(publicHttpsUrl(input.url), Date.now() + Math.min(input.timeoutMs ?? FETCH_DEADLINE_MS, FETCH_DEADLINE_MS));
+    return classifyPostingPage({ status: fetched.status, contentType: fetched.contentType, html: fetched.body.toString("utf8"), redirected: fetched.redirected }, input.expectedTitle);
+  } catch {
+    // Refused, unreachable, too large, another host, or a URL this fetch never follows.
+    return "unknown";
+  }
 }
