@@ -26,6 +26,7 @@ const pages = [
   { name: "locations", route: "/settings?tab=locations", text: "Where" },
   { name: "schedule", route: "/settings?tab=schedule", text: "Schedule" },
   { name: "operator-setup", route: "/operator?tab=setup", text: "Who runs the work" },
+  { name: "notifications", route: "/settings?tab=notifications", text: "What to send" },
   { name: "mobile-dashboard", route: "/", text: "Review next", mobile: true },
 ];
 

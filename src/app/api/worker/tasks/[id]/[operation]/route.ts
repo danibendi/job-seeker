@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { agentTasks } from "@/db/schema";
 import { completeAgentTask, failAgentTask, recordWorkerContact, renewAgentTaskLease, updateAgentTaskProgress, waitAgentTaskForUser, WORKER_PAUSE_REASONS } from "@/lib/agent-tasks";
 import { unauthorized } from "@/lib/api-auth";
+import { scheduleNotificationDispatch } from "@/lib/notifications";
 import { authenticateWorker, readWorkerJson, workerError, WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
 export const runtime = "nodejs";
@@ -35,6 +36,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (params.operation === "complete") {
       if (!input.result) throw new WorkerHttpError("result is required", 400);
       const result = await completeAgentTask(id, grant, input.result);
+      scheduleNotificationDispatch();
       return Response.json({ task: publicAgentTask(result.task), replayed: result.replayed });
     }
     if (params.operation === "fail") {
@@ -43,6 +45,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const task = input.waiting_for_user
         ? await waitAgentTaskForUser(id, grant, { ...input.checkpoint, message: input.error }, undefined, undefined, { pauseWorker: input.pause_worker })
         : await failAgentTask(id, grant, input.error, { retryable: input.retryable ?? false, checkpoint: input.checkpoint });
+      scheduleNotificationDispatch();
       return Response.json({ task: publicAgentTask(task) });
     }
     return Response.json({ error: "Unknown operation" }, { status: 404 });

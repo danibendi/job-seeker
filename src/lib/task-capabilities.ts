@@ -15,6 +15,7 @@ import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } fro
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { publicAgentTask } from "@/lib/worker-tasks";
+import { queueTailoringNotification } from "@/lib/notifications";
 
 export type TaskTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 export type TaskRow = typeof agentTasks.$inferSelect;
@@ -233,6 +234,7 @@ export async function saveCvTailoring(task: TaskRow, input: z.infer<typeof cvTai
     const payload = { task_id: task.id, request_id: request.id, tailoring_id: tailoring.id, job_id: request.jobId, cv_variant_id: cv.id, changes: input.changes.length };
     await tx.insert(eventsOutbox).values({ type: "cv_tailoring_proposed", payload });
     await tx.insert(activityLog).values({ actor: "system", type: "cv_tailoring_proposed", jobId: request.jobId, message: `Proposed ${input.changes.length} CV ${input.changes.length === 1 ? "change" : "changes"} for this role.`, payload });
+    await queueTailoringNotification(tx, tailoring.id);
   }
   await tx.update(agentTasks).set({ checkpoint: { ...task.checkpoint, _server: { ...serverState, cvTailoring } }, updatedAt: new Date() }).where(eq(agentTasks.id, task.id));
   // The proposal and the request's outcome are published together: the role and

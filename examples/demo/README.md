@@ -74,7 +74,7 @@ Stable tour routes returned by the script include:
 | Disabled schedule | `/settings?tab=schedule` |
 | Unassigned executors | `/operator?tab=setup` |
 
-The tables that must be empty are the workspace business tables: companies/jobs and their workflow children, CVs/documents, interviews, directories, strategy/events/targets, requests/rejections, automation and activity history, settings/preferences, outbox and LinkedIn ingestion/search state, and agent tasks. Migration metadata and login-attempt audit rows are outside the business-data check.
+The tables that must be empty are the workspace business tables: companies/jobs and their workflow children, CVs/documents, interviews, directories, strategy/events/targets, requests/rejections, automation and activity history, settings/preferences, outbox and LinkedIn ingestion/search state, notification devices and messages, and agent tasks. Migration metadata and login-attempt audit rows are outside the business-data check.
 
 ## Fictional evaluation cases
 

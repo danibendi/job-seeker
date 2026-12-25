@@ -24,8 +24,13 @@ Variables prefixed `NEXT_PUBLIC_` are included in browser code by Next.js. Never
 | `COMPASS_SCHEDULER_TOKEN` | Trigger scheduler ticks |
 | Task-attempt token | Write only for one current durable claim |
 | `LINKEDIN_COLLECTOR_TOKEN` | Submit collector evidence through its endpoint |
+| `WEB_PUSH_VAPID_PRIVATE_KEY` | Sign notifications as this installation; never leaves the app |
 
 Do not collapse these into one deployment token. A worker should receive only its own registration token before claim; the app issues the narrower attempt credential after durable ownership is established.
+
+## Phone notifications
+
+A device that turns notifications on stores its browser push endpoint and encryption keys in `push_devices`. The endpoint is a delivery capability, so it is never logged or shown; the app accepts only the browser vendors' push services as endpoints, which keeps a stored address from making the server call anywhere else. Each message is encrypted for its device before it leaves the app, so the push service sees only ciphertext. Messages name roles, companies, questions and short error lines, and a tap opens only a page inside the app. Only a signed-in browser can register or change a device. Signing out removes the browser's own registration, found through its httpOnly device cookie, even when the session has already expired; the cookie is kept if removal fails so the next sign-out can retry.
 
 ## Reports and logs
 

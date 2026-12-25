@@ -39,6 +39,10 @@ Upgrade the app and run its migrations before upgrading workers: an older app re
 
 The app worker registration fixes the executor identity. Each worker requests only the task kinds it can execute; task kinds are a client capability filter, not a separate server-side permission boundary. For `api`, `COMPASS_API_TASK_KINDS` is also sent with claims so unsupported kinds are never requested. Configure API search tasks with `sources: ["public"]`; the API adapter refuses mixed public/LinkedIn tasks.
 
+## Notifications
+
+Workers never send notifications. The app decides and sends them after the durable event: a search's final completion (once its evaluations finish, or after an hour), a question's answer, a CV tailoring proposal saved with `save_cv_tailoring`, a final failure of a search, question or CV tailoring task, such a task waiting for the owner, and a worker pause. No worker endpoint, payload field or package change is involved. Owner MCP tools notify too: `answer_request`, `propose_cv_tailoring` and `record_watchlist_check`. Give `record_watchlist_check` `has_news: false` when a check found nothing new; otherwise changed, nonblank findings are sent when **Watchlist findings** is switched on.
+
 ## Direct API executor
 
 Required environment:

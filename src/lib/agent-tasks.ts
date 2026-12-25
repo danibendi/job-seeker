@@ -45,6 +45,13 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { lockEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import {
+  queueAnswerNotification,
+  queueFailedTaskNotification,
+  queuePausedWorkerNotification,
+  queueSearchNotification,
+  queueWaitingTaskNotification,
+} from "@/lib/notifications";
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -97,6 +104,12 @@ function requestStatusUnlessSaved(status: "open" | "in_progress" | "failed") {
 }
 function requestErrorUnlessSaved(error: string | null) {
   return sql`case when ${SAVED_OUTCOME} then null else ${error}::text end`;
+}
+/** Whether the request's result is already saved. No problem is then reported for its task: the owner was told the result is ready. */
+async function outcomeSaved(store: AgentTaskTransaction, requestId: string | null) {
+  if (!requestId) return false;
+  const [saved] = await store.select({ id: requests.id }).from(requests).where(and(eq(requests.id, requestId), SAVED_OUTCOME)).limit(1);
+  return Boolean(saved);
 }
 /** Leaves a published outcome's timestamp alone, so a late lifecycle write cannot make an old result look newest. */
 function requestUpdatedUnlessSaved(now: Date) {
@@ -379,6 +392,7 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
       ).where(eq(requests.id, task.requestId));
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
+    if (failed && !(await outcomeSaved(tx, task.requestId))) await queueFailedTaskNotification(tx, task, "The worker stopped responding before it finished.");
   }
 }
 
@@ -511,6 +525,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         if (candidate.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
           .where(eq(requests.id, candidate.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate.id, kind: candidate.kind }, message);
+        if (!(await outcomeSaved(store, candidate.requestId))) await queueWaitingTaskNotification(store, candidate, message, false);
       }
     }
     const claimToken = randomBytes(32).toString("base64url");
@@ -675,6 +690,8 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       { task_id: updated.id, kind: updated.kind, request_id: updated.requestId, ...(partialSearch ? { partial: true } : {}) },
       continuing ? "Search chunk completed; collection will continue from its saved position." : partialSearch ? "Search finished with incomplete coverage." : `Completed ${updated.kind.replaceAll("_", " ")} task.`,
     );
+    if (!continuing && updated.kind === "search" && updated.requestId) await queueSearchNotification(store, updated.requestId, now);
+    if (updated.kind === "question" && updated.requestId) await queueAnswerNotification(store, updated.requestId);
     return { task: publicTask(updated), replayed: false };
   });
 }
@@ -869,6 +886,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
         total_sessions: recovery.totalSessions,
       } } : {}),
     }, retry ? `Queued ${updated.kind.replaceAll("_", " ")} task for another attempt.` : `${updated.kind.replaceAll("_", " ")} task failed.`);
+    if (!retry && !(await outcomeSaved(store, updated.requestId))) await queueFailedTaskNotification(store, updated, error);
     return publicTask(updated);
   });
 }
@@ -901,6 +919,11 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
         .onConflictDoUpdate({ target: agentWorkerPauses.workerId, set: { executor: updated.executor, reason: options.pauseWorker, taskId: updated.id, pausedAt: now } });
       await emitTaskEvent(store, "system", "agent_worker_paused", { worker_id: grant.workerId, executor: updated.executor, reason: options.pauseWorker, task_id: updated.id },
         `Paused the ${executorLabel(updated.executor)} worker: ${pauseReasonLabel(options.pauseWorker)}. It takes no new tasks until you resume it.`);
+      // The pause is the problem to report; the task it holds is part of it.
+      await queuePausedWorkerNotification(store, { workerId: grant.workerId, reason: options.pauseWorker, pausedAt: now });
+    } else {
+      const { message } = mergedCheckpoint as Record<string, unknown>;
+      if (!(await outcomeSaved(store, updated.requestId))) await queueWaitingTaskNotification(store, updated, typeof message === "string" ? message : "", hasAuthenticationStop(mergedCheckpoint));
     }
     return publicTask(updated);
   });

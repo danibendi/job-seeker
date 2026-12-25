@@ -1,5 +1,7 @@
+import { AnswerFocus } from "@/components/answer-focus";
 import { Disclosure } from "@/components/disclosure";
 import { Markdown } from "@/components/markdown";
+import { answerEntryId } from "@/lib/answer-link";
 import { roleQuestionStatusLabel, type AssistantStatus } from "@/lib/assistant-status";
 import { formatShortDate } from "@/lib/format";
 
@@ -16,9 +18,11 @@ export function QaList({
   assistantStatus?: AssistantStatus;
   interruptedRequestIds?: readonly string[];
 }) {
-  if (!requests.length) return null;
+  // Mounted even with no questions, so an answer link to one that is gone still loses its parameter.
+  if (!requests.length) return <AnswerFocus />;
   const interrupted = new Set(interruptedRequestIds);
-  return <div className="qa">{requests.slice(0, limit).map((request) => {
+  // Older questions are on the page but hidden, so an answer's notification can still show the one it names.
+  return <div className="qa">{requests.map((request, index) => {
     const statusText = assistantStatus
       ? roleQuestionStatusLabel(request, assistantStatus, interrupted)
       : request.status === "failed"
@@ -28,10 +32,10 @@ export function QaList({
           : request.status === "in_progress" && !interrupted.has(request.id)
             ? "An agent is working on it"
             : "Waiting for an agent";
-    return <div className="qa-item" key={request.id}>
+    return <div className="qa-item" key={request.id} id={answerEntryId(request.id)} hidden={index >= limit}>
       {request.status === "answered" && request.responseMd
         ? <Disclosure quiet title={<span className="qa-q">{request.text}</span>} meta={formatShortDate(request.answeredAt ?? request.createdAt)}><Markdown className="compact" content={request.responseMd} /></Disclosure>
         : <><div className="qa-q">{request.text}</div><div className="qa-status">{statusText}</div></>}
     </div>;
-  })}</div>;
+  })}<AnswerFocus /></div>;
 }
