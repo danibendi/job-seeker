@@ -6,6 +6,7 @@ import { activityLog, agentTasks, eventsOutbox, jobs, jobStatusHistory, type Pos
 import { getAppTimeZone } from "@/lib/data";
 import { checkPostingStillOpen } from "@/lib/public-source-fetch";
 import { POSTING_CHECK_CLAIM_MS, POSTING_CHECK_STATUSES, POSTING_NOT_SEEN_MOVE_DAYS, postingCheckDue, postingMoveReason, type PostingFields } from "@/lib/posting-status";
+import { historyClock } from "@/lib/history-clock";
 
 /** Stay well inside a 60-second serverless limit: no new step starts after this, and each fetch stops at 10 s. */
 const RUN_BUDGET_MS = 45_000;
@@ -64,8 +65,8 @@ async function claimCheck(job: Candidate, now: Date, timeZone: string) {
 async function moveInTransaction(tx: Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0], current: Candidate & { triagedAt: Date | null }, reason: PostingMoveReason, now: Date) {
   const note = reason === "posting_closed" ? "Posting closed" : `Not seen open for ${POSTING_NOT_SEEN_MOVE_DAYS} days`;
   await tx.update(jobs).set({ status: "archived", statusChangedAt: now, postingMovedAt: now, postingMovedReason: reason }).where(eq(jobs.id, current.id));
-  // Dated by a clock read with the role's row locked, not by the transaction's start, so it sorts after a move that finished first.
-  await tx.insert(jobStatusHistory).values({ jobId: current.id, fromStatus: current.status, toStatus: "archived", note, fromTriaged: Boolean(current.triagedAt), actor: "system", createdAt: new Date() });
+  // Dated with the role's row locked, and after its latest entry, so it sorts after a move that finished first.
+  await tx.insert(jobStatusHistory).values({ jobId: current.id, fromStatus: current.status, toStatus: "archived", note, fromTriaged: Boolean(current.triagedAt), actor: "system", createdAt: await historyClock(tx, current.id) });
   await tx.insert(activityLog).values({
     actor: "system", type: "posting_moved", jobId: current.id,
     message: reason === "posting_closed" ? `Moved ${current.title} to Closed: the posting had closed.` : `Moved ${current.title} to Closed: not seen open for ${POSTING_NOT_SEEN_MOVE_DAYS} days.`,
