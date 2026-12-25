@@ -989,19 +989,22 @@ export async function updateAgency(form: FormData) {
   revalidatePath("/agencies");
 }
 
-export async function addWatchlistSource(form: FormData) {
+/** Returns the new site's id and type so the Watchlist can show its row (DEV-132). */
+export async function addWatchlistSource(form: FormData): Promise<{ id: string; kind: (typeof WATCHLIST_KINDS)[number] }> {
   await requireAgentControlSession();
   const label = required(form, "label").slice(0, 240);
   const url = httpUrl(required(form, "url"), "Link");
   const kind = required(form, "kind") as (typeof WATCHLIST_KINDS)[number];
   const cadence = required(form, "cadence") as (typeof WATCHLIST_CADENCES)[number];
   if (!WATCHLIST_KINDS.includes(kind) || !WATCHLIST_CADENCES.includes(cadence) || !url) throw new Error("Invalid source");
-  await getDb().transaction(async (tx) => {
+  const id = await getDb().transaction(async (tx) => {
     const [created] = await tx.insert(watchlistItems).values({ label, url, kind, cadence }).onConflictDoNothing({ target: watchlistItems.url }).returning({ id: watchlistItems.id });
     if (!created) throw new Error("That link is already watched");
     await emitOwnerEvent(tx, "watchlist_added", { watchlist_id: created.id, label, url, kind, cadence }, `Started watching ${label}.`);
+    return created.id;
   });
   revalidatePath("/watchlist");
+  return { id, kind };
 }
 
 export async function updateWatchlistSource(form: FormData) {
