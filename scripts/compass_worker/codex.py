@@ -451,7 +451,7 @@ class CodexAdapter:
                 instructions += ("\n\nThe worker's LinkedIn stage has run for this search. Its result, "
                                  "including any LinkedIn sign-in the owner must renew, is recorded and shown "
                                  "to the owner by the app. It is not a reason to return waiting_for_user; "
-                                 "report only the public search.")
+                                 "report only the rest of this search.")
         task_context = {
             "task_id": claim.id,
             "kind": claim.task.get("kind"),
