@@ -163,7 +163,7 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
       })}
     </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
     {hidden > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{hidden} low-fit {hidden === 1 ? "role" : "roles"} hidden · <Link className="link" href="/pipeline?stage=sourced&min=0">show</Link></p>}
-    {movedToClosed > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}>{movedToClosed} {movedToClosed === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <Link className="link" href="/pipeline?stage=closed">show</Link></p>}
+    {movedToClosed > 0 && <p className="faint tiny" style={{ textAlign: "center", marginTop: 8 }}><Link href="/pipeline?stage=closed" style={{ display: "block" }}>{movedToClosed} {movedToClosed === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <span className="link">show</span></Link></p>}
 
     <PassReasonSheet
       pass={reasonFor ? { jobId: reasonFor.row.id, feedbackId: reasonFor.receipt.feedbackId ?? "", title: reasonFor.row.title } : null}
