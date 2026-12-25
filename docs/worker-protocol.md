@@ -147,7 +147,7 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 
 `GET|POST /api/worker/mcp` accepts only the current attempt capability. Every tool call includes `task_id` and `attempt`. The server rechecks running status, worker, attempt, token, and lease. Core tools are:
 
-- `get_task_context` and `get_task_context_section` for versioned policy, request, CV, evidence, and checkpoint context;
+- `get_task_context` and `get_task_context_section` for versioned policy, request, CV, evidence, and checkpoint context. A context past the size limit comes back as a manifest (`context_mode: "sectioned"`) that lists its sections and still carries `settings`, `effectivePolicy`, `policyHash` and `instructions`, which the LinkedIn collector reads before any section;
 - `verify_public_source` then `save_job` for a direct public employer/ATS vacancy;
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
 - `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;

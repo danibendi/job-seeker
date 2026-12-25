@@ -203,6 +203,16 @@ describe("large task context sections", () => {
     expect(withWatchlist.sections.map((section) => section.name)).toContain("watchlist");
   });
 
+  it("keeps the search policy in a sectioned context, for the LinkedIn collector's lane plan", () => {
+    // A mixed search: enough new Watchlist roles to push the context past the limit.
+    const roles = Array.from({ length: 400 }, (_, index) => ({ site_id: `site-${index % 4}`, role_id: `role-${index}`, title: `Synthetic role ${index}`, place: "London", url: `https://jobs.example/roles/${index}`, note: "n".repeat(200) }));
+    const effectivePolicy = { roles: { targets: ["Design Program Manager"] } };
+    const manifest = sectioned({ ...base, effectivePolicy, watchlist: { prepared: true, roles_to_screen: roles, sites_to_read: [] } } as TestContext);
+    expect(manifest.effectivePolicy).toEqual(effectivePolicy);
+    expect(manifest.policyHash).toBe(base.policyHash);
+    expect(hermesMcpFormattedChars(manifest)).toBeLessThan(TASK_CONTEXT_FORMATTED_LIMIT_CHARS);
+  });
+
   it("keeps ordinary public context shape-compatible", () => {
     const context = {
       ...base,

@@ -186,7 +186,9 @@ export function presentTaskContext<T extends FullTaskContext>(context: T) {
     context_version: contextVersion(descriptors),
     serverNowUtc: context.serverNowUtc ?? null,
     // The deterministic collector needs these values before any model-driven
-    // section selection. They are also available in the versioned core section.
+    // section selection: it plans its LinkedIn lanes from effectivePolicy and
+    // policyHash. They are also available in the versioned core section.
+    effectivePolicy: context.effectivePolicy ?? null,
     policyHash: context.policyHash ?? null,
     settings: context.settings ?? null,
     instructions: context.instructions ?? [],
