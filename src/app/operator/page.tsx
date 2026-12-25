@@ -56,9 +56,12 @@ export default async function OperatorPage({ searchParams }: { searchParams: Pro
     || data.tasks.some((task) => task.status === "waiting_for_user")
     || data.assistantStatus.state === "offline";
   const hasAssistant = data.assistantStatus.state !== "none";
+  // Run log follows a run still reported as running, and picks up new runs slowly. Setup is a form, so it never refreshes.
+  const runRunning = data.runs.some((run) => run.status === "running");
 
   return <>
     {tab === "tasks" && <TaskRefresh active={moving || heldWork || ownerAction || hasAssistant} intervalMs={moving ? 5_000 : (heldWork || ownerAction) ? 30_000 : 60_000} />}
+    {tab === "log" && <TaskRefresh active={runRunning || moving || hasAssistant} intervalMs={runRunning || moving ? 5_000 : 60_000} />}
     <HashScroll />
     <AppBar title="Operator" back="/more" />
     <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{tabs.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "tasks" ? "/operator" : `/operator?tab=${option.id}`}>{option.label}</Link>)}</nav>
