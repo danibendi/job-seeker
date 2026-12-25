@@ -38,6 +38,21 @@ describe("search review proposals", () => {
     expect(changes[0].current).toEqual(["Design Program Manager", "Principal Service Designer"]);
   });
 
+  it("gives a place proposed without a distance its current distance, or the Where tab's starting one", () => {
+    const [change] = buildReviewChanges(settings, [
+      { field: "locations", value: [{ city: "london", country: "gb" }, { city: "Amsterdam", country: "NL", radiusKm: 0 }, { city: "Bristol", country: "GB" }, { city: "Leeds", country: "GB", radiusKm: null }], reason: "You would also work in Bristol or Leeds." },
+    ]);
+    // London keeps its 55 km, a stated 0 km stays, and the new places get 30 km instead of 0.
+    expect(change.proposed).toEqual([
+      { city: "london", country: "GB", radiusKm: 55 },
+      { city: "Amsterdam", country: "NL", radiusKm: 0 },
+      { city: "Bristol", country: "GB", radiusKm: 30 },
+      { city: "Leeds", country: "GB", radiusKm: 30 },
+    ]);
+    const shown = describeReviewChange(change);
+    expect(shown.kind === "list" && shown.chips.filter((chip) => chip.tone === "add").map((chip) => chip.text)).toContain("Bristol, United Kingdom · 30 km");
+  });
+
   it("refuses values the Settings forms would drop or reject", () => {
     expect(() => normalizeReviewValue("targetRoles", Array.from({ length: LIMITS.roles + 1 }, (_, index) => `Role ${index}`))).toThrow(ReviewValidationError);
     expect(() => normalizeReviewValue("remoteCountries", ["United Kingdom"])).toThrow(ReviewValidationError);

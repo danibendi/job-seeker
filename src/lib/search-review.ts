@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { countryName } from "./geography";
 import {
+  DEFAULT_RADIUS_KM,
   LIMITS,
   WORK_MODES,
   normalizeLocations,
@@ -233,7 +234,7 @@ export function normalizeReviewValue(field: ReviewField, raw: unknown): ReviewFi
     case "locations": {
       if (!Array.isArray(raw)) throw new ReviewValidationError(`${label} must be a list`);
       const locations = normalizeLocations(raw);
-      if (locations.length !== raw.length) throw new ReviewValidationError(`${label} needs a city, a two-letter country code and a distance for each place, without duplicates, at most ${LIMITS.locations}`);
+      if (locations.length !== raw.length) throw new ReviewValidationError(`${label} needs a city and a two-letter country code for each place, with its distance in km, without duplicates, at most ${LIMITS.locations}`);
       return locations;
     }
     case "remoteSearchLocations": {
@@ -308,12 +309,31 @@ export type ReviewAnswer = { questionId: string; selected: string[]; note: strin
 export type ReviewAnswers = { answers: ReviewAnswer[]; anythingElse: string };
 
 /**
+ * Gives each office place proposed without a distance the distance it has now, or
+ * the one the Where tab starts a new place with. Left out, the distance would be
+ * saved as 0 km, and the card would offer the owner "Bristol · 0 km".
+ */
+function withDistances(raw: unknown, current: readonly OfficeLocation[]): unknown {
+  if (!Array.isArray(raw)) return raw;
+  return raw.map((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const place = item as { city?: unknown; country?: unknown; radiusKm?: unknown };
+    const given = place.radiusKm;
+    if (given != null && given !== "" && Number.isFinite(Number(given))) return item;
+    const city = String(place.city ?? "").trim().toLowerCase();
+    const country = String(place.country ?? "").trim().toUpperCase();
+    const listed = current.find((existing) => existing.city.toLowerCase() === city && existing.country === country);
+    return { ...place, radiusKm: listed?.radiusKm ?? DEFAULT_RADIUS_KM };
+  });
+}
+
+/**
  * Validates and normalises a proposal against the current settings. Values that
  * equal the current setting are dropped. A proposal whose changes together would
  * break the Where tab's rules is refused, so its full set can always be applied.
  */
 export function buildReviewChanges(current: ReviewableSettings, input: z.infer<typeof reviewProposalSchema>): ReviewChange[] {
-  const items = input.map((item) => ({ field: item.field, reason: item.reason, proposed: normalizeReviewValue(item.field, item.value) }));
+  const items = input.map((item) => ({ field: item.field, reason: item.reason, proposed: normalizeReviewValue(item.field, item.field === "locations" ? withDistances(item.value, current.locations) : item.value) }));
   // The office locations the proposal would leave, wherever it lists that setting.
   const offices = (items.find((item) => item.field === "locations")?.proposed ?? current.locations) as OfficeLocation[];
   const changes: ReviewChange[] = [];

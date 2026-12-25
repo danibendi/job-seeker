@@ -59,6 +59,8 @@ export type EffectiveSearchPolicy = {
 };
 
 export const LIMITS = { roles: 12, keywords: 30, companies: 30, languages: 8, locations: 8, remoteCountries: 30, remoteSearchLocations: 8 } as const;
+/** The distance around a city that the Where tab starts a new office place with. */
+export const DEFAULT_RADIUS_KM = 30;
 
 export const DEFAULT_SEARCH_SETTINGS: SearchSettingsValues = {
   minimumFitScore: 60,
