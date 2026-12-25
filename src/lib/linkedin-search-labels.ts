@@ -1,5 +1,5 @@
 import { formatShortDate } from "./format";
-import { linkedinLookbackDays } from "./linkedin-connection-state";
+import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinLookbackDays } from "./linkedin-connection-state";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -18,8 +18,11 @@ export function linkedinReadLabel(result: Record<string, unknown> | null | undef
   const lookback = fresh?.lookback_seconds_at_start;
   const started = typeof fresh?.scan_started_at === "string" ? new Date(fresh.scan_started_at) : null;
   const days = typeof lookback === "number" ? linkedinLookbackDays(lookback) : 1;
-  if (days <= 1 || !started || Number.isNaN(started.getTime()) || typeof lookback !== "number") return "LinkedIn daily search: past day.";
-  return `LinkedIn search: past ${days} days, since ${formatShortDate(new Date(started.getTime() - lookback * 1_000), timeZone)}.`;
+  // A read never looks back more than 30 days, so a larger stored number is read as that
+  // limit, as the day count is; a start the calendar cannot show falls back to the plain line.
+  const since = started && typeof lookback === "number" ? new Date(started.getTime() - Math.min(lookback, LINKEDIN_CATCH_UP_MAX_SECONDS) * 1_000) : null;
+  if (days <= 1 || !since || Number.isNaN(since.getTime())) return "LinkedIn daily search: past day.";
+  return `LinkedIn search: past ${days} days, since ${formatShortDate(since, timeZone)}.`;
 }
 
 /** Why a search left LinkedIn out, from the reason the app recorded when a worker claimed the search. */

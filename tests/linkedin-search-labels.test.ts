@@ -10,6 +10,12 @@ describe("LinkedIn lines on a search", () => {
     // After days signed out, the read catches up from the last finished one.
     expect(linkedinReadLabel({ linkedin_coverage: { phase: "daily_1d", fresh: { lookback_seconds_at_start: 5 * 86_400, scan_started_at: "2026-12-20T08:00:00Z" } } }, "UTC")).toBe("LinkedIn search: past 5 days, since 15 Dec.");
     expect(linkedinReadLabel({ linkedin_coverage: { phase: "daily_1d", fresh: { lookback_seconds_at_start: 5 * 86_400, scan_started_at: "not a date" } } }, "UTC")).toBe("LinkedIn daily search: past day.");
+    // A number no read could have used never breaks the page: it is read as the 30-day limit.
+    for (const lookback of [1e20, Number.MAX_VALUE, 31 * 86_400]) {
+      expect(linkedinReadLabel({ linkedin_coverage: { phase: "daily_1d", fresh: { lookback_seconds_at_start: lookback, scan_started_at: "2026-12-20T08:00:00Z" } } }, "UTC"), String(lookback)).toBe("LinkedIn search: past 30 days, since 20 Nov.");
+    }
+    expect(linkedinReadLabel({ linkedin_coverage: { phase: "daily_1d", fresh: { lookback_seconds_at_start: 5 * 86_400, scan_started_at: "-271821-04-20T00:00:00.000Z" } } }, "UTC")).toBe("LinkedIn daily search: past day.");
+    expect(linkedinReadLabel({ linkedin_coverage: { phase: "daily_1d", fresh: { lookback_seconds_at_start: -5, scan_started_at: "2026-12-20T08:00:00Z" } } }, "UTC")).toBe("LinkedIn daily search: past day.");
   });
 
   it("says why a search left LinkedIn out, and nothing for any other value", () => {
