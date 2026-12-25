@@ -18,6 +18,11 @@ export type AssistantStatus = {
   assistantLabel: string;
   waitReason: string | null;
   tailoringWaitLabel: string;
+  /**
+   * True when a subscription usage limit holds an executor, which the job
+   * seeker may lift from Activity. A missing sign-in needs the operator.
+   */
+  resumable: boolean;
 };
 
 export type ScheduledOccurrenceInfo = {
@@ -386,6 +391,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: "no assistant connected",
       tailoringWaitLabel: "CV tailoring waiting · no assistant",
+      resumable: false,
     };
   }
 
@@ -394,6 +400,9 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
 
   const offlineExecutors: Array<{ executor: AgentWorkerExecutor; lastSeenAt: Date | null }> = [];
   const pausedExecutorPauses: WorkerPauseRef[] = [];
+  // Resume on Activity lifts usage-limit pauses only. Offer it whenever such a
+  // pause helps hold an executor, even when another pause or problem leads the headline.
+  let usageLimitHeld = false;
 
   for (const executor of chosenList) {
     const workers = coveredWorkers.filter((worker) => worker.executor === executor);
@@ -423,6 +432,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
         .filter((pause): pause is WorkerPauseRef => Boolean(pause))
         .sort((left, right) => left.pausedAt.getTime() - right.pausedAt.getTime());
       if (pauses[0]) pausedExecutorPauses.push(pauses[0]);
+      if (pauses.some((pause) => pause.reason === "usage_limit")) usageLimitHeld = true;
     }
   }
 
@@ -446,6 +456,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `${label} is offline`,
       tailoringWaitLabel: `CV tailoring waiting · ${label} is offline`,
+      resumable: usageLimitHeld,
     };
   }
 
@@ -476,6 +487,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `no ${missingNames} worker connected`,
       tailoringWaitLabel: `CV tailoring waiting · no ${missingNames} worker`,
+      resumable: usageLimitHeld,
     };
   }
 
@@ -494,6 +506,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: `${label} is paused`,
       tailoringWaitLabel: `CV tailoring waiting · ${label} is paused`,
+      resumable: usageLimitHeld,
     };
   }
 
@@ -524,6 +537,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
     };
   }
 
@@ -547,6 +561,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
     };
   }
 
@@ -563,5 +578,6 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     assistantLabel: label,
     waitReason: null,
     tailoringWaitLabel: "CV tailoring waiting",
+    resumable: false,
   };
 }
