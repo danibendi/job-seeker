@@ -306,8 +306,9 @@ export async function getTodayData() {
         or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt)),
       ))
       .orderBy(desc(jobPostingOpens.openedAt)).limit(5),
-    // Roles a posting check moved in the past 7 days, including any brought back since.
-    db.select({ count: sql<number>`count(distinct ${jobStatusHistory.jobId})::int` }).from(jobStatusHistory).where(and(eq(jobStatusHistory.actor, "system"), eq(jobStatusHistory.toStatus, "archived"), gte(jobStatusHistory.createdAt, new Date(now.getTime() - 7 * 86_400_000)))),
+    // Roles a posting check moved in the past 7 days that are still in Closed for it (the rule of isPostingMoved),
+    // so the number matches the rows from those 7 days that Pipeline's Closed marks; one brought back or decided since no longer counts.
+    db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - 7 * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
