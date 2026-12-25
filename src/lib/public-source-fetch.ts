@@ -304,13 +304,32 @@ function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-type AshbyPosting = { title: string; organization: string | null; locationName: string | null; descriptionHtml: string; open: boolean };
+/** `state` is "unknown" whenever the data does not say plainly that the posting is listed or that it is closed. */
+type AshbyPosting = { title: string; organization: string | null; locationName: string | null; descriptionHtml: string; state: "open" | "closed" | "unknown" };
+
+/**
+ * Whether an Ashby deadline has passed, or "unknown" when it cannot be read as a
+ * date. No deadline (absent or null) has not passed. A date-only deadline lasts
+ * through that day; a timestamp ends at that instant.
+ */
+function ashbyDeadlineState(deadline: unknown, now: Date): "none" | "ahead" | "passed" | "unknown" {
+  if (deadline === undefined || deadline === null) return "none";
+  if (typeof deadline !== "string") return "unknown";
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(deadline);
+  const instant = Date.parse(dateOnly ? `${deadline}T00:00:00Z` : deadline);
+  if (!Number.isFinite(instant)) return "unknown";
+  if (dateOnly) return deadline < now.toISOString().slice(0, 10) ? "passed" : "ahead";
+  return instant > now.getTime() ? "ahead" : "passed";
+}
 
 /**
  * Ashby draws its job pages in the browser. The HTML its server sends carries the
  * posting in a window.__appData data block rather than as visible text. This reads
- * that block from a direct fetch: the posting the address names, and whether it is
- * listed with its deadline not passed. Null when the page carries no such posting.
+ * that block from a direct fetch: the posting the address names, and its state.
+ * Open needs `isListed: true` and no deadline or one still ahead. Closed needs
+ * `isListed: false` or a deadline that has passed. A posting that omits
+ * `isListed`, or carries a deadline that is not a date, says neither, so its
+ * state is unknown. Null when the page carries no such posting.
  */
 function ashbyPosting(html: string, pageUrl: URL | null, now: Date): AshbyPosting | null {
   // The data block is the script's own assignment, not any text that mentions it.
@@ -324,24 +343,24 @@ function ashbyPosting(html: string, pageUrl: URL | null, now: Date): AshbyPostin
   // The posting must be the one this address names.
   const pageId = pageUrl?.pathname.split("/").filter(Boolean)[1];
   if (pageUrl && (typeof posting.id !== "string" || posting.id !== pageId)) return null;
-  const deadline = typeof posting.applicationDeadline === "string" ? posting.applicationDeadline : null;
-  // A date-only deadline lasts through that day; a timestamp ends at that instant.
-  const deadlinePassed = deadline !== null && (/^\d{4}-\d{2}-\d{2}$/.test(deadline)
-    ? deadline < now.toISOString().slice(0, 10)
-    : !(Date.parse(deadline) > now.getTime()));
+  const deadline = ashbyDeadlineState(posting.applicationDeadline, now);
+  const state = posting.isListed === false || deadline === "passed" ? "closed"
+    : posting.isListed === true && deadline !== "unknown" ? "open"
+    : "unknown";
   return {
     title: posting.title,
     organization: typeof organization.name === "string" ? organization.name : null,
     locationName: typeof posting.locationName === "string" ? posting.locationName : null,
     descriptionHtml: posting.descriptionHtml,
-    open: posting.isListed === true && !deadlinePassed,
+    state,
   };
 }
 
 /**
  * For an Ashby job page, the posting from its data block is inspected as the
- * vacancy. Only a listed posting whose deadline has not passed gets an apply
- * signal; anything else is left to fail the usual checks.
+ * vacancy. Only an open posting gets an apply signal; a closed one carries a
+ * closure notice and one whose state is unknown carries neither, so both fail
+ * the usual checks.
  */
 export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now = new Date()) {
   const posting = ashbyPosting(html, pageUrl, now);
@@ -351,7 +370,8 @@ export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now =
     posting.organization !== null ? `<p>${escapeHtml(posting.organization)}</p>` : "",
     posting.locationName !== null ? `<p>${escapeHtml(posting.locationName)}</p>` : "",
     posting.descriptionHtml,
-    posting.open ? "<p><a href=\"#application\">Apply for this job</a></p>" : "<p>This job is no longer accepting applications</p>",
+    posting.state === "open" ? "<p><a href=\"#application\">Apply for this job</a></p>" : "",
+    posting.state === "closed" ? "<p>This job is no longer accepting applications</p>" : "",
   ].join("\n");
 }
 
@@ -518,7 +538,8 @@ function looksLikeJobListing(html: string) {
  * An Ashby job page shows no text until its script runs, so the posting in its
  * data block is judged instead, by the same rule that let the role be saved:
  * listed with its deadline not passed is open (when it still carries the role's
- * title), unlisted or past its deadline is closed.
+ * title), explicitly unlisted or past a dated deadline is closed. Data that says
+ * neither (no `isListed`, or a deadline that is not a date) is unknown.
  */
 export function classifyPostingPage(page: PostingPage, expectedTitle: string, now = new Date()): PostingCheckOutcome {
   if (page.status === 404 || page.status === 410) return "closed";
@@ -527,7 +548,7 @@ export function classifyPostingPage(page: PostingPage, expectedTitle: string, no
   if (!title) return "unknown";
   const ashby = page.url && isAshbyJobPage(page.url) ? ashbyPosting(page.html, page.url, now) : null;
   if (ashby) {
-    if (!ashby.open) return "closed";
+    if (ashby.state !== "open") return ashby.state;
     return ` ${unicodeText(ashby.title)} `.includes(` ${title} `) ? "open" : "unknown";
   }
   const blocks = visibleBlocks(page.html);

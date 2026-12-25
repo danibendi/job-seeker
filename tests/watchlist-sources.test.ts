@@ -148,6 +148,13 @@ describe("Ashby job pages", () => {
     }
     const today = ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description, applicationDeadline: "2026-12-02" }), url, now);
     expect(inspectStaticVacancyHtml(today!, "Design Operations Lead", "Northwind").applySignal).toBe(true);
+    // Data that says neither listed nor closed gets no apply signal, so the role is not saved on it.
+    for (const posting of [{}, { isListed: true, applicationDeadline: "" }, { isListed: true, applicationDeadline: "soon" }, { isListed: "yes" }]) {
+      const unclear = ashbyPostingHtml(page({ title: "Design Operations Lead", descriptionHtml: description, ...posting }), url, now);
+      expect(unclear, JSON.stringify(posting)).not.toContain("Apply for this job");
+      expect(unclear, JSON.stringify(posting)).not.toContain("no longer accepting");
+      expect(() => inspectStaticVacancyHtml(unclear!, "Design Operations Lead", "Northwind"), JSON.stringify(posting)).toThrow();
+    }
     // The posting must be the one the address names.
     expect(ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description }), new URL("https://jobs.ashbyhq.com/northwind/other"), now)).toBeNull();
     expect(ashbyPostingHtml("<html>No data</html>")).toBeNull();
@@ -163,6 +170,18 @@ describe("Ashby job pages", () => {
     expect(check({ title: "Design Operations Lead", isListed: false })).toBe("closed");
     expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2020-01-01" })).toBe("closed");
     expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-02T09:00:00Z" })).toBe("closed");
+    // A live role is never archived on data that does not say it is closed: a
+    // posting that omits isListed, or whose deadline is not a date, proves nothing.
+    expect(check({ title: "Design Operations Lead" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "to be confirmed" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-13-45" })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: 20261202 })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: "true" })).toBe("unknown");
+    // Explicitly unlisted, or past a dated deadline, is closed whatever the other field says.
+    expect(check({ title: "Design Operations Lead", isListed: false, applicationDeadline: "" })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", applicationDeadline: "2020-01-01" })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-03T09:00:00Z" })).toBe("open");
     // A listed posting that no longer carries the saved title, another posting's
     // data, or a page without the data block proves nothing: the role stays.
     expect(check({ title: "Brand Designer", isListed: true })).toBe("unknown");
