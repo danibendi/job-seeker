@@ -233,14 +233,14 @@ try {
  const queued=await mcp('request_search',{});
  check(typeof queued.task?.id==='string','the owner request queues a search');
  // A new search is held until the saved-posting re-check ends (at most a minute), so poll as a worker does.
- // Only an accepted claim that hands out no task means "still held"; any other answer is a failure.
+ // Only an accepted claim whose task is exactly null means "still held"; any other answer ends the wait and is judged below.
  let searchGrant={task:null};
- for(const until=Date.now()+70_000;!searchGrant.task&&Date.now()<until;){
+ for(const until=Date.now()+70_000;searchGrant.task===null&&Date.now()<until;){
   const claimed=await http('/api/worker/tasks/claim',worker,{kinds:['search']});
   assert.equal(claimed.status,200,'claiming the held search is accepted');
   assert.ok(claimed.data&&'task' in claimed.data,'a claim answers with a task or none');
   searchGrant=claimed.data;
-  if(!searchGrant.task)await new Promise(resolve=>setTimeout(resolve,250));
+  if(searchGrant.task===null)await new Promise(resolve=>setTimeout(resolve,250));
  }
  check(searchGrant.task?.id===queued.task?.id&&searchGrant.task.payload.watchlist.dueSiteIds.length===3,'a search freezes its due Watchlist sites');
  check(!JSON.stringify(searchGrant).includes('127.0.0.1')&&!JSON.stringify(searchGrant).includes('example.com'),'the claimed task carries site IDs, not addresses');
