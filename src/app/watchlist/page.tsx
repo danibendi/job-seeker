@@ -13,7 +13,7 @@ import { getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { getAppTimeZone, getSearchSettings } from "@/lib/data";
 import { getWatchlistData } from "@/lib/data-extra";
 import { safeHttpUrl } from "@/lib/safe-url";
-import { getWatchlistChecksBySite, isWatchlistSearchActive, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
+import { getWatchlistChecksBySite, getWatchlistSearchState, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
 import { isLinkedInUrl } from "@/lib/watchlist-sources";
 import { PlaceText } from "@/components/place-text";
 import { WATCHLIST_SWITCH_LOCATION, watchlistRowView, type WatchlistRowView } from "@/lib/watchlist-status";
@@ -61,9 +61,9 @@ function Report({ view }: { view: Extract<WatchlistRowView, { kind: "report" }> 
 
 export default async function WatchlistPage({ searchParams }: { searchParams: Promise<{ kind?: string }> }) {
   const [rows, requested] = await Promise.all([getWatchlistData(), searchParams.then((params) => params.kind)]);
-  const [checks, execution, settings, timeZone, workspace, searching] = hasDatabase()
-    ? await Promise.all([getWatchlistChecksBySite(), getAgentExecutionSettings(), getSearchSettings(), getAppTimeZone(), getWorkspace(), isWatchlistSearchActive()])
-    : [null, null, null, null, null, false];
+  const [checks, execution, settings, timeZone, workspace, search] = hasDatabase()
+    ? await Promise.all([getWatchlistChecksBySite(), getAgentExecutionSettings(), getSearchSettings(), getAppTimeZone(), getWorkspace(), getWatchlistSearchState()])
+    : [null, null, null, null, null, null];
   const enabled = Boolean(execution?.searchSources.includes(WATCHLIST_SOURCE));
   const now = new Date();
   const kind = KINDS.some((option) => option.id === requested) ? requested as (typeof KINDS)[number]["id"] : KINDS.find((option) => rows.some((row) => row.kind === option.id))?.id ?? "company";
@@ -90,7 +90,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
         pending: checks ? checks.pending(item.id) : 0,
         linkedIn: isLinkedInUrl(item.url),
         enabled,
-        searching,
+        search,
         assistantLabel: workspace?.assistantLabel ?? "Assistant",
         schedule: settings!.schedule,
         timeZone: timeZone ?? "UTC",

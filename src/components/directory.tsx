@@ -12,10 +12,20 @@ import { Input, Select, Textarea } from "@/components/ui/input";
 import { revealWhenRendered, watchlistRowId, watchlistTabAfterAdd } from "@/components/reveal-row";
 import { AGENCY_STATUS_LABELS, SOURCE_KIND_LABELS } from "@/lib/directory-labels";
 
-/** A link typed without a scheme, such as job-boards.example.com/team, gets https:// in front. */
+/**
+ * A link typed without a scheme, such as job-boards.example.com/team, gets https:// in front.
+ * Anything that is not a bare web address stays as typed, for the browser or the app to refuse:
+ * text with a space in it, an email address, and a link of another kind such as mailto:.
+ */
 export function withScheme(value: string) {
   const link = value.trim();
-  return !link || /^[a-z][a-z0-9+.-]*:\/\//i.test(link) ? value : `https://${link}`;
+  if (!link || /\s/.test(link)) return value;
+  // An email address (or a name before the site): with https:// in front it would be a web address that saves.
+  if (/^[^/?#]*@/.test(link)) return value;
+  // "northwind.example:8443/jobs" is a site and its port; any other "word:" start is a kind of link (https://, mailto:, tel:).
+  const siteWithPort = /^[a-z0-9-]+(\.[a-z0-9-]+)+:\d+([/?#]|$)/i.test(link);
+  if (!siteWithPort && /^[a-z][a-z0-9+.-]*:/i.test(link)) return value;
+  return link.startsWith("//") ? `https:${link}` : `https://${link}`;
 }
 
 /**

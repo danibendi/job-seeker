@@ -14,17 +14,20 @@ type View = { tone: string; icon: ReactNode; spin?: boolean; title: string; meta
  */
 export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: LinkedinCard; timeZone: string; now?: Date }) {
   const { state, assistantLabel: label } = card;
+  // A button waits on "Starting…" or "Cancelling…" for the card to change (usePendingUntilCardChanges). When the change keeps the
+  // same button in place (a sign-in that fails before "opening" is shown, another sign-in started elsewhere), a new key gives a fresh one.
+  const startKey = `${state.kind}:${"attemptFailed" in state && state.attemptFailed ? "failed" : ""}`;
   const view: View = (() => {
     switch (state.kind) {
       case "opening":
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: `${label} is opening the sign-in`,
-          meta: `Usually within a minute. If ${label} is running a search, the sign-in opens after it.`, foot: <LinkedinCancelButton taskId={state.taskId} /> };
+          meta: `Usually within a minute. If ${label} is running a search, the sign-in opens after it.`, foot: <LinkedinCancelButton key={state.taskId} taskId={state.taskId} /> };
       case "ready":
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: "Waiting for you to sign in",
           meta: `Sign in before ${formatTime(state.expiresAt, timeZone)}, then come back here. ${label} notices when you’re signed in.`,
           foot: <>
             <a className="btn btn-primary" href={state.liveUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open LinkedIn sign-in<ExternalLink aria-hidden /><span className="sr-only"> (opens a new tab)</span></a>
-            <LinkedinCancelButton taskId={state.taskId} />
+            <LinkedinCancelButton key={state.taskId} taskId={state.taskId} />
           </>,
           note: "Don’t share the link: anyone who has it can use that browser." };
       case "connected":
@@ -33,7 +36,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           foot: <LinkedinStartButton label="Sign in again" className="btn-ghost btn-sm" /> };
       case "signed_out":
         return { tone: "st-warn", icon: <LogIn aria-hidden />, title: state.signedOutAt ? `Signed out on ${formatShortDate(state.signedOutAt, timeZone)}` : "Signed out",
-          meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton label="Sign in again" className="btn-primary" />,
+          meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-primary" />,
           note: state.attemptFailed ? `${label} couldn’t open the sign-in. Try again.` : undefined };
       case "window_closed":
         // The worker is still stopping the browser and may yet report a sign-in made in time.
@@ -47,7 +50,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           foot: <LinkedinStartButton label="Try again" className="btn-primary" /> };
       default:
         return { tone: "st-neutral", icon: <Unplug aria-hidden />, title: "Not connected", meta: "Searches skip LinkedIn until you connect.",
-          foot: <LinkedinStartButton label="Connect LinkedIn" className="btn-primary" />,
+          foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className="btn-primary" />,
           note: state.attemptFailed ? `${label} couldn’t open the sign-in. Try again.` : undefined };
     }
   })();

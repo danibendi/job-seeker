@@ -446,7 +446,9 @@ function textBlock(lines: string[], tone: ReviewTextBlock["tone"]): ReviewTextBl
 /**
  * A changed free text by lines, like the list chips: the lines both texts start
  * with and end with stay, the rest of the old text goes and the rest of the new
- * text is added. Null when no line is kept, so the card shows both texts whole.
+ * text is added. Null when no line is kept, so the card shows both texts whole,
+ * and when the texts differ only in spacing (line ends, blank lines, spaces at a
+ * line's end), which would leave a card with nothing marked as going or added.
  */
 export function describeTextChange(from: string, to: string): ReviewTextBlock[] | null {
   const before = from.split(/\r?\n/);
@@ -457,9 +459,11 @@ export function describeTextChange(from: string, to: string): ReviewTextBlock[] 
   let tail = 0;
   while (tail < before.length - head && tail < after.length - head && same(before[before.length - 1 - tail], after[after.length - 1 - tail])) tail += 1;
   const keptBefore = textBlock(after.slice(0, head), "keep");
+  const removed = textBlock(before.slice(head, before.length - tail), "drop");
+  const added = textBlock(after.slice(head, after.length - tail), "add");
   const keptAfter = textBlock(after.slice(after.length - tail), "keep");
-  if (!keptBefore.length && !keptAfter.length) return null;
-  return [...keptBefore, ...textBlock(before.slice(head, before.length - tail), "drop"), ...textBlock(after.slice(head, after.length - tail), "add"), ...keptAfter];
+  if ((!keptBefore.length && !keptAfter.length) || (!removed.length && !added.length)) return null;
+  return [...keptBefore, ...removed, ...added, ...keptAfter];
 }
 
 /** What the proposal card shows: list fields as kept/added/removed chips, free text as kept/removed/added lines, scalars as before → after. */

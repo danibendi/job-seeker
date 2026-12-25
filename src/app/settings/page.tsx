@@ -93,7 +93,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} />}
 
-    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")}>
+    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")} savedAt={"updatedAt" in preferences ? preferences.updatedAt.toISOString() : ""}>
       <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
       <h2>What to send</h2>
       <div>{NOTIFICATION_SWITCHES.map((item) => <label className="switch-row" key={item.name}><span className="switch-text">{item.label}</span><span className="switch"><input type="checkbox" name={item.name} defaultChecked={preferences[item.name]} /><span /></span></label>)}</div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SearchSchedule } from "../src/lib/settings";
-import { isWatchlistSiteDue, nextCheckLabel, watchlistRowView, type WatchlistCheckView, type WatchlistRowInput } from "../src/lib/watchlist-status";
+import { isWatchlistSiteDue, nextCheckLabel, watchlistRowView, watchlistSearchState, type WatchlistCheckView, type WatchlistRowInput } from "../src/lib/watchlist-status";
 
 const TZ = "Europe/London";
 // Wednesday 2 December 2026, 10:00 in London.
@@ -15,7 +15,7 @@ function check(overrides: Partial<WatchlistCheckView>): WatchlistCheckView {
 function row(overrides: Partial<WatchlistRowInput>): WatchlistRowInput {
   return {
     cadence: "daily", url: "https://careers.northwind.example", latest: null, latestGood: null, previousGood: null, goodChecks: 0,
-    legacy: { checkedAt: null, findingsMd: null }, saved: [], notFit: 0, pending: 0, linkedIn: false, enabled: true, searching: false,
+    legacy: { checkedAt: null, findingsMd: null }, saved: [], notFit: 0, pending: 0, linkedIn: false, enabled: true, search: null,
     assistantLabel: "Orbit", schedule: OFF, timeZone: TZ, now: NOW, ...overrides,
   };
 }
@@ -64,10 +64,26 @@ describe("the report in each Watchlist row", () => {
     expect(view).toMatchObject({ meta: { text: "first check today · 2 saved" }, headline: { text: "First check: all 64 are new" }, pending: "12 still to look at · Orbit continues at the next search" });
   });
 
-  it("says the assistant is at it while a search is queued or running", () => {
+  it("says the assistant is searching now only while a search is at work, and that one waiting to start is queued", () => {
     const latest = check({ openCount: 4, newCount: 4 });
-    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, searching: true }))).toMatchObject({ pending: "2 still to look at · Orbit is searching now" });
-    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, searching: true, enabled: false }))).toMatchObject({ pending: "2 still to look at" });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: "running" }))).toMatchObject({ pending: "2 still to look at · Orbit is searching now" });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: "queued" }))).toMatchObject({ pending: "2 still to look at · search queued" });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: null }))).toMatchObject({ pending: "2 still to look at · Orbit continues at the next search" });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, search: "running", enabled: false }))).toMatchObject({ pending: "2 still to look at" });
+  });
+
+  it("tells a search at work from one that waits, one whose worker stopped and one on hold", () => {
+    const now = new Date("2026-12-02T10:00:00Z");
+    const live = new Date("2026-12-02T10:05:00Z");
+    const expired = new Date("2026-12-02T09:55:00Z");
+    expect(watchlistSearchState([{ status: "running", leaseExpiresAt: live }], now)).toBe("running");
+    expect(watchlistSearchState([{ status: "running", leaseExpiresAt: null }], now)).toBe("running");
+    expect(watchlistSearchState([{ status: "queued", leaseExpiresAt: null }], now)).toBe("queued");
+    expect(watchlistSearchState([{ status: "running", leaseExpiresAt: expired }], now)).toBe("queued");
+    expect(watchlistSearchState([{ status: "waiting_for_user", leaseExpiresAt: null }], now)).toBeNull();
+    expect(watchlistSearchState([], now)).toBeNull();
+    // A search at work wins over another that waits behind it.
+    expect(watchlistSearchState([{ status: "queued", leaseExpiresAt: null }, { status: "running", leaseExpiresAt: live }], now)).toBe("running");
   });
 
   it("marks a site the assistant read as possibly incomplete and shows its note", () => {
