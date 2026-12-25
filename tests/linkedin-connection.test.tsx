@@ -6,7 +6,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/components/save-form", () => ({ SaveForm: ({ label }: { label?: string }) => React.createElement("button", null, label ?? "Save") }));
 import { AgentTaskList } from "@/components/agent-task-list";
 import { LinkedinCardView } from "@/components/settings/linkedin-card";
-import { revealScrollDelta } from "@/components/settings/linkedin-card-actions";
+import { forgetLinkedinFragment, revealScrollDelta } from "@/components/settings/linkedin-card-actions";
 import { buildTaskContextInstructions, linkedinStageFinished } from "@/lib/agent-task-context";
 import type { AgentTaskRecord } from "@/lib/agent-tasks";
 import {
@@ -254,5 +254,27 @@ describe("bringing a grown LinkedIn card into view", () => {
   it("shows the last line first when the card is taller than the space", () => {
     expect(revealScrollDelta({ top: 300, bottom: 1100 }, view)).toBe(330);
     expect(revealScrollDelta({ top: 0, bottom: 760 }, view)).toBe(0);
+  });
+});
+
+describe("arriving at the LinkedIn card from Home", () => {
+  const address = (hash: string) => {
+    const replaceState = vi.fn();
+    return { replaceState, page: { location: { hash, pathname: "/settings", search: "?tab=search" }, history: { replaceState } } };
+  };
+
+  it("takes #linkedin off the address, leaving Next.js to carry its own history state over", () => {
+    const { replaceState, page } = address("#linkedin");
+    expect(forgetLinkedinFragment(page)).toBe(true);
+    // null, not history.state: Next.js only updates its copy of the address for state it did not write.
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, "", "/settings?tab=search");
+  });
+
+  it("leaves any other address alone", () => {
+    for (const hash of ["", "#other"]) {
+      const { replaceState, page } = address(hash);
+      expect(forgetLinkedinFragment(page)).toBe(false);
+      expect(replaceState).not.toHaveBeenCalled();
+    }
   });
 });
