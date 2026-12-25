@@ -63,8 +63,11 @@ export default async function HomePage() {
     <section className="hero" aria-label="This week">
       <div className="overline">This week</div>
       <div className="hero-stats">
+        {/* Roles waiting for a decision, at or above the search's minimum fit. */}
         <Link className="hero-stat" href="/pipeline?stage=sourced"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review</span></Link>
+        {/* This week's applications against the weekly goal. */}
         <Link className="hero-stat" href="/pipeline?stage=applied"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
+        {/* Roles in screening, interviews or at an offer. */}
         <Link className="hero-stat" href="/pipeline?stage=interviewing"><span className="value">{data.stats.interviewing}</span><span className="label">In talks</span></Link>
       </div>
     </section>
