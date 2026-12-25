@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { PlaceText } from "@/components/place-text";
 import { Button } from "@/components/ui/button";
 import type { SearchReviewActionResult } from "@/lib/actions";
 
@@ -72,11 +73,11 @@ export function ReviewSubmit({ action, pending, pendingLabel, className, disable
   </Button>;
 }
 
-/** Inline action error, scrolled into view so it is seen below a long form on a phone. `children` can show the same text with a link in it. */
-export function ReviewError({ error, children }: { error: string; children?: React.ReactNode }) {
+/** Inline action error, scrolled into view so it is seen below a long form on a phone. A screen it names is a link. */
+export function ReviewError({ error }: { error: string }) {
   const ref = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (error) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" }); }, [error]);
-  return error ? <p ref={ref} className="error small" role="alert">{children ?? error}</p> : null;
+  return error ? <p ref={ref} className="error small" role="alert"><PlaceText text={error} /></p> : null;
 }
 
 /** A one-button form for review actions such as Retry, Undo and Dismiss. */

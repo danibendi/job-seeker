@@ -1,10 +1,13 @@
 import Link from "next/link";
 import { LINKEDIN_PLACE, SETUP_PLACE } from "@/lib/executor-options";
 
-const PLACES: Record<string, string> = { [SETUP_PLACE]: "/operator?tab=setup", [LINKEDIN_PLACE]: "/settings?tab=search#linkedin" };
-const PLACE_PATTERN = new RegExp(`(${Object.keys(PLACES).join("|")})`);
+const PLACES = new Map([[SETUP_PLACE, "/operator?tab=setup"], [LINKEDIN_PLACE, "/settings?tab=search#linkedin"]]);
+const PLACE_PATTERN = new RegExp(`(${[...PLACES.keys()].join("|")})`);
 
-/** A message of the app's own, with the screen it sends the person to as a link. */
+/** A message with the screens it names as links. The rest, which can be a worker's own words, stays plain text. */
 export function PlaceText({ text }: { text: string }) {
-  return text.split(PLACE_PATTERN).map((part, index) => PLACES[part] ? <Link className="link" href={PLACES[part]} key={index}>{part}</Link> : part);
+  return text.split(PLACE_PATTERN).map((part, index) => {
+    const href = PLACES.get(part);
+    return href ? <Link className="link" href={href} key={index}>{part}</Link> : part;
+  });
 }

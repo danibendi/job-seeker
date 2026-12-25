@@ -136,6 +136,18 @@ describe('partial task UI temporary browser fixture', () => {
     expect(seen).not.toContain('Waiting for the Codex worker.');
   });
 
+  it('names the role each LinkedIn evaluation is about', () => {
+    const date = new Date('2026-11-24T14:02:00Z');
+    const evaluation = {
+      id: '77777777-1111-4111-8111-111111111111', kind: 'linkedin_evaluate', executor: 'codex', status: 'queued',
+      attemptCount: 0, maxAttempts: 3, checkpoint: {}, result: null, createdAt: date, updatedAt: date,
+      availableAt: date, startedAt: null, completedAt: null, requestId: null, snapshotId: '88888888-1111-4111-8111-111111111111', parentTaskId: null,
+      resultHash: null, claimedBy: null, leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null, dedupeKey: 'evaluation', payload: {},
+    } as AgentTaskRecord;
+    const html = renderToStaticMarkup(<AgentTaskList tasks={[evaluation]} timeZone="Europe/London" evaluatedRoles={{ [evaluation.snapshotId!]: 'Design Manager · Fictional Studio' }} />);
+    expect(html).toContain('Design Manager · Fictional Studio');
+  });
+
   it('counts pending evaluations in the singular and the plural', () => {
     const date = new Date('2026-11-24T14:02:00Z');
     const parent = {

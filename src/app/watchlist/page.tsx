@@ -14,6 +14,7 @@ import { getWatchlistData } from "@/lib/data-extra";
 import { safeHttpUrl } from "@/lib/safe-url";
 import { getWatchlistChecksBySite, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
 import { isLinkedInUrl } from "@/lib/watchlist-sources";
+import { PlaceText } from "@/components/place-text";
 import { WATCHLIST_SWITCH_LOCATION, watchlistRowView, type WatchlistRowView } from "@/lib/watchlist-status";
 import { getWorkspace } from "@/lib/workspace";
 
@@ -71,7 +72,7 @@ export default async function WatchlistPage({ searchParams }: { searchParams: Pr
   return <>
     <AppBar title="Watchlist" back="/more" actions={<AddSource kind={kind} />} />
     <nav className="scroller" aria-label="Kind" style={{ marginBottom: 10 }}>{KINDS.map((option) => { const count = rows.filter((row) => row.kind === option.id).length; return <Link key={option.id} aria-current={kind === option.id ? "page" : undefined} className={`seg ${kind === option.id ? "active" : ""}`} href={`/watchlist?kind=${option.id}`}>{option.label}<span className="count">{count}</span></Link>; })}</nav>
-    {!enabled && rows.length > 0 && <p className="wl-off"><CirclePause aria-hidden /><span>Searches skip these sites while “Watchlist sites” is off in {WATCHLIST_SWITCH_LOCATION}.</span></p>}
+    {!enabled && rows.length > 0 && <p className="wl-off"><CirclePause aria-hidden /><span>Searches skip these sites while “Watchlist sites” is off in <PlaceText text={WATCHLIST_SWITCH_LOCATION} />.</span></p>}
     {visible.length ? <div>{visible.map((item) => {
       const url = safeHttpUrl(item.url);
       const site = checks?.checks.get(item.id);

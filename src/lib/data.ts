@@ -20,6 +20,7 @@ import {
   jobs,
   jobPostingOpens,
   jobStatusHistory,
+  linkedinSnapshots,
   notificationPreferences,
   rejections,
   prepBriefs,
@@ -591,7 +592,7 @@ export async function getActivityData(searchLimit: number) {
  * pauses, and the legacy run log of automation runs reported from outside.
  */
 export async function getOperatorData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], seenTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], seenTaskIds: [] as string[], evaluatedRoles: {} as Record<string, string>, runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -622,6 +623,10 @@ export async function getOperatorData() {
       const reviewStatuses = reviewIds.length
         ? await tx.select({ id: searchReviews.id, status: searchReviews.status }).from(searchReviews).where(inArray(searchReviews.id, reviewIds))
         : [];
+      const snapshotIds = [...new Set(tasks.map((task) => task.snapshotId).filter((id): id is string => Boolean(id)))];
+      const evaluatedRoles = snapshotIds.length
+        ? await tx.select({ id: linkedinSnapshots.id, title: linkedinSnapshots.title, company: linkedinSnapshots.company }).from(linkedinSnapshots).where(inArray(linkedinSnapshots.id, snapshotIds))
+        : [];
       const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
         timeZone,
@@ -632,10 +637,10 @@ export async function getOperatorData() {
         workerPauses,
         workerContacts,
       });
-      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), assistantStatus };
+      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), evaluatedRoles, assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
-  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus } = snapshot;
+  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, evaluatedRoles, assistantStatus } = snapshot;
   const registry = registeredWorkers();
   return {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
@@ -644,6 +649,8 @@ export async function getOperatorData() {
     interruptedTaskIds: tasks.filter((task) => isInterruptedTask(task, now)).map((task) => task.id),
     /** Queued tasks whose worker has been in contact since they could be taken. */
     seenTaskIds: tasks.filter((task) => workerSeenSinceQueued(task, { registeredWorkers: registry, workerContacts, workerPauses }, now)).map((task) => task.id),
+    /** The role each evaluation is about, by snapshot. */
+    evaluatedRoles: Object.fromEntries(evaluatedRoles.map((role) => [role.id, role.company ? `${role.title} · ${role.company}` : role.title])) as Record<string, string>,
     runs,
     workerPauses,
     heldExecutors: heldExecutors(workerPauses, registry, workerContacts, now),

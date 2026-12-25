@@ -102,7 +102,7 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
 
 const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
 
-export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds, seenTaskIds = [] }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[] }) {
+export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds, seenTaskIds = [], evaluatedRoles = {} }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[]; evaluatedRoles?: Readonly<Record<string, string>> }) {
   const dismissed = new Set(dismissedRequestIds);
   const closedReviews = new Set(closedReviewTaskIds);
   const offered = selectableExecutors();
@@ -140,6 +140,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
       <div className="between"><strong>{taskTitle(task.kind)}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
+      {task.snapshotId && evaluatedRoles[task.snapshotId] && <p className="small">{evaluatedRoles[task.snapshotId]}</p>}
       {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
       {skippedLabel && <p className="small"><PlaceText text={skippedLabel} /></p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}

@@ -4,7 +4,6 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Search } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
-import { PlaceText } from "@/components/place-text";
 import { ReviewError } from "@/components/search-review/review-form";
 import { queueSearchNow } from "@/lib/actions";
 import { Button } from "@/components/ui/button";
@@ -37,6 +36,6 @@ export function SearchNowAppBar({ title, back, queued, running }: { title: strin
     <AppBar title={title} back={back} actions={queued
       ? <span className="pill brand"><Check aria-hidden />{running ? "Search running" : "Search queued"}</span>
       : <Button className="btn-secondary btn-sm" type="button" disabled={pending} onClick={start}><Search aria-hidden />{pending ? "Queueing…" : "Search now"}</Button>} />
-    <ReviewError error={error}><PlaceText text={error} /></ReviewError>
+    <ReviewError error={error} />
   </>;
 }
