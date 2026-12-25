@@ -17,7 +17,7 @@ export function SearchReviewCard({ active, lastApplied, assistantLabel, timeZone
   timeZone: string;
   flash?: string;
 }) {
-  const waiting = active && ["preparing_questions", "drafting", "paused"].includes(active.display);
+  const waiting = active && ["preparing_questions", "drafting", "paused", "interrupted"].includes(active.display);
   const appliedAt = lastApplied?.appliedAt ? formatRelativePastTime(lastApplied.appliedAt, new Date(), timeZone) : "";
   return <section className="card card-pad settings-card review-card" aria-label="Review my search">
     {waiting && <TaskRefresh active intervalMs={10_000} />}

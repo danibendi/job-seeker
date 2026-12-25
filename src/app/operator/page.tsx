@@ -67,7 +67,7 @@ export default async function OperatorPage({ searchParams }: { searchParams: Pro
     <AppBar title="Operator" back="/more" />
     <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{tabs.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={option.id === "tasks" ? "/operator" : `/operator?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
-    {tab === "tasks" && <AgentTaskList tasks={data.tasks} timeZone={timeZone} workerPauses={data.workerPauses} heldExecutors={data.heldExecutors} offlineSiblingExecutors={data.offlineSiblingExecutors} registeredExecutors={data.registeredExecutors} dismissedRequestIds={data.dismissedRequestIds} interruptedTaskIds={data.interruptedTaskIds} />}
+    {tab === "tasks" && <AgentTaskList tasks={data.tasks} timeZone={timeZone} workerPauses={data.workerPauses} heldExecutors={data.heldExecutors} offlineSiblingExecutors={data.offlineSiblingExecutors} registeredExecutors={data.registeredExecutors} dismissedRequestIds={data.dismissedRequestIds} closedReviewTaskIds={data.closedReviewTaskIds} interruptedTaskIds={data.interruptedTaskIds} />}
 
     {tab === "setup" && execution && settingsData && <ExecutionForm settings={execution} maxJobs={settingsData.settings.schedule.maxJobs} />}
 

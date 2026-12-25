@@ -15,6 +15,7 @@ export function reviewRowContent(view: SearchReviewView, assistantLabel: string,
     case "proposal": return { icon: <ListChecks aria-hidden />, tone: "", title: "Changes to your search", meta: `${view.changes.length} to decide` };
     case "failed": return { icon: <MessageCircleWarning aria-hidden />, tone: "st-bad", title: `${assistantLabel} could not finish`, meta: context === "home" ? `Search review · ${(view.failureReason ?? "stopped").toLowerCase()}` : view.failureReason ?? "Stopped" };
     case "paused": return { icon: <CirclePause aria-hidden />, tone: "st-warn", title: `${assistantLabel} is paused`, meta: view.pauseReason ?? "Needs attention" };
+    case "interrupted": return { icon: <CirclePause aria-hidden />, tone: "st-warn", title: `${assistantLabel} stopped responding`, meta: context === "home" ? "Search review · waiting for it to come back" : "Waiting for it to come back" };
     default: return null;
   }
 }

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import { answerSearchReview, dismissSearchReview } from "@/lib/actions";
 import { REVIEW_LIMITS, type ReviewQuestion } from "@/lib/search-review";
-import { ReviewError, ReviewSubmit, useReviewSubmit } from "./review-form";
+import { REVIEW_FORM_METHOD, ReviewError, ReviewSubmit, useReviewSubmit } from "./review-form";
 
 const ACTIONS = { answer: answerSearchReview, dismiss: dismissSearchReview };
 
@@ -26,7 +26,7 @@ function Question({ question }: { question: ReviewQuestion }) {
 
 export function QuestionsForm({ reviewId, questions, assistantLabel }: { reviewId: string; questions: ReviewQuestion[]; assistantLabel: string }) {
   const { onSubmit, pending, error, clearError } = useReviewSubmit(ACTIONS);
-  return <form className="card card-pad settings-card" aria-label={`Questions from ${assistantLabel}`} onChange={clearError} onSubmit={onSubmit} noValidate>
+  return <form className="card card-pad settings-card" aria-label={`Questions from ${assistantLabel}`} method={REVIEW_FORM_METHOD} onChange={clearError} onSubmit={onSubmit} noValidate>
     <h2>Questions from {assistantLabel}</h2>
     <input type="hidden" name="reviewId" value={reviewId} />
     {questions.map((question) => <Question question={question} key={question.id} />)}

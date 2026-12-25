@@ -150,7 +150,10 @@ try {
  check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'No questions saved'}})).status===409,'search review cannot complete before its questions are saved');
  const questions=[1,2,3].map(n=>({id:`q${n}`,text:`Synthetic review question ${n}?`,choice:n===1?'many':'one',options:['First option','Second option']}));
  check((await reviewMcp('submit_search_review_questions',{questions:questions.slice(0,2)},ask)).error,'too few review questions rejected');
- check((await reviewMcp('submit_search_review_proposal',{changes:[]},ask)).error,'questions phase cannot write a proposal');
+ const wrongPhase=await rpc('tools/call',{name:'submit_search_review_proposal',arguments:{task_id:ask.task.id,attempt:ask.task.attemptCount,settings_fingerprint:'0'.repeat(64),changes:[]}},ask.claim_token,'/api/worker/mcp');
+ check(wrongPhase.data.result?.isError===true&&/This task asks questions/.test(JSON.stringify(wrongPhase.data.result.content)),'questions phase cannot write a proposal, refused by the phase check');
+ const [{status:afterWrongPhase,changes:wrongPhaseChanges}]=await db`select status,changes from search_reviews where id=${review.id}`;
+ check(afterWrongPhase==='questions_pending'&&wrongPhaseChanges===null,'a refused proposal leaves the review waiting for questions');
  check((await reviewMcp('submit_search_review_questions',{questions},ask)).question_count===3,'review questions saved through task capability');
  check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'Saved 3 questions.'}})).status===200,'search review questions task completes');
  check((await operation(askTask.id,'complete',ask.claim_token,{result:{summary:'Saved 3 questions.'}})).data.replayed===true,'identical review completion replays safely');
@@ -173,7 +176,10 @@ try {
  check(stored.status==='proposal'&&/^[a-f0-9]{64}$/.test(stored.based_on_hash)&&stored.changes[0].proposed===75&&settingsAfter.minimum_fit_score===settingsBefore.minimum_fit_score&&String(settingsAfter.updated_at)===String(settingsBefore.updated_at),'proposal records its basis and leaves settings unchanged');
  await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${draftTask.id}`;
  const recovered=(await claim(['search_review'])).data;
- check(recovered.task?.id===draftTask.id&&(await reviewMcp('get_task_context',{},recovered)).request?.outputSaved===true,'attempt recovered after its proposal was saved is told to complete');
+ const recoveredContext=await reviewMcp('get_task_context',{},recovered);
+ check(recovered.task?.id===draftTask.id&&recoveredContext.request?.outputSaved===true,'attempt recovered after its proposal was saved is told to complete');
+ check(JSON.stringify(Object.keys(draftContext).filter(key=>['settings','effectivePolicy','cvs','strategy','learning','relatedJobs'].includes(key)).sort())===JSON.stringify(['cvs','effectivePolicy','learning','relatedJobs','settings','strategy'])
+  &&!['settings','effectivePolicy','policyHash','cvs','strategy','learning','relatedJobs','snapshot'].some(key=>key in recoveredContext)&&!('answers' in recoveredContext.request)&&!('ownerNote' in recoveredContext.request),'recovered attempt gets no settings, CVs, strategy, feedback, answers or note again');
  check((await operation(draftTask.id,'progress',recovered.claim_token,{external_ref:'synthetic private answer text',message:'synthetic private answer text'})).status===200,'review progress accepted');
  const [{external_ref:reviewRef,checkpoint:reviewCheckpoint}]=await db`select external_ref,checkpoint from agent_tasks where id=${draftTask.id}`;
  check(reviewRef===null&&!JSON.stringify(reviewCheckpoint).includes('private answer'),'review progress keeps no worker-supplied text');
