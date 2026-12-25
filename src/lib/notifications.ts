@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { getDb } from "@/db";
-import { activityLog, agentTasks, companies, cvTailorings, eventsOutbox, jobs, notificationPreferences, pushDevices, pushMessages, requests, watchlistItems } from "@/db/schema";
+import { activityLog, agentExecutionSettings, agentTasks, agentWorkerContacts, agentWorkerPauses, companies, cvTailorings, eventsOutbox, jobs, notificationPreferences, pushDevices, pushMessages, requests, watchlistItems } from "@/db/schema";
 import {
   afterDelivery,
   ALL_NOTIFICATION_SWITCHES,
@@ -23,6 +23,9 @@ import {
   type NotificationCategory,
   type NotificationSwitches,
 } from "@/lib/notification-messages";
+import { activityOffersResume } from "@/lib/assistant-status";
+import { supportedExecutor } from "@/lib/executor-options";
+import { workerRegistry } from "@/lib/worker-auth";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { sendPush, vapidConfig, type PushSendResult } from "@/lib/web-push";
@@ -132,7 +135,26 @@ export async function queueLinkedinSignedOutNotification(store: Store, signedOut
 /** One message per pause: a worker stays paused until the owner resumes it. */
 export async function queuePausedWorkerNotification(store: Store, pause: { workerId: string; reason: string; pausedAt: Date }) {
   const workspace = await getWorkspace(store);
-  await queue(store, `paused:${pause.workerId}:${pause.pausedAt.toISOString()}`, pausedWorkerNotification(workspace.assistantLabel, pause.reason));
+  const resumeInActivity = pause.reason === "usage_limit" && await activityResumes(store, pause.pausedAt);
+  await queue(store, `paused:${pause.workerId}:${pause.pausedAt.toISOString()}`, pausedWorkerNotification(workspace.assistantLabel, pause.reason, resumeInActivity));
+}
+
+/** Whether Activity offers Resume with the pauses as this transaction leaves them. */
+async function activityResumes(store: Store, now: Date) {
+  let registeredWorkers: ReturnType<typeof workerRegistry>;
+  try {
+    registeredWorkers = workerRegistry();
+  } catch {
+    // Invalid worker configuration: Activity shows no assistant to resume.
+    return false;
+  }
+  const [execution] = await store.select({ search: agentExecutionSettings.searchExecutor, evaluation: agentExecutionSettings.evaluationExecutor })
+    .from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1);
+  const workerPauses = await store.select().from(agentWorkerPauses);
+  const workerContacts = await store.select().from(agentWorkerContacts);
+  const search = supportedExecutor(execution?.search);
+  const evaluation = supportedExecutor(execution?.evaluation);
+  return activityOffersResume({ now, chosenExecutors: [search, evaluation], executorAssignments: { search, evaluation }, registeredWorkers, workerContacts, workerPauses });
 }
 
 type Message = typeof pushMessages.$inferSelect;

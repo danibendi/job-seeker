@@ -73,8 +73,11 @@ describe("other notifications", () => {
     expect(tailoringNotification("t1", 3, { title: "Design Program Manager", company: "Northstar Loom Labs" })).toEqual({ category: "tailoring", title: "3 CV changes to review", body: "Design Program Manager at Northstar Loom Labs", url: "/cv?tailoring=t1" });
     expect(watchlistNotification("Northstar Loom Labs", "## Update\n- Found the **Design Program Manager** role.\n- Other")).toMatchObject({ title: "Watchlist: news at Northstar Loom Labs", body: "Found the Design Program Manager role." });
     expect(failedTaskNotification("search", "Timed out after 20 minutes.\nStack trace")).toMatchObject({ category: "problem", title: "A search failed", body: "Timed out after 20 minutes.", url: "/operator" });
-    expect(pausedWorkerNotification("Orbit", "usage_limit")).toMatchObject({ title: "Orbit is paused", body: "Usage limit reached. Resume it in Activity.", url: "/activity" });
-    expect(pausedWorkerNotification("Orbit", "login_required")).toMatchObject({ title: "Orbit is paused", body: "Its sign-in expired. Resume it in Operator.", url: "/operator" });
+    expect(pausedWorkerNotification("Orbit", "usage_limit", true)).toMatchObject({ title: "Orbit is paused", body: "Usage limit reached. Resume it in Activity.", url: "/activity" });
+    // Activity offers no Resume when another worker still runs the work, so the message names Operator.
+    expect(pausedWorkerNotification("Orbit", "usage_limit", false)).toMatchObject({ title: "Orbit is paused", body: "Usage limit reached. Resume it in Operator.", url: "/operator" });
+    expect(pausedWorkerNotification("Orbit", "login_required", false)).toMatchObject({ title: "Orbit is paused", body: "Its sign-in expired. Resume it in Operator.", url: "/operator" });
+    expect(pausedWorkerNotification("Orbit", "login_required", true)).toMatchObject({ body: "Its sign-in expired. Resume it in Operator.", url: "/operator" });
     expect(waitingTaskNotification("search", "", true)).toMatchObject({ category: "problem", title: "LinkedIn needs you to sign in again", body: "Sign in again in Settings, then retry the search in Operator.", url: "/settings?tab=search#linkedin" });
     expect(LINKEDIN_SIGNED_OUT_NOTIFICATION).toEqual({ category: "problem", title: "LinkedIn needs you to sign in again", body: "Searches skip LinkedIn until you do.", url: "/settings?tab=search#linkedin" });
     expect(waitingTaskNotification("question", "Which CV should I use?", false)).toMatchObject({ title: "A question needs you", body: "Which CV should I use?", url: "/operator" });

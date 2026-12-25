@@ -1,6 +1,6 @@
 import type { AgentTaskExecutor, AgentTaskKind, AgentWorkerExecutor } from "./agent-task-contract";
 import { formatShortDate, formatTime } from "./format";
-import type { SearchSchedule, Weekday } from "./settings";
+import { DEFAULT_SEARCH_SETTINGS, type SearchSchedule, type Weekday } from "./settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
 
 export const WORKER_OFFLINE_MS = 15 * 60 * 1000;
@@ -357,6 +357,18 @@ function formatNameList(items: string[]) {
   if (items.length <= 1) return items[0] ?? "";
   if (items.length === 2) return `${items[0]} and ${items[1]}`;
   return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
+/**
+ * Whether Activity's status row offers Resume, from the worker facts alone: a
+ * usage-limit pause holds an executor that runs the work. Lets a message name
+ * the page where the owner can actually resume.
+ */
+export function activityOffersResume(input: Pick<AssistantStatusInput, "now" | "chosenExecutors" | "executorAssignments" | "registeredWorkers" | "workerContacts" | "workerPauses">) {
+  return computeAssistantStatus({
+    ...input, assistantLabel: "", timeZone: DEFAULT_TIME_ZONE, runningTasks: [], waitingRequests: 0,
+    lastSuccessfulSearchAt: null, schedule: DEFAULT_SEARCH_SETTINGS.schedule, hasElapsedScheduleOccurrence: false,
+  }).resumable;
 }
 
 export function computeAssistantStatus(input: AssistantStatusInput): AssistantStatus {

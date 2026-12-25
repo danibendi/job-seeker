@@ -141,10 +141,14 @@ export function waitingTaskNotification(kind: string, message: string, linkedinS
   return { category: "problem", title: WAITING_TITLES[kind] ?? WAITING_TITLES.search, body: reason ? clip(reason, 160) : "Open Operator to continue it.", url: OPERATOR_TASKS };
 }
 
-export function pausedWorkerNotification(assistantLabel: string, reason: string): ComposedNotification {
+/**
+ * `resumeInActivity`: Activity's status row offers Resume for this pause. It does
+ * so only for a usage limit that holds the assistant; any other pause, and a
+ * usage limit on a worker whose work others still run, is resumed on the Operator page.
+ */
+export function pausedWorkerNotification(assistantLabel: string, reason: string, resumeInActivity: boolean): ComposedNotification {
   const why = reason === "usage_limit" ? "Usage limit reached." : reason === "login_required" ? "Its sign-in expired." : "It needs attention.";
-  // Activity lifts a usage-limit pause; any other pause is resumed on the Operator page.
-  const where = reason === "usage_limit" ? { name: "Activity", url: "/activity" } : { name: "Operator", url: OPERATOR_TASKS };
+  const where = reason === "usage_limit" && resumeInActivity ? { name: "Activity", url: "/activity" } : { name: "Operator", url: OPERATOR_TASKS };
   return { category: "problem", title: clip(`${assistantLabel || "Assistant"} is paused`, 120), body: `${why} Resume it in ${where.name}.`, url: where.url };
 }
 
