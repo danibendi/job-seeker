@@ -46,7 +46,10 @@ SECRET_FIELDS = {
 }
 # Phone-notification sender keys are optional; give both or neither.
 WEB_PUSH_SECRET_FIELDS = ("webPushPublicKeyFile", "webPushPrivateKeyFile")
-TASK_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate"}
+# What a stack file may list. A worker with LinkedIn enabled that runs searches
+# claims the owner's LinkedIn sign-ins as well, without being asked to: the
+# generated clock adds that kind itself. Naming it here is allowed, not needed.
+TASK_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate", "linkedin_signin"}
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -204,6 +207,9 @@ def validate(config: object) -> tuple[dict, list[str]]:
     # to open LinkedIn without the country, so an enabled stack must name it.
     if linkedin["enabled"] and not re.fullmatch(r"[a-z]{2}", linkedin["proxyCountry"]):
         fail("linkedin.proxyCountry must be the two-letter code of the user's own country; LinkedIn is not opened without it")
+    # A worker that claims sign-ins must be able to open LinkedIn for them.
+    if "linkedin_signin" in kinds and not linkedin["enabled"]:
+        fail("worker.taskKinds may name linkedin_signin only when linkedin.enabled is true")
 
     warnings = [
         "The native job is rendered disabled; enable it only after real task-flow verification.",

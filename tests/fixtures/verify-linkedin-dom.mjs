@@ -26,10 +26,14 @@ const jobScope = { root: pageRoot, selected: pageSelected, point: null };
 for (const match of generatedTemplates) {
   const generated = vm.runInNewContext(match[0], {
     ...jobScope,
-    scriptScroll: false,
     expansion: { boundaryKnown: true, expansionAmbiguous: false },
   });
   new vm.Script(generated);
+}
+// Nothing in the reader presses or scrolls a page by script: every press and
+// every scroll is pointer or wheel input sent to the browser.
+for (const scripted of [/\.click\(\)/, /\.scrollTop\s*[+-]?=/, /\.scroll(?:To|By|IntoView)\(/, /dispatchEvent\(/]) {
+  if (scripted.test(source)) throw new Error(`scripted_input_in_reader:${scripted.source}`);
 }
 const template = (pattern, name) => {
   const match = source.match(pattern);
@@ -87,6 +91,14 @@ const explicitZeroResult = vm.runInNewContext(`(${explicitZeroMatch[0]})`);
 const generate = (taggedTemplate, context = {}) =>
   vm.runInNewContext(taggedTemplate, context);
 const authExpression = generate(authTemplate);
+// The fixture page is served from this machine over plain http. For the checks
+// of who is signed in, the expression's own-site test is pointed at it, the
+// way the reader points it at a test host; everything else is as written.
+const ownSiteTest = "location.protocol === 'https:' && location.hostname === 'www.linkedin.com'";
+if (authExpression.split(ownSiteTest).length !== 2) throw new Error('auth_own_site_test_changed');
+const authOnOwnSite = authExpression
+  .replace(ownSiteTest, "location.protocol === 'http:' && location.hostname === '127.0.0.1'")
+  .replaceAll('https://www.linkedin.com', 'https://own-site-fixture.test');
 const expansionExpression = generate(expansionTemplate, jobScope);
 const detailExpression = expansion => generate(detailTemplate, { ...jobScope, expansion });
 const zeroExpression = generate(zeroTemplate);
@@ -160,7 +172,8 @@ try {
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
-    message.error ? request.reject(new Error('cdp_failed')) : request.resolve(message.result);
+    if (message.error) request.reject(new Error('cdp_failed'));
+    else request.resolve(message.result);
   });
   // A closed connection fails every outstanding and later call at once.
   socket.addEventListener('close', () => {
@@ -221,6 +234,37 @@ try {
       ['x', 'y', 'width', 'height'].some(side => Math.abs(located.expander[side] - moreBox[side]) > 0.5)) {
     throw new Error('known_expander_not_located');
   }
+  // When the pointer cannot press it, nothing else does: the reader reads the
+  // description with the state above. It takes a description only when the
+  // page already holds the rest of the text, and never a part of one.
+  const unpressed = async () => await evaluate(detailExpression(await evaluate(expansionExpression)));
+  const partial = await unpressed();
+  if (partial.description !== '' || partial.readCollapsed !== false || partial.title !== 'Technical Program Manager') {
+    throw new Error('collapsed_part_taken_as_description');
+  }
+  await evaluate(`document.querySelector('#job-details').insertAdjacentHTML('afterend',
+    '<span id="label" hidden>Opens in a new window</span>')`);
+  if ((await unpressed()).description !== '') throw new Error('hidden_label_taken_as_the_rest');
+  const rest = 'Hidden remainder: budget ownership, vendor coordination and quarterly reporting to the steering group.';
+  await evaluate(`document.querySelector('#label').outerHTML = '<div id="rest" hidden><p>${rest}</p></div>'`);
+  const hiddenRest = await unpressed();
+  if (hiddenRest.readCollapsed !== true || !hiddenRest.description.includes(rest) ||
+      !hiddenRest.description.includes('Required experience with cross-functional programs') ||
+      hiddenRest.description.includes('Recommendation text') || hiddenRest.description.includes('… more')) {
+    throw new Error('hidden_rest_not_read');
+  }
+  await evaluate(`document.querySelector('#rest').remove();
+    document.querySelector('#job-details').style.cssText = 'max-height:18px;overflow:hidden'`);
+  const clipped = await unpressed();
+  if (clipped.readCollapsed !== true || !clipped.description.includes('clear communication across engineering and business teams')) {
+    throw new Error('clipped_rest_not_read');
+  }
+  await evaluate(`document.querySelector('#job-details').style.cssText = ''`);
+  if ((await unpressed()).description !== '' ||
+      (await evaluate(`document.querySelector('#more').textContent`)) !== '… more') {
+    throw new Error('collapsed_fixture_not_restored');
+  }
+
   const press = { x: Math.round(moreBox.x + moreBox.width / 2), y: Math.round(moreBox.y + moreBox.height / 2) };
   const aimed = await evaluate(generate(expansionTemplate, { ...jobScope, point: press }));
   const missed = await evaluate(generate(expansionTemplate, { ...jobScope, point: { x: press.x, y: Math.round(moreBox.y + moreBox.height + 40) } }));
@@ -235,8 +279,15 @@ try {
       (await evaluate(`document.querySelector('#more').textContent`)) !== '… less') {
     throw new Error('known_expander_not_used');
   }
-  const expansion = { boundaryKnown: true, expanded: true };
+  // The reader's own rule after a real press: the boundary is still known and
+  // no "more" control is left, so the description counts as opened. The page
+  // is still looked at again for anything left collapsed.
+  if (!source.includes("if (!after.expander) return { boundaryKnown: true, expanded: true };")) {
+    throw new Error('expansion_rule_changed');
+  }
+  const expansion = !pressed.expander ? { boundaryKnown: true, expanded: true } : pressed;
   const evidence = await evaluate(detailExpression(expansion));
+  if (evidence.readCollapsed !== false) throw new Error('expanded_description_marked_collapsed');
   if (evidence.title !== 'Technical Program Manager' || evidence.company !== 'Example Corp' ||
       evidence.location !== 'Prague, Czechia' || evidence.closed !== false) {
     throw new Error('summary_extraction_failed');
@@ -263,6 +314,55 @@ try {
   if (!(await evaluate(authExpression)).challenge) throw new Error('no_nav_restriction_not_detected');
   await evaluate(`document.querySelector('#security-domain-copy').remove();
     document.body.insertAdjacentHTML('afterbegin', '<nav class="global-nav"></nav>')`);
+
+  // Signed in means this page shows LinkedIn's English navigation and names
+  // exactly one account. Anything less is not signed in. All names are made up.
+  const showNavigation = html => evaluate(`(() => {
+    document.querySelectorAll('body > nav, body > header, body > [role="menu"]').forEach(element => element.remove());
+    document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify(html)});
+  })()`);
+  const english = ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications'];
+  const translated = ['Startseite', 'Ihr Netzwerk', 'Jobs', 'Nachrichten', 'Mitteilungen'];
+  const links = labels => labels.map(label => `<a href="#">${label}</a>`).join('');
+  const photo = name => `<img class="global-nav__me-photo" alt="${name}" width="24" height="24">`;
+  const legacy = (labels, me, names) =>
+    `<nav class="global-nav">${links(labels)}<button class="global-nav__me">${me}${names.map(photo).join('')}</button></nav>`;
+  const modern = (labels, me) => `<header><nav>${links(labels)}<button>${me}</button></nav></header>`;
+  const profileLink = (name, site = 'https://own-site-fixture.test') =>
+    `<a href="${site}/in/${name.toLowerCase().replace(/\W+/g, '-')}/">${name}<br>View profile</a>`;
+  const menu = entries =>
+    `<div role="menu">${entries.map(entry => `<div>${entry}</div>`).join('')}<div><a href="#">Sign out</a></div></div>`;
+  const authCase = async (code, html, expected, expression = authOnOwnSite) => {
+    await showNavigation(html);
+    const auth = await evaluate(expression);
+    const seen = { authenticated: auth.authenticated, challenge: auth.challenge,
+      identities: auth.identities.join('|'), needsAccountMenu: auth.needsAccountMenu };
+    for (const [key, value] of Object.entries(expected)) {
+      if (seen[key] !== value) throw new Error(`auth_evidence_wrong:${code}:${key}:${JSON.stringify(seen)}`);
+    }
+  };
+  const signedOut = { authenticated: false, challenge: false };
+  await authCase('legacy_english', legacy(english, 'Me', ['Avery Example']),
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false });
+  // The same page anywhere but on LinkedIn's own site is not a signed-in page.
+  await authCase('other_site', legacy(english, 'Me', ['Avery Example']), signedOut, authExpression);
+  await authCase('legacy_translated', legacy(translated, 'Sie', ['Avery Example']),
+    { ...signedOut, identities: '', needsAccountMenu: false });
+  await authCase('legacy_nameless', legacy(english, 'Me', []), { ...signedOut, identities: '', needsAccountMenu: false });
+  await authCase('legacy_two_names', legacy(english, 'Me', ['Avery Example', 'Robin Sample']),
+    { ...signedOut, identities: 'Avery Example|Robin Sample' });
+  // The newer navigation names the account only inside its account menu.
+  await authCase('modern_menu_closed', modern(english, 'Me'), { ...signedOut, identities: '', needsAccountMenu: true });
+  await authCase('modern_menu_open', modern(english, 'Me') + menu([profileLink('Avery Example')]),
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false });
+  await authCase('modern_translated', modern(translated, 'Sie') + menu([profileLink('Avery Example')]),
+    { ...signedOut, needsAccountMenu: false });
+  await authCase('modern_two_names', modern(english, 'Me') + menu([profileLink('Avery Example'), profileLink('Robin Sample')]),
+    { ...signedOut, identities: 'Avery Example|Robin Sample', needsAccountMenu: false });
+  await authCase('modern_name_from_elsewhere',
+    modern(english, 'Me') + menu([profileLink('Avery Example', 'https://elsewhere-fixture.test')]),
+    { ...signedOut, identities: '' });
+  await showNavigation('<nav class="global-nav"></nav>');
 
   await evaluate(`document.querySelector('#more').textContent = 'Expand hidden text';
     document.querySelector('#more').setAttribute('aria-expanded', 'false')`);
@@ -308,13 +408,13 @@ try {
       if (bounds.bottom>=viewport.top && bounds.top<=viewport.bottom) card.textContent='Job '+i;
     });
     list.addEventListener('scroll',populate); populate();`);
-  // Wheel scrolling of the list is checked in verify-linkedin-pace.mjs with the
-  // real reader. This is the reader's fall-back for a list the wheel does not
-  // move: the same expression, asked to scroll the list by script.
-  const scrollExpression = generate(scrollTemplate, { scriptScroll: true });
-  const lookOnly = generate(scrollTemplate, { scriptScroll: false });
+  // The expression only looks: it says where the list is, how far it has
+  // moved and whether it is at its end. The list itself is moved by the wheel,
+  // with the pointer over the part the expression names, as the reader does
+  // it (verify-linkedin-pace.mjs checks that with the real reader).
+  const scrollExpression = generate(scrollTemplate);
   const before = await evaluate(`document.querySelector('#actual-list').scrollTop`);
-  const looked = await evaluate(lookOnly);
+  const looked = await evaluate(scrollExpression);
   if (!looked.boundaryKnown || looked.atEnd !== false || looked.top !== 0 || !(looked.area?.height > 40) ||
       (await evaluate(`document.querySelector('#actual-list').scrollTop`)) !== before) {
     throw new Error('list_look_moved_the_list');
@@ -329,16 +429,26 @@ try {
   const scrollDeadline = Date.now() + 15000;
   const scrollStep = expression => beforeDeadline(evaluate(expression), scrollDeadline, 'lazy_card_scrolling_timeout');
   let stable = 0, priorCount = -1, populated = 0;
-  for (let attempt=0; attempt<35; attempt++) {
+  const wheelAt = { x: Math.round(looked.area.x + looked.area.width / 2), y: Math.round(looked.area.y + looked.area.height / 2) };
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...wheelAt, button: 'none', buttons: 0, pointerType: 'mouse' }, sessionId);
+  let wheelTurns = 0;
+  for (let attempt=0; attempt<80; attempt++) {
     populated = await scrollStep(`[...document.querySelectorAll('[data-occludable-job-id]')].filter(card=>card.innerText).length`);
     const atEnd = await scrollStep(scrollExpression);
+    // Looking twice moves nothing.
+    if ((await scrollStep(scrollExpression)).top !== atEnd.top) throw new Error('list_look_moved_the_list');
     stable = atEnd.boundaryKnown && atEnd.atEnd && populated === priorCount ? stable + 1 : 0;
     priorCount = populated;
     if (stable >= 3) break;
+    if (!atEnd.atEnd) {
+      await beforeDeadline(cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wheelAt, deltaX: 0, deltaY: 100, pointerType: 'mouse' }, sessionId),
+        scrollDeadline, 'lazy_card_scrolling_timeout');
+      wheelTurns += 1;
+    }
     await scrollStep(nextFrames);
   }
   const scrollPositions = await evaluate(`({outer:document.querySelector('.scaffold-layout__list').scrollTop,inner:document.querySelector('#actual-list').scrollTop})`);
-  if (populated !== 25 || stable < 3 || scrollPositions.outer !== 0 || scrollPositions.inner <= 0) {
+  if (populated !== 25 || stable < 3 || scrollPositions.outer !== 0 || scrollPositions.inner <= 0 || wheelTurns < 10) {
     throw new Error('lazy_card_scrolling_incomplete');
   }
 

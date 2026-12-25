@@ -4,7 +4,7 @@ from __future__ import annotations
 import random
 import unittest
 
-from scripts.compass_worker.browser import BrowserError
+from scripts.compass_worker.browser import BrowserError, LinkedInBrowser
 from scripts.compass_worker.linkedin_pace import (
     DEFAULT_JOB_PAGES, DEFAULT_RESULT_PAGES, DEFAULT_SECONDS, HARD_JOB_PAGES, HARD_RESULT_PAGES, HARD_SECONDS,
     Pacer, ResponseGuard, SittingAllowance, SourceBackoff, refused_outright, run_record, trouble_from_auth,
@@ -255,6 +255,16 @@ class TroubleTest(unittest.TestCase):
         self.assertFalse(refused_outright({"status": 200}, {"challenge": False}))
         self.assertFalse(refused_outright(None, {"challenge": False}))
 
+    def test_a_refused_request_on_a_page_counts_like_a_refused_page(self) -> None:
+        # The browser stops at a refusal, so it may not have read who is signed
+        # in. That is still a refusal, not a sign-out, unless a check is shown.
+        unnamed = {"authenticated": False, "challenge": False, "identities": []}
+        self.assertTrue(refused_outright({"status": 200, "refused": 1}, unnamed))
+        self.assertTrue(refused_outright({"status": None, "refused": 3}, unnamed))
+        self.assertFalse(refused_outright({"status": 200, "refused": 0}, unnamed))
+        self.assertFalse(refused_outright({"status": 200, "refused": True}, unnamed))
+        self.assertFalse(refused_outright({"status": 200, "refused": 2}, {"challenge": True}))
+
 
 class RunRecordTest(unittest.TestCase):
     def test_a_sitting_that_never_opened_a_browser_still_has_a_record(self) -> None:
@@ -265,6 +275,19 @@ class RunRecordTest(unittest.TestCase):
         self.assertEqual((record["resultPages"], record["jobPages"], record["seconds"]), (0, 0, 0))
         self.assertIsNone(record["connection"])
         self.assertIsNone(record["left"])
+
+    def test_the_record_says_how_often_the_account_menu_was_opened(self) -> None:
+        # One opening in a reading is the quiet case; one per page means the
+        # browser's session cookie could not be read. The record shows which.
+        browser = LinkedInBrowser(endpoint="ws://127.0.0.1:9/devtools/browser/none")
+        browser._add_pace({"clicks": 2, "accountMenus": 1, "pointerMoves": 7})
+        browser._add_pace({"clicks": 1, "accountMenus": 0})
+        browser._add_pace({"clicks": 2, "accountMenus": "many"})
+        self.assertEqual((browser.pace["commands"], browser.pace["clicks"], browser.pace["accountMenus"]), (3, 5, 1))
+        record = run_record(allowance=SittingAllowance(), counters={"pages": 3}, jobs_from_list=0, jobs_by_address=0,
+                            seconds=40, pacer=None, guard=None, browser=browser,
+                            stop_reason="finished", trouble=None)
+        self.assertEqual(record["onPage"]["accountMenus"], 1)
 
 
 if __name__ == "__main__":

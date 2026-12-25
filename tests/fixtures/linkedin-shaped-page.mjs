@@ -17,6 +17,25 @@ export const STALE_PANE_INDEXES = [12, 13]; // the address changes but the pane 
 export const OWN_PAGE_INDEX = 15; // the click opens the job's own page
 export const CHECKPOINT_INDEX = 5; // the click lands on a security check
 export const REFUSED_JOB_ID = '4455999429'; // its own page answers "too many requests"
+export const COVERED_MORE_INDEX = 9; // "… more" is covered; the rest of the text is in the page, hidden
+export const UNSHOWN_TAIL_INDEX = 10; // "… more" is covered; the rest of the text is not in the page
+export const REFUSED_PANE_INDEX = 17; // the click's own request is answered "too many requests"
+export const DECOY_TITLE_INDEX = 6; // on the decoy page, this card's title leads to another job
+export const OTHER_ACCOUNT_NAME = 'Robin Sample';
+// Another site a page loads from. It refuses every request, and that says
+// nothing about the account.
+export const ELSEWHERE_ORIGIN = 'https://elsewhere-fixture.test';
+// A name under the test site: a refusal there is the site refusing the reader.
+export const OWN_SUBDOMAIN_ORIGIN = 'https://api.jobs-fixture.test';
+// Search pages that behave in a particular way, chosen by the search words.
+export const VARIANTS = {
+  translated: 'translated', // the navigation is not in English
+  nameless: 'nameless', // the account menu names nobody
+  otherAccount: 'other-account', // the account menu names somebody else
+  coveredMenu: 'covered-menu', // the account button cannot be pressed
+  stuckList: 'stuck-list', // the wheel does not reach the result list
+  decoyTitle: 'decoy-title', // one card's title leads to another job's page
+};
 
 /** The fictional job behind an ID. Used by the page and by the checks. */
 export function jobFor(id) {
@@ -50,8 +69,9 @@ export function jobFor(id) {
 
 function pageScript(config) {
   const { firstJobId, resultCount, staleIndexes, ownPageIndex, checkpointIndex, accountName } = config;
+  const variant = new URLSearchParams(location.search).get('keywords');
   const tally = () => JSON.parse(sessionStorage.getItem('tally') || 'null') ||
-    { wheel: 0, wheelBack: 0, wheelUntrusted: 0, oddWheelDeltas: 0, moves: 0, clicks: [] };
+    { wheel: 0, wheelBack: 0, wheelUntrusted: 0, oddWheelDeltas: 0, moves: 0, listScrolls: 0, clicks: [] };
   const record = change => { const value = tally(); change(value); sessionStorage.setItem('tally', JSON.stringify(value)); };
   const label = target => {
     if (target.closest('#me')) return 'me';
@@ -60,7 +80,14 @@ function pageScript(config) {
     if (title) return 'title:' + title.closest('[data-job-id]').dataset.jobId;
     for (const name of ['apply', 'save', 'dismiss']) if (target.closest('.' + name)) return name;
     if (target.closest('[role="menu"]')) return 'menu';
+    if (target.closest('.cover')) return 'cover';
     return 'other';
+  };
+  // Something transparent lying over a control, so the pointer cannot reach it.
+  const covered = control => {
+    const wrap = element('span', { style: 'position:relative;display:inline-block' });
+    wrap.append(control, element('div', { class: 'cover', style: 'position:absolute;inset:-6px' }));
+    return wrap;
   };
   document.addEventListener('click', event => record(value =>
     value.clicks.push({ on: label(event.target), trusted: event.isTrusted })), true);
@@ -78,6 +105,7 @@ function pageScript(config) {
     return node;
   };
   const jobView = job => {
+    const index = Number(job.id) - firstJobId;
     const view = element('div', { class: 'job-view' });
     const company = element('div', { 'aria-label': 'Company, ' + job.company + '.' });
     company.append(element('p', {}, job.company));
@@ -86,34 +114,53 @@ function pageScript(config) {
     const actions = element('div', { class: 'actions' });
     actions.append(element('button', { class: 'apply' }, 'Easy Apply'), element('button', { class: 'save' }, 'Save'));
     const tail = element('div', { class: 'tail', hidden: '' });
-    for (const paragraph of job.tail) tail.append(element('p', {}, paragraph));
+    const fillTail = () => { for (const paragraph of job.tail) tail.append(element('p', {}, paragraph)); };
+    // Most jobs hold their whole text in the page and only hide the rest. One
+    // fetches the rest when "… more" is pressed, so until then it is nowhere.
+    if (index !== config.unshownTailIndex) fillTail();
     const more = element('button', { class: 'more' }, '… more');
-    more.addEventListener('click', () => { tail.hidden = false; more.textContent = '… less'; });
+    more.addEventListener('click', () => {
+      if (!tail.firstChild) fillTail();
+      tail.hidden = false;
+      more.textContent = '… less';
+    });
     const intro = element('div', { class: 'intro' });
     intro.append(element('p', {}, job.intro));
+    const press = [config.coveredMoreIndex, config.unshownTailIndex].includes(index) ? covered(more) : more;
     view.append(company, title, element('p', {}, job.location + ' · 3 days ago'), element('span', {}, 'Hybrid'), actions,
-      element('h2', {}, 'About the job'), intro, tail, more,
+      element('h2', {}, 'About the job'), intro, tail, press,
       element('h2', {}, 'About the company'), element('p', {}, job.blurb));
     return view;
   };
   const navigation = () => {
     const header = element('header');
     const nav = element('nav');
-    for (const name of ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications']) nav.append(element('a', {}, name));
-    const me = element('button', { id: 'me' }, 'Me');
-    nav.append(me);
+    // A made-up language stands in for any interface that is not English.
+    const translated = variant === config.variants.translated;
+    const labels = translated ? ['Domo', 'Mia Reto', 'Laboroj', 'Mesagoj', 'Sciigoj'] :
+      ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications'];
+    for (const name of labels) nav.append(element('a', {}, name));
+    const me = element('button', { id: 'me' }, translated ? 'Mi' : 'Me');
+    nav.append(variant === config.variants.coveredMenu ? covered(me) : me);
     header.append(nav);
     me.addEventListener('click', () => {
       const open = header.querySelector('[role="menu"]');
       if (open) { open.remove(); return; }
       const menu = element('div', { role: 'menu' });
-      const profile = element('a', { href: '/in/sam-fixture/' });
-      profile.append(accountName, element('br'), 'View profile');
-      menu.append(profile, element('span', {}, 'Sign out'));
+      if (variant !== config.variants.nameless) {
+        const profile = element('a', { href: '/in/sam-fixture/' });
+        profile.append(variant === config.variants.otherAccount ? config.otherAccountName : accountName,
+          element('br'), translated ? 'Vidi profilon' : 'View profile');
+        menu.append(profile);
+      }
+      menu.append(element('span', {}, translated ? 'Elsaluti' : 'Sign out'));
       header.append(menu);
     });
     return header;
   };
+  // Every page asks another site for something, as real pages do. That site
+  // refuses, which is not the test site refusing the reader.
+  fetch(config.elsewhere + '/beacon', { mode: 'no-cors' }).catch(() => {});
 
   const path = location.pathname;
   const main = element('main');
@@ -165,12 +212,23 @@ function pageScript(config) {
       if (box.bottom < frame.top || box.top > frame.bottom) continue;
       const id = item.dataset.occludableJobId, index = Number(item.dataset.index), job = jobFor(id);
       const card = element('div', { class: 'job-card-container', 'data-job-id': id });
-      const link = element('a', { class: 'job-card-list__title--link', href: '/jobs/view/' + id + '/' });
+      // One card's title can lead to another job: a click on it would open
+      // something the reader was not asked to open.
+      const decoy = variant === config.variants.decoyTitle && index === config.decoyTitleIndex;
+      const link = element('a', { class: 'job-card-list__title--link',
+        href: '/jobs/view/' + (decoy ? String(Number(id) + 5000) : id) + '/' });
       link.append(element('strong', {}, job.title));
       link.addEventListener('click', event => {
         if (index === ownPageIndex) return;
         event.preventDefault();
         if (index === checkpointIndex) location.assign('/checkpoint/challenge/');
+        else if (index === config.refusedPaneIndex) {
+          // The address names the job, and the request for its text is refused.
+          const query = new URLSearchParams(location.search);
+          query.set('currentJobId', id);
+          history.pushState(null, '', '/jobs/search/?' + query);
+          fetch('/voyager/api/jobs/' + id).catch(() => {});
+        }
         else select(id, index);
       });
       card.append(link, element('div', { class: 'artdeco-entity-lockup__subtitle' }, job.company),
@@ -188,6 +246,11 @@ function pageScript(config) {
   layout.append(listSide, pane);
   main.append(layout);
   scroller.addEventListener('scroll', fill);
+  scroller.addEventListener('scroll', () => record(value => { value.listScrolls += 1; }));
+  if (variant === config.variants.stuckList) {
+    // Something transparent lies over the whole list, so the wheel turns over it and the list stays put.
+    layout.append(element('div', { class: 'cover', style: 'position:fixed;left:0;top:53px;width:420px;bottom:0;z-index:1' }));
+  }
   fill();
   const first = String(firstJobId);
   const query = new URLSearchParams(location.search);
@@ -218,7 +281,9 @@ const STYLE = `
 /** The one document served for every address under the test host. */
 export function fixturePage() {
   const config = { firstJobId: FIRST_JOB_ID, resultCount: RESULT_COUNT, staleIndexes: STALE_PANE_INDEXES,
-    ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME };
+    ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME,
+    coveredMoreIndex: COVERED_MORE_INDEX, unshownTailIndex: UNSHOWN_TAIL_INDEX, refusedPaneIndex: REFUSED_PANE_INDEX, decoyTitleIndex: DECOY_TITLE_INDEX,
+    otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Jobs fixture</title>
 <link rel="icon" href="data:,"><style>${STYLE}</style></head><body>
 <script>${jobFor.toString()}\n(${pageScript.toString()})(${JSON.stringify(config)});</script></body></html>`;

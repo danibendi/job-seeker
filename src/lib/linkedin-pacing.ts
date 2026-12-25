@@ -549,7 +549,7 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
       gaps: numbers(source.gaps, ["count", "totalSeconds", "minSeconds", "maxSeconds"]),
       longPauses: numbers(source.longPauses, ["count", "totalSeconds", "skipped"]),
       onPage: {
-        ...numbers(source.onPage, ["commands", "wheelNotches", "wheelBackNotches", "pointerMoves", "clicks", "scriptClicks", "scriptScrolls"]),
+        ...numbers(source.onPage, ["commands", "wheelNotches", "wheelBackNotches", "pointerMoves", "clicks", "scriptClicks", "scriptScrolls", "accountMenus"]),
         waits: numbers(object(source.onPage)?.waits, ["count", "totalMs", "minMs", "maxMs"]),
       },
       connection: connection ? { mode, country, addressStable: typeof connection.addressStable === "boolean" ? connection.addressStable : null } : null,

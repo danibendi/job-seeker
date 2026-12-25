@@ -40,6 +40,8 @@ SERVER_ERROR_LIMIT = 2
 REFUSAL_STATUSES = frozenset({403, 429, 999})
 # The longest wait before a sitting opens its browser.
 START_WAIT_SECONDS = 45.0
+# The longest ordinary wait between one page and the next.
+MAX_GAP_SECONDS = 9.0
 RECORD_SCHEMA_VERSION = 1
 
 
@@ -126,7 +128,7 @@ class Pacer:
 
     def gap_seconds(self) -> float:
         # Mostly a couple of seconds, sometimes several: a skewed spread, not a fixed beat.
-        return min(9.0, max(0.6, 2.2 * math.exp(0.55 * self.rng.gauss(0, 1))))
+        return min(MAX_GAP_SECONDS, max(0.6, 2.2 * math.exp(0.55 * self.rng.gauss(0, 1))))
 
     def _rest(self, seconds: float, control) -> None:
         deadline = self.clock() + seconds
@@ -249,16 +251,19 @@ def on_check_page(auth) -> bool:
 
 
 def refused_outright(response, auth) -> bool:
-    """LinkedIn answered the page itself with a refusal, and showed no check.
+    """LinkedIn refused the page or a request on it, and showed no check.
 
     A page the browser marked as a challenge (a check page, a captcha, a
     restriction notice) is sign-in trouble and needs the owner. A bare refusal
     is not a sign-out: the sitting ends and LinkedIn rests, with no new
-    sign-in asked.
+    sign-in asked. After a refusal the browser does nothing more on the page,
+    so what it could read of the account does not count against this.
     """
     status = response.get("status") if isinstance(response, dict) else None
+    requests = response.get("refused") if isinstance(response, dict) else None
     challenged = bool(auth.get("challenge")) if isinstance(auth, dict) else False
-    return status in REFUSAL_STATUSES and not challenged
+    refused = status in REFUSAL_STATUSES or (type(requests) is int and requests > 0)
+    return refused and not challenged
 
 
 def trouble_from_auth(evidence) -> str:

@@ -433,7 +433,7 @@ describe("the record kept for each sitting", () => {
     allowance: { resultPages: 10, jobPages: 20, seconds: 1_800 }, stopReason: "source_backoff", trouble: "slow",
     left: { jobPages: 31, searches: 2 }, responses: { pages: 13, slow: 2, refused: 0, errors: 0 },
     gaps: { count: 12, totalSeconds: 30.4, minSeconds: 0.9, maxSeconds: 6.1 }, longPauses: { count: 1, totalSeconds: 97.5, skipped: 0 },
-    onPage: { commands: 13, waits: { count: 210, totalMs: 402_000, minMs: 80, maxMs: 9_400 }, wheelNotches: 240, pointerMoves: 610, clicks: 9, pageText: "must not be kept" },
+    onPage: { commands: 13, waits: { count: 210, totalMs: 402_000, minMs: 80, maxMs: 9_400 }, wheelNotches: 240, pointerMoves: 610, clicks: 9, accountMenus: 1, pageText: "must not be kept" },
     connection: { mode: "managed", country: "ZZ", addressTag: "0123456789ab", addressStable: true, exitIp: "203.0.113.7" },
     browser: { timeZone: "Etc/UTC", languages: ["en-GB", "en", "<script>"], window: { width: 1_440, height: 900 }, userAgent: "must not be kept" },
     startSeconds: 7.4, accountName: "Alex Example", url: "https://www.linkedin.com/jobs/view/100000001/",
@@ -446,6 +446,8 @@ describe("the record kept for each sitting", () => {
       jobsFromList: 7, jobsByAddress: 2, allowance: { resultPages: 10, jobPages: 20, seconds: 1_800 },
       gaps: { count: 12, totalSeconds: 30.4, minSeconds: 0.9, maxSeconds: 6.1 }, longPauses: { count: 1, totalSeconds: 97.5, skipped: 0 },
       responses: { pages: 13, slow: 2, refused: 0, errors: 0 },
+      // How often the account menu was opened: once in a reading is the quiet case.
+      onPage: { commands: 13, wheelNotches: 240, pointerMoves: 610, clicks: 9, accountMenus: 1 },
       connection: { mode: "managed", country: "zz", addressStable: true },
       browser: { timeZone: "Etc/UTC", languages: ["en-GB", "en"], window: { width: 1_440, height: 900 } },
       startSeconds: 7.4,

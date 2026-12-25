@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDER = ROOT / "render.py"
@@ -132,6 +133,10 @@ class ReferenceStackRendererTest(unittest.TestCase):
                 "    def schedule_tick(self): return {'created': 0}\n",
                 encoding="utf-8",
             )
+            (fake / "browser.py").write_text(
+                "def with_linkedin_signin(kinds, environment=None): return tuple(kinds)\n",
+                encoding="utf-8",
+            )
             (fake / "hermes.py").write_text(
                 "class HermesKanbanAdapter:\n"
                 "    def __init__(self, *args, **kwargs): pass\n"
@@ -194,6 +199,113 @@ class ReferenceStackRendererTest(unittest.TestCase):
             # Pages are loaded whole: the old media-blocking switch is accepted, reported and not rendered.
             self.assertNotIn("BLOCK_MEDIA", worker)
             self.assertTrue(any("blockMedia is no longer used" in warning for warning in json.loads(rendered.stdout)["warnings"]))
+
+    # Runs a rendered clock with the real worker package. Only the network and
+    # Hermes are replaced; the kinds the clock claims with are the real ones.
+    CLAIM_PROBE = """
+import importlib.util, json, sys
+from unittest.mock import MagicMock, patch
+
+spec = importlib.util.spec_from_file_location("rendered_clock", sys.argv[1])
+clock = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(clock)
+claims = []
+
+
+class Client:
+    def __init__(self, app_url, token, **options):
+        if "task_kinds" in options:
+            claims.append(list(options["task_kinds"]))
+
+    def schedule_tick(self):
+        return {"created": 0}
+
+
+runner = MagicMock()
+runner.return_value.run.return_value = 0
+runner.return_value.shutdown_diagnostics.return_value = {}
+with patch("scripts.compass_worker.client.CompassClient", Client), \\
+        patch("scripts.compass_worker.hermes.HermesKanbanAdapter", MagicMock()), \\
+        patch("scripts.compass_worker.linkedin.SearchRoutingAdapter", MagicMock()), \\
+        patch("scripts.compass_worker.runner.WorkerRunner", runner):
+    code = clock.run_clock()
+print(json.dumps({"claims": claims, "exit": code}))
+"""
+
+    def claimed_kinds(self, *, linkedin: bool, kinds: list[str] | None = None) -> list[str]:
+        """Renders a stack and returns the task kinds its clock claims work with."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config_path = self.synthetic_configuration(root)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            if kinds is not None:
+                config["worker"]["taskKinds"] = kinds
+            if linkedin:
+                browser_key = root / "secrets" / "browser-use-api-key"
+                browser_key.write_text("synthetic-browser-key\n", encoding="utf-8")
+                os.chmod(browser_key, 0o600)
+                config["linkedin"].update({"enabled": True, "browserUseApiKeyFile": str(browser_key),
+                                           "profileId": "synthetic-profile", "proxyCountry": "zz"})
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            output = root / "generated"
+            rendered = self.run_renderer("--config", str(config_path), "--write", "--output", str(output))
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            for name, runtime, local in (("worker.env", "worker-token", "workerTokenFile"),
+                                         ("scheduler.env", "scheduler-token", "schedulerTokenFile")):
+                path = output / name
+                path.write_text(path.read_text(encoding="utf-8").replace(
+                    f"/var/lib/job-seeker/secrets/{runtime}", str(root / "secrets" / local)), encoding="utf-8")
+            probe = root / "claim_probe.py"
+            probe.write_text(self.CLAIM_PROBE, encoding="utf-8")
+            ran = subprocess.run(
+                [sys.executable, str(probe), str(output / "job_seeker_clock.py")],
+                check=False, capture_output=True, text=True,
+                env={**os.environ, "PYTHONPATH": str(ROOT.parent.parent)},
+            )
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            report = json.loads(ran.stdout.splitlines()[-1])
+            self.assertEqual(report["exit"], 0)
+            # One claiming client, and it names its kinds.
+            self.assertEqual(len(report["claims"]), 1)
+            return report["claims"][0]
+
+    def test_a_rendered_worker_with_linkedin_claims_the_owners_sign_in(self):
+        listed = ["question", "cv_tailor", "search", "linkedin_evaluate"]
+        # The stack file as shipped lists no sign-in kind. With LinkedIn enabled
+        # the worker claims it anyway, or Connect LinkedIn would never be picked up.
+        self.assertEqual(self.claimed_kinds(linkedin=True), [*listed, "linkedin_signin"])
+        # Without a LinkedIn browser it must not: it could not open the sign-in.
+        self.assertEqual(self.claimed_kinds(linkedin=False), listed)
+        # A worker that runs no searches is not the one that reads LinkedIn.
+        self.assertEqual(self.claimed_kinds(linkedin=True, kinds=["question", "cv_tailor"]), ["question", "cv_tailor"])
+        # Naming the kind in the stack file is allowed and changes nothing.
+        self.assertEqual(self.claimed_kinds(linkedin=True, kinds=[*listed, "linkedin_signin"]),
+                         [*listed, "linkedin_signin"])
+
+    def test_the_rendered_clock_claims_with_the_same_rule_as_the_worker_command(self):
+        sys.path.insert(0, str(ROOT.parent.parent))
+        try:
+            from scripts.compass_worker import __main__ as worker_main
+        finally:
+            sys.path.pop(0)
+        browser = {"BROWSER_USE_API_KEY": "synthetic-browser-key", "COMPASS_LINKEDIN_PROFILE_ID": "synthetic-profile"}
+        for linkedin in (True, False):
+            for kinds in (["question", "cv_tailor", "search", "linkedin_evaluate"], ["search"], ["question"]):
+                with self.subTest(linkedin=linkedin, kinds=kinds):
+                    with patch.dict(os.environ, browser if linkedin else {}, clear=True):
+                        expected = list(worker_main._with_signin(tuple(kinds)))
+                    self.assertEqual(self.claimed_kinds(linkedin=linkedin, kinds=kinds), expected)
+
+    def test_a_stack_without_linkedin_may_not_name_the_sign_in_kind(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config_path = self.synthetic_configuration(root)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["worker"]["taskKinds"] = ["search", "linkedin_signin"]
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            refused = self.run_renderer("--config", str(config_path))
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("linkedin_signin only when linkedin.enabled", refused.stderr)
 
     def test_write_rejects_permissive_secret_file(self):
         with tempfile.TemporaryDirectory() as temporary:

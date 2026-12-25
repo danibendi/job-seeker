@@ -6,9 +6,12 @@ claim. Full evidence is read only for IDs the app says need it.
 
 One run is one sitting: a small, paced read of one person's own account (see
 ``linkedin_pace``). It looks for new roles first, reads what earlier sittings
-left over, newest first, and only then goes on with the first pass. It stops at
-once when LinkedIn asks for a check, signs the account out, refuses a page or
-answers slowly, and it never tries another way to the same page.
+left over, newest first, and only then goes on with the first pass, which gets
+at least one result page in every sitting. It stops at once when LinkedIn asks
+for a check, signs the account out, refuses a page or answers slowly, and it
+never tries another way to the same page. The app is told about such trouble
+the moment it is seen, and nothing that goes wrong afterwards replaces it. The
+sitting's time is a deadline: no command is waited for past it.
 """
 from __future__ import annotations
 
@@ -22,11 +25,12 @@ import sys
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from .browser import BrowserError, CloudLifecycleUncertain, ConnectionRefused, configured_browser
+from .browser import BrowserDeadline, BrowserError, CloudLifecycleUncertain, ConnectionRefused, configured_browser
 from .client import ApiError, TaskClaim
 from .mcp import TaskMcp
 from .linkedin_pace import (
-    Pacer, ResponseGuard, SittingAllowance, SourceBackoff, refused_outright, run_record, trouble_from_auth,
+    MAX_GAP_SECONDS, Pacer, ResponseGuard, SittingAllowance, SourceBackoff, refused_outright, run_record,
+    trouble_from_auth,
 )
 from .linkedin_signin import LinkedInSignin, browser_stopped
 from .runner import AdapterResult
@@ -44,6 +48,9 @@ RESULT_PAGE_SECONDS = 75
 JOB_PAGE_SECONDS = 45
 # With less than this left, a job page is told how long it may be read for.
 READ_BUDGET_BELOW_SECONDS = 200
+# Every browser command ends this long before the sitting's time is up, so the
+# browser is normally closed by then.
+CLOSING_SECONDS = 10
 
 
 class AuthenticationRequired(BrowserError):
@@ -204,6 +211,13 @@ class LinkedInCollector:
         track_counts = {track: {"pages": 0, "details": 0} for track in ("fresh", "backfill")}
         states, stops, browser = {}, [], None
         cleanup_confirmed = True
+        # The first trouble this sitting saw: a check, a sign-out, another
+        # account, a refusal, or slow or failing answers. It is kept whatever
+        # happens afterwards.
+        first_trouble = {}
+        # A browser that did not confirm it closed after trouble. It is
+        # reported beside the trouble, never in its place.
+        cleanup_error = None
         attempted_details = set()
         detail_lanes = {}
         stopped_lanes = {track: set() for track in ("fresh", "backfill")}
@@ -216,8 +230,11 @@ class LinkedInCollector:
             return states[track]
 
         def record_stop(track, reason, lane_key=None, pending_detail_job_ids=None,
-                        detail_job_id=None, **evidence):
+                        detail_job_id=None, trouble=None, **evidence):
             arguments = {"track": track, "plan_hash": states[track]["plan_hash"], "reason": reason}
+            if trouble:
+                # What kind of trouble it was. An earlier app ignores this.
+                arguments["trouble"] = trouble
             if lane_key:
                 arguments["lane_key"] = lane_key
             if detail_job_id:
@@ -229,7 +246,46 @@ class LinkedInCollector:
                 counters["terminal_gap_receipts"] += 1
             stops.append({"track": track, "reason": reason, **({"lane": lane_key} if lane_key else {}), **evidence})
 
+        def record_trouble():
+            """Tells the app about the trouble for each track it has not been told for. True once it knows."""
+            if not first_trouble or not states or control.cancelled:
+                return False
+            reason, kind = first_trouble["reason"], first_trouble["kind"]
+            for track in list(first_trouble["untold"]):
+                evidence = first_trouble["evidence"] if track == first_trouble["track"] else {}
+                try:
+                    record_stop(track, reason, trouble=kind, **evidence)
+                except ApiError as error:
+                    if reason != "source_backoff" or error.retryable:
+                        continue
+                    # An app that does not know this reason yet still gets the result.
+                    stops.append({"track": track, "reason": reason, "detail": kind})
+                first_trouble["untold"].remove(track)
+            return not first_trouble["untold"]
+
+        def note_trouble(error):
+            """Keeps the first trouble seen and tells the app at once, before the browser is closed."""
+            if first_trouble:
+                return
+            if isinstance(error, AuthenticationRequired):
+                reason, kind = "authentication_required", trouble_from_auth(error.evidence)
+                evidence = {key: value for key, value in error.evidence.items() if key != "track"}
+                # The track being read first, then any other this sitting has open.
+                tracks = [active_track, *(track for track in states if track != active_track)]
+            else:
+                reason, kind = "source_backoff", error.kind
+                evidence, tracks = {"detail": kind}, [active_track]
+            first_trouble.update(reason=reason, kind=kind, message=str(error), evidence=evidence,
+                                 track=active_track, untold=tracks)
+            sitting["stop"], sitting["trouble"] = reason, kind
+            record_trouble()
+
         def record_failure(reason, evidence=None):
+            if first_trouble:
+                # The app was told why the sitting stopped when the trouble was
+                # seen. No other reason is put in its place; only a track that
+                # could not be told then is told now.
+                return record_trouble()
             if not states or control.cancelled:
                 return False
             recorded = True
@@ -265,9 +321,42 @@ class LinkedInCollector:
                         allowance=sitting["allowance"], counters=counters,
                         jobs_from_list=sitting["from_list"], jobs_by_address=sitting["by_address"],
                         seconds=self.clock() - started, pacer=sitting["pacer"], guard=sitting["guard"],
-                        browser=browser, stop_reason=sitting["stop"] or "finished",
-                        trouble=sitting["trouble"], left=sitting["left"]),
+                        # Trouble, once seen, is why the sitting stopped,
+                        # whatever ended the run afterwards.
+                        browser=browser, stop_reason=first_trouble.get("reason") or sitting["stop"] or "finished",
+                        trouble=first_trouble.get("kind") or sitting["trouble"], left=sitting["left"]),
                     **extra}
+
+        def cleanup_note():
+            """What to say about a browser that did not confirm it closed after trouble."""
+            if cleanup_error is None:
+                return ""
+            return str(cleanup_error) if isinstance(cleanup_error, BrowserError) else "The LinkedIn browser did not confirm it closed."
+
+        def unconfirmed_stop():
+            """The provider's browser to look at, when it did not confirm the stop after trouble."""
+            if not isinstance(cleanup_error, CloudLifecycleUncertain):
+                return {}, []
+            return ({"browser_id": cleanup_error.browser_id},
+                    [{"reason": "cloud_lifecycle_uncertain", "browserId": cleanup_error.browser_id}])
+
+        def after_trouble(error=None):
+            """The result of a sitting that ended on trouble, whatever went wrong after it.
+
+            The trouble stays the reason: a browser that did not confirm it
+            closed, a lost lease or an app that could not be reached is added
+            to the message and to the cleanup fields, and nothing is retried.
+            """
+            recorded = record_trouble()
+            browser_id, uncertain_stops = unconfirmed_stop()
+            failure_result = result_data(gap_recorded=recorded, resume_required=False, provider_blocked=True,
+                                         block_reason=first_trouble["reason"], **browser_id)
+            later = str(error) if error is not None and str(error) != first_trouble["message"] else ""
+            summary = " ".join(part for part in (first_trouble["message"], cleanup_note(), later) if part)
+            waits = first_trouble["reason"] == "authentication_required" or bool(uncertain_stops)
+            return AdapterResult(status="waiting_for_user" if waits else "failed", summary=summary,
+                                 cleanup_confirmed=cleanup_confirmed,
+                                 checkpoint=failure_checkpoint(failure_result, uncertain_stops), result=failure_result)
 
         def failure_checkpoint(failure_result, extra_stops=()):
             return {
@@ -315,8 +404,13 @@ class LinkedInCollector:
                 long_pauses=allowance.long_pauses, long_pause_seconds=allowance.long_pause_seconds)
             out_of_time = False
             pages_opened = 0
+            # Time kept back for the first pass's own result page until it has
+            # opened one in this sitting, so the early look and the roles left
+            # over cannot use the whole sitting.
+            held_seconds = 0
 
             def seconds_left():
+                """Until the sitting's deadline: its allowance, counted from when the worker began."""
                 return max_seconds - (self.clock() - started)
 
             def active(reserve=15):
@@ -325,9 +419,13 @@ class LinkedInCollector:
                 return seconds_left() > reserve
 
             def room(reserve):
-                """Whether a page that needs this long may still be started."""
+                """Whether a page that needs this long may still be started.
+
+                The wait before the page counts too, and so does the time kept
+                back for the first pass.
+                """
                 nonlocal out_of_time
-                if active(reserve):
+                if active(reserve + held_seconds + (MAX_GAP_SECONDS if pages_opened else 0)):
                     return True
                 out_of_time = True
                 return False
@@ -338,21 +436,35 @@ class LinkedInCollector:
                 if pages_opened:
                     sitting["pacer"].between_pages(control, seconds_left())
                 pages_opened += 1
-                if op == "details" and seconds_left() < READ_BUDGET_BELOW_SECONDS:
-                    arguments["readBudgetMs"] = int(max(3.2, seconds_left() - JOB_PAGE_SECONDS) * 1000)
+                spare = seconds_left() - held_seconds
+                if op == "details" and spare < READ_BUDGET_BELOW_SECONDS:
+                    arguments["readBudgetMs"] = int(max(3.2, spare - JOB_PAGE_SECONDS) * 1000)
                 return browser.command(op, **arguments)
 
             def checked(page, **where):
-                """Stops the sitting on sign-in trouble, a refusal, or slow or failing answers."""
+                """Stops the sitting on sign-in trouble, a refusal, or slow or failing answers.
+
+                The app is told the moment the trouble is seen, while the
+                browser is still open, so nothing that goes wrong while it
+                closes can lose it.
+                """
                 response = getattr(browser, "last_response", None)
                 auth = page.get("auth", {})
                 if refused_outright(response, auth):
                     sitting["guard"].observe(response)
-                    raise SourceBackoff("refused")
-                assert_account(auth, expected, **where)
+                    refusal = SourceBackoff("refused")
+                    note_trouble(refusal)
+                    raise refusal
+                try:
+                    assert_account(auth, expected, **where)
+                except AuthenticationRequired as error:
+                    note_trouble(error)
+                    raise
                 reason = sitting["guard"].observe(response)
                 if reason:
-                    raise SourceBackoff(reason)
+                    backing_off = SourceBackoff(reason)
+                    note_trouble(backing_off)
+                    raise backing_off
 
             def ingest(items, label):
                 if not items:
@@ -387,13 +499,32 @@ class LinkedInCollector:
                         message=f"LinkedIn: {counters['pages']} pages, {counters['details']} detail reads"):
                     raise BrowserError("Compass could not persist collection progress")
 
-            def read_job(track, job_id):
-                """Opens one job page and stores what it says. False when its evidence could not be used."""
+            def read_job(track, job_id, limit):
+                """Opens one job page and stores what it says. False when it was not read.
+
+                Every opening counts as a job page. A click on the list that
+                opened the job without showing it where it could be read was
+                one; opening the job's own address afterwards is another, made
+                only while the sitting still has a job page and the time for it.
+                """
                 counters["details"] += 1
                 track_counts[track]["details"] += 1
                 detail = open_page("details", jobId=job_id)
                 checked(detail, operation="detail", track=track,
                         lane_key=detail_lanes.get(job_id), job_id=job_id)
+                if detail.get("unread"):
+                    sitting["from_list"] += 1
+                    if counters["details"] >= limit or not room(JOB_PAGE_SECONDS):
+                        # Left unread for a later sitting.
+                        return False
+                    counters["details"] += 1
+                    track_counts[track]["details"] += 1
+                    detail = open_page("details", jobId=job_id, byAddress=True)
+                    checked(detail, operation="detail", track=track,
+                            lane_key=detail_lanes.get(job_id), job_id=job_id)
+                    if detail.get("unread"):
+                        sitting["by_address"] += 1
+                        return False
                 sitting["from_list" if detail.get("fromList") == "opened" else "by_address"] += 1
                 actual = urlsplit(detail.get("sourceUrl", ""))
                 if actual.scheme != "https" or actual.hostname not in {"linkedin.com", "www.linkedin.com"} or actual.path.rstrip("/") != f"/jobs/view/{job_id}":
@@ -438,8 +569,11 @@ class LinkedInCollector:
                 still to look at, so every search gets its turn; what one does
                 not use passes to the next. The first pass reads a page fully
                 before the next, and opens no further page once the sitting's
-                job pages are used.
+                job pages are used. Its first page of a sitting is opened even
+                then, so roles left over from earlier can never hold it up for
+                good; that page's unread roles join the ones left over.
                 """
+                opened_here = 0
                 # The server orders fresh lanes by their last actual observation.
                 # Balance attempts across lanes even when this track is resumed in
                 # a later phase of the same run.
@@ -456,7 +590,7 @@ class LinkedInCollector:
                     for lane_key in ordered_keys:
                         if counters["pages"] >= page_limit or not active():
                             return
-                        if not shared and job_limit > 0 and counters["details"] >= job_limit:
+                        if not shared and opened_here and job_limit > 0 and counters["details"] >= job_limit:
                             return
                         state = states[track]
                         lane = next(lane for lane in state["lanes"] if lane["lane_key"] == lane_key)
@@ -471,6 +605,7 @@ class LinkedInCollector:
                             return
                         counters["pages"] += 1
                         track_counts[track]["pages"] += 1
+                        opened_here += 1
                         page_attempts[track][lane_key] = page_attempts[track].get(lane_key, 0) + 1
                         page = open_page("search", url=page_url(lane, state))
                         checked(page, operation="search", track=track, lane_key=lane_key)
@@ -519,7 +654,7 @@ class LinkedInCollector:
                             if counters["details"] >= job_limit or not room(JOB_PAGE_SECONDS):
                                 break
                             attempted_details.add(job_id)
-                            if read_job(track, job_id):
+                            if read_job(track, job_id, job_limit):
                                 acknowledge(track, job_id)
                     if not advanced:
                         break
@@ -541,12 +676,13 @@ class LinkedInCollector:
                     if known["shouldFetch"] and not room(JOB_PAGE_SECONDS):
                         break
                     attempted_details.add(job_id)
-                    if known["shouldFetch"] and not read_job(track, job_id):
+                    if known["shouldFetch"] and not read_job(track, job_id, limit):
                         continue
                     acknowledge(track, job_id)
 
             backoff = None
-            if active() and (max_pages > 0 or max_details > 0):
+            # No browser is opened without the time to read at least one page.
+            if (max_pages > 0 or max_details > 0) and room(JOB_PAGE_SECONDS):
                 sitting["pacer"] = self.pacer_factory(sitting["allowance"])
                 sitting["guard"] = ResponseGuard()
                 # Before any browser exists, so the wait costs nothing and holds no session open.
@@ -555,25 +691,43 @@ class LinkedInCollector:
                 # Whole pages, as a person's browser loads them: media is never blocked.
                 browser = self.browser_factory(control=control, minutes=min(60, math.ceil(max(1, seconds_left()) / 60) + 4),
                                                block_media=False)
+                # The sitting's time is a deadline. Every command is told how
+                # long is left and is never waited for longer, and the last one
+                # ends early enough to close the browser by then.
+                browser.time_left = lambda: seconds_left() - CLOSING_SECONDS
 
                 @contextmanager
                 def owned_browser():
-                    nonlocal cleanup_confirmed
+                    nonlocal cleanup_confirmed, cleanup_error
                     browser.__enter__()
                     try:
                         yield browser
                     finally:
-                        browser.__exit__(*sys.exc_info())
-                        cleanup_confirmed = True
+                        try:
+                            browser.__exit__(*sys.exc_info())
+                            cleanup_confirmed = True
+                        except Exception as error:
+                            if not first_trouble:
+                                raise
+                            # The sitting already ended on trouble, and that
+                            # stays its result. The browser that did not
+                            # confirm it closed is reported beside it.
+                            cleanup_error = error
 
                 try:
                     with owned_browser():
-                        # New roles come first. While the first pass is unfinished
-                        # and this sitting may open job pages, an early look takes
-                        # up to half the sitting; what it does not use goes to the
-                        # first pass. Then the roles earlier sittings left unread,
-                        # newest first, and only then further first-pass pages.
-                        if first_pass_started and max_details > 0:
+                        # New roles come first, but never at the first pass's
+                        # cost. While the first pass is unfinished and this
+                        # sitting may open job pages, an early look takes at
+                        # most half the result pages and half the job pages,
+                        # rounded down: a sitting of one result page has no
+                        # early look. Then the roles earlier sittings left
+                        # unread, newest first, and then the first pass, which
+                        # opens at least one result page in every sitting.
+                        early_pages, early_jobs = max_pages // 2, max_details // 2
+                        if active_track == "backfill" and max_pages > 0:
+                            held_seconds = RESULT_PAGE_SECONDS + MAX_GAP_SECONDS
+                        if first_pass_started and early_pages > 0 and max_details > 0:
                             try:
                                 refresh("fresh")
                             except ApiError as error:
@@ -582,29 +736,29 @@ class LinkedInCollector:
                                 # An app that still wants the first pass finished first.
                                 states.pop("fresh", None)
                             else:
-                                scan_pages("fresh", page_limit=math.ceil(max_pages / 2),
-                                           job_limit=math.ceil(max_details / 2), shared=True)
+                                scan_pages("fresh", page_limit=early_pages, job_limit=early_jobs, shared=True)
                                 # What the early look left unread now belongs to the queue.
                                 refresh("backfill")
                         if active_track == "fresh":
                             scan_pages("fresh", page_limit=max_pages, job_limit=max_details, shared=True)
                         drain_details(active_track, limit=max_details, include_backlog=True)
                         if active_track == "backfill":
+                            # The first pass's turn: the time kept for it is its own now.
+                            held_seconds = 0
                             scan_pages("backfill", page_limit=max_pages, job_limit=max_details, shared=False)
                             drain_details("backfill", limit=max_details, include_backlog=True)
                 except SourceBackoff as error:
                     backoff = error
+                except BrowserDeadline:
+                    # Time ran out before or while a page was opened or read.
+                    # Nothing failed: the sitting keeps what it read.
+                    out_of_time = True
+                    cleanup_confirmed = cleanup_confirmed or browser_stopped(browser)
 
             refresh(active_track)
-            if backoff:
-                sitting["stop"], sitting["trouble"] = "source_backoff", backoff.kind
-                try:
-                    record_stop(active_track, "source_backoff", detail=backoff.kind)
-                except ApiError as error:
-                    if error.retryable:
-                        raise
-                    # An app that does not know this reason yet still gets the result.
-                    stops.append({"track": active_track, "reason": "source_backoff", "detail": backoff.kind})
+            # The app was told when the trouble was seen. It is told again only
+            # if that did not get through.
+            told = record_trouble() if backoff else True
             if counters["pages"] >= max_pages and not states[active_track]["collection_complete"]:
                 record_stop(active_track, "page_budget")
             if out_of_time or not active():
@@ -646,7 +800,7 @@ class LinkedInCollector:
                        f"{counters['pages']} pages, {counters['observed']} observations, {counters['details']} detail reads. "
                        "Evaluations may still be pending.")
             if backoff:
-                summary = f"{backoff} {summary}"
+                summary = " ".join(part for part in (str(backoff), cleanup_note(), summary) if part)
             checkpoint = {"linkedin_collection": {"attempt": claim.task["attemptCount"], "collected": True,
                           "planHash": state["plan_hash"], "activePhase": active_phase,
                           "phaseComplete": complete, "phaseSettled": state.get("settled") is True,
@@ -654,22 +808,27 @@ class LinkedInCollector:
                           "counters": counters, "tracks": track_counts, "stops": stops}}
             if not control.report_progress(checkpoint=checkpoint, message=summary):
                 raise BrowserError("Compass could not persist collection progress")
-            return AdapterResult(status="succeeded", summary=summary, checkpoint=checkpoint, cleanup_confirmed=cleanup_confirmed,
-                result=result_data(status="succeeded" if complete else "partial", gap_recorded=True,
+            browser_id, uncertain_stops = unconfirmed_stop()
+            result = result_data(status="succeeded" if complete else "partial", gap_recorded=told,
                     phase_complete=complete, resume_required=resume_required,
                     phase_settled=state.get("settled") is True,
                     provider_blocked=provider_blocked, gaps=state.get("gaps", []),
-                    **({"block_reason": "source_backoff"} if backoff else {}),
-                    coverage_claim="IDs observed on fetched LinkedIn pages; live offset changes and source caps prevent exhaustive coverage guarantees"))
+                    **({"block_reason": "source_backoff"} if backoff else {}), **browser_id,
+                    coverage_claim="IDs observed on fetched LinkedIn pages; live offset changes and source caps prevent exhaustive coverage guarantees")
+            if uncertain_stops:
+                # The provider did not confirm the browser stopped after the
+                # back-off. Someone has to look at it, as without trouble, and
+                # the back-off stays the reason the sitting ended.
+                return AdapterResult(status="waiting_for_user", summary=summary, cleanup_confirmed=False,
+                                     checkpoint=failure_checkpoint(result, uncertain_stops), result=result)
+            return AdapterResult(status="succeeded", summary=summary, checkpoint=checkpoint, cleanup_confirmed=cleanup_confirmed,
+                                 result=result)
         except AuthenticationRequired as error:
-            sitting["stop"], sitting["trouble"] = "authentication_required", trouble_from_auth(error.evidence)
-            recorded = record_failure("authentication_required", error.evidence)
-            failure_result = result_data(gap_recorded=recorded,
-                resume_required=False, provider_blocked=True,
-                block_reason="authentication_required")
-            return AdapterResult(status="waiting_for_user", summary=str(error), cleanup_confirmed=cleanup_confirmed,
-                                 checkpoint=failure_checkpoint(failure_result), result=failure_result)
+            note_trouble(error)
+            return after_trouble(error)
         except ValueError as error:
+            if first_trouble:
+                return after_trouble(error)
             sitting["stop"] = "configuration_required"
             recorded = record_failure("configuration_required")
             failure_result = result_data(gap_recorded=recorded,
@@ -678,6 +837,9 @@ class LinkedInCollector:
             return AdapterResult(status="waiting_for_user", summary=str(error), cleanup_confirmed=cleanup_confirmed,
                                  checkpoint=failure_checkpoint(failure_result), result=failure_result)
         except CloudLifecycleUncertain as error:
+            if first_trouble:
+                cleanup_error = error
+                return after_trouble()
             sitting["stop"] = "browser_unavailable"
             recorded = record_failure("browser_unavailable")
             failure_result = result_data(gap_recorded=recorded, browser_id=error.browser_id,
@@ -691,6 +853,8 @@ class LinkedInCollector:
             # No LinkedIn page was opened, and no other connection was tried.
             # A missing setting waits for the operator. A connection the
             # provider did not give ends this sitting; the next one asks again.
+            if first_trouble:
+                return after_trouble(error)
             sitting["stop"] = "connection_refused"
             recorded = record_failure("configuration_required" if error.setting else "browser_unavailable")
             failure_result = result_data(gap_recorded=recorded,
@@ -701,6 +865,8 @@ class LinkedInCollector:
                                  checkpoint=failure_checkpoint(failure_result),
                                  result=failure_result if error.setting else {**failure_result, "status": "partial"})
         except BrowserError as error:
+            if first_trouble:
+                return after_trouble(error)
             sitting["stop"] = "cancelled" if control.cancelled else "browser_unavailable"
             recorded = record_failure("browser_unavailable")
             failure_result = result_data(gap_recorded=recorded,
@@ -710,6 +876,8 @@ class LinkedInCollector:
                                  cleanup_confirmed=cleanup_confirmed,
                                  checkpoint=failure_checkpoint(failure_result), result=failure_result)
         except ApiError as error:
+            if first_trouble:
+                return after_trouble(error)
             sitting["stop"] = "app_api_error"
             recorded = record_failure("browser_unavailable")
             failure_result = result_data(gap_recorded=recorded,

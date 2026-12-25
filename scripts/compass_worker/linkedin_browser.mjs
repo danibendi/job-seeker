@@ -1,4 +1,8 @@
-// Fixed read-only LinkedIn DOM transport. No cookies/storage/password inspection.
+// Fixed read-only LinkedIn DOM transport. No storage or password inspection,
+// and no cookie is set, changed, exported or kept. One cookie is looked at:
+// LinkedIn's session cookie, only to tell whether the browser is still signed
+// in to the same session as when the account name was read (see sessionMark).
+// Its value and its hash stay inside this process.
 // The signed CDP endpoint arrives on stdin and never appears in logs or argv.
 //
 // The reader opens job search and job pages only, the way one person browsing
@@ -6,6 +10,12 @@
 // real pointer and wheel input, and uneven waits (linkedin_pace.mjs). None of
 // that makes it undetectable. LinkedIn's terms forbid automated reading, and it
 // can still restrict the account.
+//
+// It presses and scrolls with the pointer and the wheel only. Where a control
+// cannot be reached that way, it does not act and reads less. Once LinkedIn
+// refuses a request it does nothing more on the page, and it never acts after
+// the time the worker gave a command.
+import { createHash } from 'node:crypto';
 import readline from 'node:readline';
 import { between, clickHold, createRng, endOfListDelay, pointerPath, randomSeed, readingPlan,
   settleDelay, summarize, targetPoint, thinkDelay, waitGroups, wheelBurst, whole } from './linkedin_pace.mjs';
@@ -15,7 +25,8 @@ let sequence = 0;
 const pending = new Map();
 const diagnosticMethods = new Set(['Target.getTargets', 'Target.createTarget',
   'Target.attachToTarget', 'Target.closeTarget', 'Page.enable', 'Page.navigate',
-  'Network.enable', 'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest', 'Runtime.evaluate',
+  'Network.enable', 'Network.getCookies', 'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest',
+  'Runtime.evaluate',
   'Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride',
   'Input.dispatchMouseEvent']);
 const blockedTypes = new Set(['Image', 'Media', 'Font']);
@@ -52,6 +63,32 @@ const linkedinHost = (() => {
   if (origin.protocol !== 'https:' || /(^|\.)linkedin\.com$/i.test(origin.hostname)) throw new Error('test_origin_invalid');
   return origin.hostname;
 })();
+// LinkedIn's own hosts: linkedin.com and every name under it. A refusal from
+// one of them is LinkedIn refusing the reader. Other hosts a page loads from
+// (its content network, advertisers, analytics) say nothing about the account.
+const linkedinSite = linkedinHost === 'www.linkedin.com' ? 'linkedin.com' : linkedinHost;
+const linkedinOwned = host => host === linkedinSite || host.endsWith('.' + linkedinSite);
+// LinkedIn answers a refused or throttled request with one of these.
+const REFUSAL_STATUSES = new Set([403, 429, 999]);
+// A test may replace the clock with one that moves only when the reader
+// waits, so its waits are exact and take no time. A real session always runs
+// on real time: the setting is read only inside the test guard above.
+const virtualClock = testEnvironment && process.env.COMPASS_TEST_VIRTUAL_CLOCK === '1';
+let virtualNow = 1_800_000_000_000;
+const now = () => virtualClock ? virtualNow : Date.now();
+const sleepers = new Set();
+/** Lets time pass. Ends early when LinkedIn refuses a request meanwhile. */
+function sleep(ms) {
+  if (virtualClock) {
+    virtualNow += ms;
+    return new Promise(resolve => setImmediate(resolve));
+  }
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); sleepers.delete(done); resolve(); };
+    const timer = setTimeout(done, ms);
+    sleepers.add(done);
+  });
+}
 const WHEEL_NOTCH = 100;
 // What the current command did, in numbers only: no page content.
 let pace = newPaceLog();
@@ -63,11 +100,44 @@ let viewport = null;
 let readBudgetMs = 150_000;
 // Attempts in a row to open a job from the result list that did not show it.
 let listFailures = 0;
-let sessionIdentities = null;
+// The account name read from the account menu, the page it was read on and,
+// in a reading, a one-way hash of the browser's LinkedIn session cookie as it
+// was then. The name is used for another page only in a reading and only while
+// that cookie is unchanged. The hash is compared here and goes nowhere else.
+let knownAccount = null;
 const documentResponses = new Map();
+// True once this session reads job pages. A sign-in session never does: the
+// owner drives that page herself.
+let reading = false;
+// The first refusal LinkedIn gave in this session. It is never cleared: after
+// it the reader opens, presses and scrolls nothing more.
+let refusal = null;
+// Whether the current command's deadline is the time the worker gave it.
+let budgetBound = false;
+
+/** Stops the reader the moment a refusal is known. */
+function guard() {
+  if (reading && refusal) throw new Error('linkedin_refused');
+}
+
+function noteRefusal(status) {
+  response.refused += 1;
+  if (refusal) return;
+  refusal = { status, auth: null };
+  // Whatever wait is in progress ends now.
+  for (const done of [...sleepers]) done();
+}
+
+const outOfTime = () => Object.assign(new Error(budgetBound ? 'time_budget' : 'browser_timeout'), { outOfTime: true });
 
 function newPaceLog() {
-  return { waits: [], wheelNotches: 0, wheelBackNotches: 0, pointerMoves: 0, clicks: 0, scriptClicks: 0, scriptScrolls: 0 };
+  // scriptClicks and scriptScrolls stay 0: nothing is pressed or scrolled by
+  // script. They remain in the record so its shape does not change.
+  // accountMenus counts how often the account menu was opened to read the
+  // account name: once in a reading when the session cookie can be read, once
+  // per newly loaded page when it cannot. The record shows which it was.
+  return { waits: [], wheelNotches: 0, wheelBackNotches: 0, pointerMoves: 0, clicks: 0, scriptClicks: 0, scriptScrolls: 0,
+    accountMenus: 0 };
 }
 
 function newResponseLog() {
@@ -78,7 +148,7 @@ function paceSnapshot() {
   return { waits: summarize(pace.waits), waitGroups: waitGroups(pace.waits),
     wheelNotches: pace.wheelNotches, wheelBackNotches: pace.wheelBackNotches,
     pointerMoves: pace.pointerMoves, clicks: pace.clicks, scriptClicks: pace.scriptClicks,
-    scriptScrolls: pace.scriptScrolls };
+    scriptScrolls: pace.scriptScrolls, accountMenus: pace.accountMenus };
 }
 
 /** Waits like a person would. Every wait in the reader goes through here. */
@@ -86,18 +156,32 @@ async function pause(ms) {
   await wait(ms * paceScale);
 }
 
-/** A wait that tests cannot shrink: the page needs this long whatever the pace. */
+/**
+ * A wait that tests cannot shrink: the page needs this long whatever the pace.
+ * No wait outlasts the command's deadline, and none goes on after a refusal.
+ */
 async function wait(ms) {
+  guard();
   const waited = Math.max(0, Math.round(ms));
+  const left = operationDeadline - now();
+  if (waited >= left) {
+    if (left > 0) {
+      pace.waits.push(Math.round(left));
+      await sleep(left);
+    }
+    guard();
+    throw outOfTime();
+  }
   pace.waits.push(waited);
-  if (waited > 0) await new Promise(resolve => setTimeout(resolve, waited));
+  if (waited > 0) await sleep(waited);
+  guard();
 }
 
 // The browser glides to its new position for a moment after the wheel turns.
 let lastWheelAt = 0;
 async function afterWheelGlide() {
-  if (testMode) return;
-  const left = lastWheelAt + 190 - Date.now();
+  if (testMode || virtualClock) return;
+  const left = lastWheelAt + 190 - now();
   if (left > 0) await wait(left);
 }
 
@@ -107,10 +191,10 @@ async function afterWheelGlide() {
  * shrinks the waits still gives the browser time to show the page.
  */
 async function until(ready, patienceMs) {
-  const deadline = Date.now() + (testMode ? 0 : Math.max(1_500, patienceMs * paceScale));
+  const deadline = now() + (testMode ? 0 : Math.max(1_500, patienceMs * paceScale));
   for (;;) {
     if (await ready()) return true;
-    if (Date.now() >= deadline || Date.now() >= operationDeadline - 5_000) return false;
+    if (now() >= deadline || now() >= operationDeadline - 5_000) return false;
     await wait(testMode ? 0 : Math.max(40, between(rng, 420, 900) * paceScale));
   }
 }
@@ -134,13 +218,22 @@ let commandDeadline = Number.POSITIVE_INFINITY;
 
 async function cdp(method, params = {}, page = true, blockingTask = false) {
   return await new Promise((resolve, reject) => {
-    const id = ++sequence;
     const methodTimeout = method === 'Page.navigate' ? navigateTimeoutMs : cdpTimeoutMs;
     const deadline = blockingTask ? commandDeadline : operationDeadline;
-    const timeoutMs = Math.max(1, Math.min(methodTimeout, deadline - Date.now()));
+    const left = deadline - now();
+    // Nothing is asked of the browser once the command's time is up.
+    if (left <= 0) {
+      const error = outOfTime();
+      error.cdpMethod = method;
+      reject(error);
+      return;
+    }
+    const id = ++sequence;
+    const timeoutMs = Math.max(1, Math.min(methodTimeout, left));
     const timer = setTimeout(() => {
       pending.delete(id);
-      const error = new Error('browser_timeout');
+      // Cut short by the time the worker gave the command, not by the browser.
+      const error = timeoutMs < methodTimeout ? outOfTime() : new Error('browser_timeout');
       error.cdpMethod = method;
       reject(error);
     }, timeoutMs);
@@ -311,18 +404,21 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
 function observeResponse(params) {
   const status = params?.response?.status;
   if (!Number.isInteger(status)) return;
-  if (params.type === 'Document' && typeof params.loaderId === 'string') {
+  let host = '';
+  try { host = new URL(params.response.url).hostname.toLowerCase(); } catch {}
+  const document = params.type === 'Document' && typeof params.loaderId === 'string';
+  if (document) {
     if (documentResponses.size > 50) documentResponses.clear();
     documentResponses.set(params.loaderId, status);
-    return;
   }
-  // The page's own background requests: a refusal or an error there is the
-  // same signal as one on the page itself. Counted, never stored.
-  let host = '';
-  try { host = new URL(params.response.url).hostname; } catch { return; }
-  if (host !== linkedinHost) return;
-  if (status === 429 || status === 999) response.refused += 1;
-  else if (status >= 500) response.serverErrors += 1;
+  // A refusal from one of LinkedIn's own hosts, on a page or on anything a
+  // page asks for, at any time: remembered for the rest of the session. A
+  // refusal from any other host is not LinkedIn refusing the reader.
+  if (!linkedinOwned(host)) return;
+  if (REFUSAL_STATUSES.has(status)) noteRefusal(status);
+  // The page's own background requests: an error there is the same signal as
+  // one on the page itself. Counted, never stored.
+  else if (!document && status >= 500) response.serverErrors += 1;
 }
 
 async function evaluate(expression) {
@@ -341,6 +437,7 @@ async function measureViewport() {
 }
 
 async function mouse(type, point, extra = {}) {
+  guard();
   await cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'none', buttons: 0,
     pointerType: 'mouse', ...extra });
 }
@@ -385,16 +482,16 @@ async function turnWheel(burst) {
   for (let index = 0; index < count; index++) {
     if (index > 0) await pause(burst.gaps[index - 1] ?? 60);
     await mouse('mouseWheel', pointer, { deltaX: 0, deltaY: direction * WHEEL_NOTCH });
-    lastWheelAt = Date.now();
+    lastWheelAt = now();
   }
   if (direction < 0) pace.wheelBackNotches += count; else pace.wheelNotches += count;
 }
 
-/** Puts the pointer somewhere inside a rectangle, unless it is already there. */
-async function pointerInto(rect) {
+/** Puts the pointer somewhere inside a rectangle, unless it is already there (or `elsewhere` asks for a new spot). */
+async function pointerInto(rect, elsewhere = false) {
   const inside = pointer && pointer.x > rect.x + 4 && pointer.x < rect.x + rect.width - 4 &&
     pointer.y > rect.y + 4 && pointer.y < rect.y + rect.height - 4;
-  if (!inside) {
+  if (!inside || elsewhere) {
     await movePointer({
       x: Math.round(between(rng, rect.x + rect.width * 0.2, rect.x + rect.width * 0.8)),
       y: Math.round(between(rng, rect.y + rect.height * 0.25, rect.y + rect.height * 0.75)),
@@ -408,13 +505,25 @@ async function navigate(value) {
       !/^\/(login(?:\/en-us)?\/?|jobs(?:\/search\/?|\/view\/\d{6,40}\/?|\/?)?)$/.test(url.pathname)) {
     throw new Error('unapproved_browser_url');
   }
+  // Never after a refusal, whatever asked for the page.
+  guard();
   documentResponses.clear();
-  const started = Date.now();
+  const started = now();
   const result = await cdp('Page.navigate', { url: url.href });
   if (result.errorText) throw new Error('browser_navigation_failed');
-  const commitMs = Date.now() - started;
-  const complete = await pageLoaded();
-  response = { ...response, status: documentResponses.get(result.loaderId) ?? null, commitMs, complete };
+  // The page itself was refused, wherever the address ended up: looked at as
+  // soon as the page arrives, before anything is done on it, and once more
+  // when it has loaded in case the browser reported the answer late.
+  const pageAnswer = () => {
+    const status = documentResponses.get(result.loaderId) ?? null;
+    response = { ...response, status };
+    if (REFUSAL_STATUSES.has(status) && !refusal) noteRefusal(status);
+    guard();
+  };
+  response = { ...response, commitMs: now() - started };
+  pageAnswer();
+  response = { ...response, complete: await pageLoaded() };
+  pageAnswer();
 }
 
 /** Waits for the page to finish loading, looking at uneven intervals. */
@@ -440,18 +549,24 @@ const AUTH = String.raw`(() => {
   const visible = element => Boolean(element.getClientRects().length) &&
     getComputedStyle(element).visibility !== 'hidden' &&
     element.getBoundingClientRect().width > 1 && element.getBoundingClientRect().height > 1;
-  const legacyNav = document.querySelector('.global-nav, nav[aria-label="Primary Navigation"]');
-  const legacyNames = legacyNav ? [...legacyNav.querySelectorAll('img.global-nav__me-photo, .global-nav__me img')]
-    .map(e => e.getAttribute('alt')?.trim()).filter(Boolean) : [];
-  const modernNav = [...document.querySelectorAll('header nav')].find(nav => {
+  // The reader knows LinkedIn's English labels only. A navigation bar counts
+  // as a signed-in one only when it shows all of them. In any other language
+  // the page is not read: the reader could not tell a check from a job there.
+  const english = nav => {
     const labels = new Set([...nav.querySelectorAll('a, button')]
       .filter(visible)
-      .map(element => (element.getAttribute('aria-label') || element.innerText || '')
-        .split(',')[0].trim().replace(/^\d+\s+/, ''))
+      .flatMap(element => [(element.getAttribute('aria-label') || '').split(',')[0],
+        ...(element.innerText || '').split(/\n+/).map(line => line.split(',')[0])])
+      .map(label => label.trim().replace(/^\d+\s+/, ''))
       .filter(Boolean));
     return ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications', 'Me']
       .every(label => labels.has(label));
-  });
+  };
+  const legacyShell = document.querySelector('.global-nav, nav[aria-label="Primary Navigation"]');
+  const legacyNav = [...document.querySelectorAll('.global-nav, nav[aria-label="Primary Navigation"]')].find(english);
+  const legacyNames = legacyNav ? [...legacyNav.querySelectorAll('img.global-nav__me-photo, .global-nav__me img')]
+    .map(e => e.getAttribute('alt')?.trim()).filter(Boolean) : [];
+  const modernNav = [...document.querySelectorAll('header nav')].find(english);
   const menus = [...document.querySelectorAll('[role="menu"]')].filter(visible);
   const accountMenus = menus.filter(menu => {
     const lines = (menu.innerText || '').split(/\n+/).map(line => line.trim()).filter(Boolean);
@@ -479,11 +594,19 @@ const AUTH = String.raw`(() => {
   const challenge = /checkpoint|challenge|authwall|login|signup/.test(path) ||
     [...document.querySelectorAll('iframe[src*="captcha"], #captcha-internal')].some(visible) ||
     restrictionSurfaces.some(element => restriction.test(element.innerText || '')) ||
-    (!legacyNav && !modernNav && restriction.test(text));
-  return {authenticated: linkedinOrigin && !challenge && (Boolean(legacyNav) || modernAuthenticated),
+    // Words of a job description are not a check when the page has LinkedIn's
+    // navigation around them, whatever language that is in.
+    (!legacyShell && !modernNav && restriction.test(text));
+  // Signed in means this page itself shows the English navigation and exactly
+  // one account name. A page that shows no name, or more than one, is not
+  // taken as signed in.
+  const named = identities.length === 1;
+  return {authenticated: linkedinOrigin && !challenge && named && (Boolean(legacyNav) || modernAuthenticated),
           challenge, identities, pathname: path, title: document.title, linkedin: linkedinOrigin,
           needsAccountMenu: linkedinOrigin && !challenge && Boolean(modernNav) &&
-            modernNames.length === 0 && modernMeButtons === 1};
+            identities.length === 0 && modernMeButtons === 1,
+          // Which page this is: the same until the browser loads another one.
+          page: performance.timeOrigin};
 })()`;
 
 function shouldRetryMissingAuth(auth) {
@@ -510,64 +633,100 @@ const meButton = (point = null) => `(() => {
     hit: Boolean(under && buttons[0].contains(under))};
 })()`;
 
-// The earlier way to press the account button: a scripted click. Kept only as
-// the fallback when the pointer click did not open or close the menu.
-const ME_BUTTON_SCRIPT_CLICK = String.raw`(() => {
-  const visible = element => Boolean(element.getClientRects().length) &&
-    getComputedStyle(element).visibility !== 'hidden';
-  const buttons = [...document.querySelectorAll('header nav button')]
-    .filter(button => visible(button) && (button.innerText || '').trim() === 'Me');
-  if (buttons.length !== 1) return false;
-  buttons[0].click();
-  return true;
-})()`;
-
+/**
+ * Opens or closes the account menu with a real click on the account button.
+ * True when the menu is then as wanted. The button is pressed with the pointer
+ * or not at all: if the click is not possible or did nothing, the menu stays
+ * as it is and the page simply shows no account name.
+ */
 async function pressAccountButton(wantOpen) {
   let button = await evaluate(meButton());
-  if (!button || button.menuOpen === wantOpen) return Boolean(button);
-  if (button.width > 4 && button.height > 4) {
-    await clickAt(targetPoint(rng, button), async at => (await evaluate(meButton(at)))?.hit === true);
-    await pause(thinkDelay(rng));
-    button = await evaluate(meButton());
-    if (!button || button.menuOpen === wantOpen) return Boolean(button);
+  if (!button) return false;
+  if (button.menuOpen === wantOpen) return true;
+  if (!(button.width > 4 && button.height > 4)) return false;
+  await clickAt(targetPoint(rng, button), async at => (await evaluate(meButton(at)))?.hit === true);
+  await pause(thinkDelay(rng));
+  button = await evaluate(meButton());
+  return Boolean(button) && button.menuOpen === wantOpen;
+}
+
+/** What a page says about the account, without the reader's own bookkeeping. */
+function authEvidence(auth) {
+  const evidence = { ...auth };
+  delete evidence.needsAccountMenu;
+  delete evidence.page;
+  return evidence;
+}
+
+/**
+ * A one-way hash of the browser's LinkedIn session cookie, or null when there
+ * is none or the browser would not say. Asking the browser for it touches
+ * nothing on the page and sends nothing to LinkedIn. The cookie and the hash
+ * are only ever compared in this process: neither is part of a result, a
+ * record, a diagnostic or an error.
+ */
+async function sessionMark() {
+  let answer;
+  try {
+    answer = await cdp('Network.getCookies', { urls: ['https://' + linkedinHost + '/'] });
+  } catch (error) {
+    guard();
+    // The browser refused the question or did not answer it: no hash, so the
+    // account menu is opened instead. Out of time and a closed browser stay
+    // what they are.
+    const unanswered = error.message === 'browser_command_failed' ||
+      (error.message === 'browser_timeout' && !error.outOfTime);
+    if (!unanswered) throw error;
+    return null;
   }
-  const clicked = await evaluate(ME_BUTTON_SCRIPT_CLICK);
-  if (clicked) {
-    pace.scriptClicks += 1;
-    await pause(thinkDelay(rng));
-  }
-  return clicked;
+  const values = (Array.isArray(answer?.cookies) ? answer.cookies : [])
+    .filter(cookie => cookie?.name === 'li_at' && typeof cookie.value === 'string' && cookie.value !== '')
+    .map(cookie => cookie.value)
+    .sort();
+  return values.length ? createHash('sha256').update(values.join('\n')).digest('hex') : null;
 }
 
 async function authenticate() {
-  const readWithAccountMenu = async () => {
+  const look = async settled => {
     let auth = await evaluate(AUTH);
-    if (auth.needsAccountMenu) {
-      // The account name sits in a menu. A person opens that menu now and then,
-      // not on every page: read it once per session and remember the name for
-      // as long as the page keeps showing the same signed-in navigation.
-      if (sessionIdentities) {
-        return { ...auth, authenticated: true, identities: sessionIdentities };
-      }
-      if (await pressAccountButton(true)) {
-        auth = await evaluate(AUTH);
-        await pressAccountButton(false);
-        if (auth.authenticated && auth.identities.length === 1) sessionIdentities = auth.identities;
-      }
-    } else if (auth.authenticated && auth.identities.length === 1) {
-      sessionIdentities = auth.identities;
-    } else if (!auth.authenticated || auth.challenge) {
-      sessionIdentities = null;
+    if (!auth.needsAccountMenu) {
+      // Not a plain signed-in page: a check, no English navigation, a name on
+      // the page itself or no single account button. A name held from an
+      // earlier page is dropped. A jobs page that may still be drawing its
+      // navigation is judged on its second look.
+      if (settled || !shouldRetryMissingAuth(auth)) knownAccount = null;
+      return auth;
+    }
+    // The account name sits in a menu. Opening that menu on every page is not
+    // what a person does, so in a reading the name read once is kept for later
+    // pages, but only while the browser's LinkedIn session cookie is the one
+    // it was when the name was read. Without that evidence (another cookie,
+    // none, an unreadable one, or a sign-in session) the menu is opened and
+    // the name read again. A name is never simply carried from page to page.
+    const named = () => ({ ...auth, authenticated: true, identities: knownAccount.names });
+    if (knownAccount?.page === auth.page) return named();
+    const mark = reading ? await sessionMark() : null;
+    if (knownAccount && mark !== null && knownAccount.session === mark) return named();
+    knownAccount = null;
+    if (await pressAccountButton(true)) {
+      pace.accountMenus += 1;
+      auth = await evaluate(AUTH);
+      // The name goes with the cookie only when the cookie was the same just
+      // before the menu was opened and just after the name was read.
+      const session = auth.authenticated && mark !== null && await sessionMark() === mark ? mark : null;
+      await pressAccountButton(false);
+      if (auth.authenticated) knownAccount = { page: auth.page, names: auth.identities, session };
     }
     return auth;
   };
-  let auth = await readWithAccountMenu();
+  let auth = await look(false);
+  // A page that is still drawing its navigation gets one more look, a moment
+  // later.
   if (shouldRetryMissingAuth(auth)) {
     await pause(between(rng, 600, 1300));
-    auth = await readWithAccountMenu();
+    auth = await look(true);
   }
-  const { needsAccountMenu: _ignored, ...result } = auth;
-  return result;
+  return authEvidence(auth);
 }
 
 async function search(url) {
@@ -599,10 +758,11 @@ async function search(url) {
   let resultBoundaryKnown = true;
   let recommendationCardsExcluded = 0;
   let priorCount = -1, stable = 0;
-  // A person scrolls the list with the wheel, a few notches at a time. If the
-  // wheel does not move the list, the reader scrolls it by script as before,
-  // because a half-read page is worse than a plainly read one.
-  let scriptScroll = false, stalled = 0, priorTop = null, wheeled = false;
+  // A person scrolls the list with the wheel, a few notches at a time. The
+  // reader scrolls it no other way. A list that is not on screen, or that the
+  // wheel does not move, is left where it is and the page is reported as not
+  // fully read.
+  let listStuck = false, stalled = 0, priorTop = null, wheeled = false;
   for (let i = 0; i < 90; i++) {
     const rows = await evaluate(String.raw`(() => {
       const modernRoots = [...document.querySelectorAll('li[data-occludable-job-id]')];
@@ -699,7 +859,6 @@ async function search(url) {
       const right = Math.min(window.innerWidth, box.right), lower = Math.min(window.innerHeight, box.bottom);
       const area = right - left > 40 && lower - upper > 40 ?
         {x: left, y: upper, width: right - left, height: lower - upper} : null;
-      if (${scriptScroll}) list.scrollBy(0, Math.max(200, list.clientHeight * .8));
       return {boundaryKnown, atEnd: end, area, top};
     })()`);
     resultBoundaryKnown = atEnd.boundaryKnown;
@@ -707,28 +866,25 @@ async function search(url) {
     stable = items.size === priorCount && atEnd.atEnd ? stable + 1 : 0;
     priorCount = items.size;
     if (stable >= 3) break;
-    if (scriptScroll) {
-      pace.scriptScrolls += 1;
-      await pause(between(rng, 220, 640));
-      continue;
-    }
     if (atEnd.atEnd) {
       await pause(endOfListDelay(rng));
       continue;
     }
     if (!atEnd.area) {
-      scriptScroll = true;
-      continue;
+      listStuck = true;
+      break;
     }
     // The wheel must have moved the list since the last look, or it is not
     // reaching it (another element is under the pointer).
     if (wheeled && priorTop !== null && atEnd.top === priorTop) stalled += 1; else stalled = 0;
     priorTop = atEnd.top;
-    if (stalled >= 2) {
-      scriptScroll = true;
-      continue;
+    if (stalled >= 3) {
+      listStuck = true;
+      break;
     }
-    await pointerInto(atEnd.area);
+    // After a stall the pointer rests somewhere else in the list, as a person
+    // would try, before the wheel is turned again.
+    await pointerInto(atEnd.area, stalled > 0);
     // After a stall only scroll forward, so the next look can tell if it moved.
     const burst = wheelBurst(rng, { mayReverse: stalled === 0 });
     await turnWheel(burst);
@@ -765,7 +921,8 @@ async function search(url) {
   const cardsComplete = resultBoundaryKnown && missingTitles.size === 0 && unidentifiedCards === 0;
   return {auth, items: resultBoundaryKnown ? [...items.values()] : [],
     exhausted: explicitEnd && !capped && cardsComplete && (stable >= 3 || footer.zero),
-    stopReason: !resultBoundaryKnown ? 'result_boundary_unverified' : capped ? 'source_cap' :
+    stopReason: !resultBoundaryKnown ? 'result_boundary_unverified' : listStuck ? 'list_not_scrollable' :
+      capped ? 'source_cap' :
       !explicitEnd && !footer.hasNext && !largerPage ? 'pagination_unverified' : null,
     nextPage: requestedPage + 1, footer, fullyLoaded: cardsComplete && verifiedPage && (stable >= 3 || footer.zero),
     verification: {requestedPage, stableAtEndObservations: stable, unidentifiedCards,
@@ -855,26 +1012,10 @@ async function expand(root, selected) {
       if (!after.expander) return { boundaryKnown: true, expanded: true };
     }
   }
-  // The pointer did not open it. Press it by script, as the reader always did
-  // before, so the description is not lost.
-  const pressed = await evaluate(`(() => {
-    const main = ${root};
-    if (!main || !(${selected})) return false;
-    const visible = element => Boolean(element.getClientRects().length) &&
-      getComputedStyle(element).visibility !== 'hidden';
-    const expanders = [...main.querySelectorAll('button, [aria-expanded="false"]')]
-      .filter(element => visible(element) && /^(?:…\\s*)?(?:more|show more|see more)$/i.test(
-        (element.innerText || element.getAttribute('aria-label') || '').trim()));
-    if (expanders.length !== 1) return false;
-    expanders[0].click();
-    return true;
-  })()`);
-  if (pressed) {
-    pace.scriptClicks += 1;
-    await pause(between(rng, 450, 1100));
-  }
-  if (!pressed) return await findExpander(root, selected);
-  return { boundaryKnown: true, expanded: true };
+  // The pointer could not open it: it is covered, off screen or did not
+  // respond. Nothing presses it another way. The description is then read as
+  // it stands, and taken only if the page already holds the rest of it.
+  return await findExpander(root, selected);
 }
 
 // Finds the one "show more" control inside the description without touching it.
@@ -960,6 +1101,7 @@ async function extract(auth, expansion, root, selected) {
       .map(cleanHeaderText)
       .find(text => text.length > 0 && text.length <= 120 && workModePattern.test(text)) || '';
     let structuredDescription = '';
+    let readCollapsed = false;
     if (selectedJob && aboutHeading && nextHeading &&
         ${expansion.boundaryKnown === true && expansion.expansionAmbiguous !== true}) {
       const range = document.createRange();
@@ -972,7 +1114,23 @@ async function extract(auth, expansion, root, selected) {
           (/^(?:…\s*)?(?:more|show more|see more)$/i.test(
             (element.innerText || element.getAttribute('aria-label') || '').trim()) ||
            element.getAttribute('aria-expanded') === 'false'));
-      if (!stillCollapsed) {
+      // A collapsed description often has its whole text in the page already,
+      // only not shown: a hidden block, or a box that cuts it off. That text
+      // is read as it stands, with nothing pressed. When nothing in the page
+      // holds the rest, the description is not taken at all. A few hidden
+      // words (a label for screen readers) are not the rest of a description.
+      const heldBack = stillCollapsed && [...main.querySelectorAll('*')].some(element => {
+        if (!range.intersectsNode(element) || element.contains(aboutHeading) || element.contains(nextHeading) ||
+            element.closest('button, script, style, noscript') ||
+            (element.textContent || '').trim().length < 60) return false;
+        const style = getComputedStyle(element);
+        if (!element.getClientRects().length) return true;
+        return element.clientHeight >= 16 &&
+          ((/^(hidden|clip)$/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 8) ||
+           !['', 'none'].includes(style.webkitLineClamp || ''));
+      });
+      readCollapsed = heldBack;
+      if (!stillCollapsed || heldBack) {
         const fragment = range.cloneContents();
         fragment.querySelectorAll('button, script, style, noscript').forEach(element => element.remove());
         const blocks = new Set(['P', 'LI', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE',
@@ -994,6 +1152,8 @@ async function extract(auth, expansion, root, selected) {
     const location = legacyLocation || (companyIndex >= 0 ?
       (paragraphs[companyIndex + 2]?.innerText || '').split(' · ')[0].trim() : '');
     return {title, company, description, location, workMode, sourceUrl: window.location.href,
+      // True when the description was read without opening "show more".
+      readCollapsed: Boolean(description) && readCollapsed,
       words: description ? description.split(/\s+/).length : 0,
       closed: selectedJob && /no longer accepting applications/i.test(main?.innerText || '')};
   })()`))};
@@ -1017,27 +1177,29 @@ const scrollState = root => `(() => {
  * reading time, and stops scrolling when there is nothing left to scroll.
  */
 async function readThrough(root, words) {
-  const budget = Math.max(3_200, Math.min(150_000, readBudgetMs, operationDeadline - Date.now() - 25_000));
+  // What follows the reading needs a moment too: more when the worker set no deadline of its own.
+  const afterMs = budgetBound ? 4_000 : 25_000;
+  const budget = Math.max(3_200, Math.min(150_000, readBudgetMs, operationDeadline - now() - afterMs));
   const plan = readingPlan(rng, { words, maximumMs: budget });
   if (paceScale <= 0) return plan.mode;
-  const until = Date.now() + plan.totalMs * paceScale;
+  const until = now() + plan.totalMs * paceScale;
   const area = await evaluate(readArea(root));
   if (area) await pointerInto(area);
   await pause(thinkDelay(rng));
   let state = area ? await evaluate(scrollState(root)) : null;
   const share = plan.mode === 'glance' ? between(rng, 0.15, 0.6) : between(rng, 0.85, 1);
   const goal = state ? state.top + state.left * share : 0;
-  while (state && Date.now() < until && goal - state.top >= 60 && state.left >= 8) {
+  while (state && now() < until && goal - state.top >= 60 && state.left >= 8) {
     await turnWheel(wheelBurst(rng));
     // Spread what is left to scroll over the time that is left to read.
     const burstsLeft = Math.max(1, (goal - state.top) / 220);
-    const each = (until - Date.now()) / paceScale / burstsLeft;
-    await pause(Math.min(Math.max(250, each * between(rng, 0.5, 1.5)), Math.max(0, until - Date.now()) / paceScale));
+    const each = (until - now()) / paceScale / burstsLeft;
+    await pause(Math.min(Math.max(250, each * between(rng, 0.5, 1.5)), Math.max(0, until - now()) / paceScale));
     await afterWheelGlide();
     state = await evaluate(scrollState(root));
   }
   // The rest of the time the job simply stays on screen.
-  if (until > Date.now()) await wait(until - Date.now());
+  if (until > now()) await wait(until - now());
   return plan.mode;
 }
 
@@ -1052,15 +1214,18 @@ async function readJob(auth, root, selected) {
 }
 
 /**
- * Reads one job. When its card is in the result list on screen, it is opened
- * from there with the pointer, the way a person does. Otherwise, or when the
- * click did not show the job, the job's own address is opened instead. After
- * two failed clicks in a row the reader stops trying the list for the rest of
- * the session: reliability comes first.
+ * Reads one job, and opens it once. When its card is in the result list on
+ * screen, it is opened from there with the pointer, the way a person does.
+ * When a click on its title is not possible, the job's own address is opened
+ * instead. A click that was made but did not show the job was this command's
+ * one opening: the job comes back unread, and whether its address is opened as
+ * well (`byAddress`, a second opening) is for the worker to decide and count.
+ * After two such clicks in a row the reader stops trying the list for the rest
+ * of the session. Nothing is opened after a refusal.
  */
-async function details(id) {
-  let fromList = 'none';
-  if (listFailures < 2) {
+async function details(id, byAddress = false) {
+  const fromList = 'none';
+  if (!byAddress && listFailures < 2) {
     const tried = await openJob(id);
     if (tried.opened) {
       listFailures = 0;
@@ -1068,7 +1233,7 @@ async function details(id) {
     }
     if (tried.clicked) {
       listFailures += 1;
-      fromList = tried.reason;
+      return { auth: tried.auth, fromList: tried.reason, leftResults: tried.leftResults, unread: true };
     }
   }
   await navigate('https://' + linkedinHost + '/jobs/view/' + id + '/');
@@ -1076,6 +1241,17 @@ async function details(id) {
   if (!auth.authenticated) return { auth, fromList };
   return { ...(await readJob(auth, PAGE_ROOT, pageSelected(id))), via: 'page', fromList };
 }
+
+// The title link of a result card, only when its address is this job's. A card
+// whose title leads anywhere else is never clicked.
+const ownTitleLink = id => `(() => {
+  const title = card.querySelector('a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"]');
+  if (!title) return null;
+  let address = null;
+  try { address = new URL(title.getAttribute('href') || '', location.href); } catch { return null; }
+  return address.origin === location.origin &&
+    new RegExp('^/jobs/view/(?:[^/?#]*-)?${id}/?$').test(address.pathname) ? title : null;
+})()`;
 
 // Where one result card is, and the list it scrolls in.
 const cardPosition = id => `(() => {
@@ -1088,7 +1264,7 @@ const cardPosition = id => `(() => {
     {top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth} : list.getBoundingClientRect();
   const upper = Math.max(0, frame.top), lower = Math.min(window.innerHeight, frame.bottom);
   const box = card.getBoundingClientRect();
-  const link = card.querySelector('a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"]');
+  const link = ${ownTitleLink(id)};
   const linkBox = link?.getClientRects().length ? link.getBoundingClientRect() : null;
   const middle = box.top + box.height / 2;
   return {found: true, inView: box.height > 8 && middle > upper + 24 && middle < lower - 24,
@@ -1101,15 +1277,16 @@ const cardPosition = id => `(() => {
       width: Math.min(window.innerWidth, frame.right) - Math.max(0, frame.left), height: lower - upper}};
 })()`;
 
-// True when the job's title link is what lies under a point, so the click
-// cannot land on a control inside the card (dismiss, save) or on something
-// that covers it.
+// True when the requested job's own title link is what lies under a point, so
+// the click cannot land on a control inside the card (dismiss, save), on
+// another link, or on something that covers it.
 const titleUnderPoint = (id, point) => `(() => {
   const card = document.querySelector('li[data-occludable-job-id="${id}"]') ||
     document.querySelector('.job-card-container[data-job-id="${id}"]');
-  const link = card?.querySelector('a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"]');
+  if (!card) return false;
+  const link = ${ownTitleLink(id)};
   const top = document.elementFromPoint(${point.x}, ${point.y});
-  return Boolean(link && top && link.contains(top));
+  return Boolean(link && top && link.contains(top) && top.closest('a') === link);
 })()`;
 
 const selectedJobState = `({current: new URLSearchParams(window.location.search).get('currentJobId'),
@@ -1175,18 +1352,56 @@ async function close() {
   socket?.close();
 }
 
+/**
+ * What a reading command answers once LinkedIn has refused a request: that it
+ * was refused, and what the page on screen says about the account. Reading
+ * the page makes no request, and a check shown with the refusal has to reach
+ * the worker, because a check needs the owner. Nothing is opened, pressed or
+ * scrolled for it, and later commands answer the same without touching the
+ * browser at all.
+ */
+async function refusedResult() {
+  if (!refusal.auth) {
+    let auth = null;
+    for (let look = 0; look < 6 && !auth && now() < operationDeadline - 1_000; look++) {
+      auth = await evaluate(AUTH).catch(() => null);
+      if (!auth) await sleep(testMode || virtualClock ? 0 : 500);
+    }
+    refusal.auth = auth ? authEvidence(auth)
+      : { authenticated: false, challenge: false, identities: [], linkedin: true };
+  }
+  response = { ...response, refused: Math.max(1, response.refused) };
+  return { refused: true, auth: refusal.auth, items: [], exhausted: false, fullyLoaded: false, stopReason: 'refused' };
+}
+
+const READING_OPERATIONS = new Set(['search', 'details', 'open_job']);
+
 const input = readline.createInterface({ input: process.stdin });
 try {
   for await (const line of input) {
-    operationDeadline = Date.now() + operationBudgetMs;
-    commandDeadline = Date.now() + commandBudgetMs;
+    operationDeadline = now() + operationBudgetMs;
+    commandDeadline = now() + commandBudgetMs;
+    budgetBound = false;
     pace = newPaceLog();
     response = newResponseLog();
     try {
       if (line.length > 64000) throw new Error('browser_request_too_large');
       const command = JSON.parse(line);
       readBudgetMs = Number.isFinite(command.readBudgetMs) ? Math.max(3_200, Math.min(150_000, command.readBudgetMs)) : 150_000;
+      // A reading tells each command how long it has. The command ends by
+      // then and says so; it never acts on the page afterwards.
+      if (Number.isFinite(command.budgetMs) && command.budgetMs < operationBudgetMs) {
+        budgetBound = true;
+        operationDeadline = now() + Math.max(0, command.budgetMs);
+        commandDeadline = operationDeadline + 1_000;
+      }
+      if (READING_OPERATIONS.has(command.op)) reading = true;
       let result;
+      if (reading && refusal && command.op !== 'close' && command.op !== 'connect') {
+        // Refused earlier, perhaps between commands: nothing more is done.
+        result = await refusedResult();
+      }
+      else try {
       if (command.op === 'connect' && !socket) {
         result = await connect(
           command.endpoint,
@@ -1218,10 +1433,20 @@ try {
           screen: {width: screen.width, height: screen.height}})`);
       }
       else if (command.op === 'search') result = await search(command.url);
-      else if (command.op === 'details' && /^\d{6,40}$/.test(command.jobId)) result = await details(command.jobId);
+      else if (command.op === 'details' && /^\d{6,40}$/.test(command.jobId)) {
+        result = await details(command.jobId, command.byAddress === true);
+      }
       else if (command.op === 'open_job' && /^\d{6,40}$/.test(command.jobId)) result = await openJob(command.jobId);
       else if (command.op === 'close') { await close(); emit({ok: true}); break; }
       else throw new Error('unknown_browser_operation');
+      // A refusal that arrived while the command was ending is reported with it.
+      if (reading && refusal) result = await refusedResult();
+      } catch (error) {
+        // LinkedIn refused a request while the command ran: it stopped there.
+        // The refusal is what the worker is told, whatever else went wrong.
+        if (!(reading && refusal)) throw error;
+        result = await refusedResult();
+      }
       if (blockMedia && command.op !== 'connect') {
         result = { ...result, _resourceBlocking: await blockingSnapshot() };
       }

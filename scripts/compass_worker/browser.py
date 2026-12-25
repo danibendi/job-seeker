@@ -43,7 +43,7 @@ BLOCKING_FAILURE_CATEGORIES = {"cdp_error", "timeout", "connection_closed", "tra
 BLOCKING_METHODS = {"Fetch.failRequest", "Fetch.continueRequest"}
 BROWSER_METHODS = {"Target.getTargets", "Target.createTarget", "Target.attachToTarget",
                    "Target.closeTarget", "Page.enable", "Page.navigate", "Network.enable",
-                   "Network.setExtraHTTPHeaders", "Emulation.setLocaleOverride", "Fetch.enable",
+                   "Network.getCookies", "Network.setExtraHTTPHeaders", "Emulation.setLocaleOverride", "Fetch.enable",
                    "Fetch.failRequest", "Fetch.continueRequest", "Runtime.evaluate",
                    "Emulation.setDeviceMetricsOverride", "Emulation.clearDeviceMetricsOverride",
                    "Input.dispatchMouseEvent"}
@@ -52,11 +52,23 @@ COUNTRY_SETTING = "COMPASS_LINKEDIN_PROXY_COUNTRY"
 LOCAL_CONNECTION_SETTING = "COMPASS_LINKEDIN_LOCAL_CONNECTION"
 # One reader command may include the time a person spends on a page.
 COMMAND_SECONDS = 215
+# The driver is told to end this much before the worker stops waiting for it, so
+# its own answer ("out of time") normally arrives first.
+DRIVER_HEADROOM_SECONDS = 1.5
+# A command is not sent with less time than this left.
+MIN_COMMAND_SECONDS = 3.0
 WAIT_GROUP_COUNT = 7
 
 
 class BrowserError(RuntimeError):
     pass
+
+
+class BrowserDeadline(BrowserError):
+    """The reading's time ran out before or while a command ran. Nothing failed."""
+
+    def __init__(self):
+        super().__init__("The LinkedIn reading reached its time limit")
 
 
 class ConnectionRefused(BrowserError):
@@ -377,8 +389,17 @@ class LinkedInBrowser:
         # what input it used, and how LinkedIn answered.
         self.pace = {"commands": 0, "waits": {"count": 0, "totalMs": 0, "minMs": None, "maxMs": 0},
                      "waitGroups": [0] * WAIT_GROUP_COUNT, "wheelNotches": 0, "wheelBackNotches": 0,
-                     "pointerMoves": 0, "clicks": 0, "scriptClicks": 0, "scriptScrolls": 0}
+                     "pointerMoves": 0, "clicks": 0, "scriptClicks": 0, "scriptScrolls": 0,
+                     # How often the account menu was opened to read the account name.
+                     "accountMenus": 0}
         self.last_response = None
+        # Set by a LinkedIn reading: a function that returns how many seconds
+        # the reading has left for a command. Every command is told that time
+        # and is never waited for longer. None (a sign-in) means no such limit.
+        self.time_left = None
+        # After a command that was not answered in time, a later answer could
+        # be taken for the wrong command, so nothing more is sent.
+        self.unanswered = False
         self.connection = None
         self.environment = None
         self.resource_blocking = {
@@ -435,8 +456,16 @@ class LinkedInBrowser:
         groups = value.get("waitGroups")
         if isinstance(groups, list) and len(groups) == WAIT_GROUP_COUNT:
             self.pace["waitGroups"] = [total + self._count(item) for total, item in zip(self.pace["waitGroups"], groups)]
-        for name in ("wheelNotches", "wheelBackNotches", "pointerMoves", "clicks", "scriptClicks", "scriptScrolls"):
+        for name in ("wheelNotches", "wheelBackNotches", "pointerMoves", "clicks", "scriptClicks", "scriptScrolls",
+                     "accountMenus"):
             self.pace[name] += self._count(value.get(name))
+
+    def _seconds_left(self):
+        """Seconds the reading has left for a command, or None when no reading limits it."""
+        if not callable(self.time_left):
+            return None
+        left = self.time_left()
+        return float(left) if isinstance(left, (int, float)) and not isinstance(left, bool) else 0.0
 
     def _response(self, value):
         if not isinstance(value, dict):
@@ -507,14 +536,23 @@ class LinkedInBrowser:
     def command(self, op, **arguments):
         if self.control and self.control.cancelled:
             raise BrowserError("Compass lease lost")
-        if not self.process or self.process.poll() is not None:
+        if not self.process or self.process.poll() is not None or self.unanswered:
             raise BrowserError("LinkedIn browser process is unavailable")
+        left = self._seconds_left()
+        if left is not None and left < MIN_COMMAND_SECONDS:
+            raise BrowserDeadline()
         try:
-            self.process.stdin.write(json.dumps({"op": op, **arguments}) + "\n")
+            request = {"op": op, **arguments}
+            if left is not None:
+                # The driver ends the command by then and says so; it never
+                # acts on the page after it.
+                request["budgetMs"] = int((min(left, COMMAND_SECONDS) - DRIVER_HEADROOM_SECONDS) * 1000)
+            self.process.stdin.write(json.dumps(request) + "\n")
             self.process.stdin.flush()
             # The Node transport answers within 200 seconds: a command may hold
-            # a page on screen for as long as a person would read it.
-            deadline = time.monotonic() + COMMAND_SECONDS
+            # a page on screen for as long as a person would read it. A reading
+            # with less time left than that is waited for only that long.
+            deadline = time.monotonic() + (COMMAND_SECONDS if left is None else min(COMMAND_SECONDS, left))
             while time.monotonic() < deadline:
                 if self.control and self.control.cancelled:
                     raise BrowserError("Compass lease lost")
@@ -523,6 +561,8 @@ class LinkedInBrowser:
                     if not line or len(line) > 500_000:
                         raise BrowserError("LinkedIn browser response was missing or too large")
                     value = json.loads(line)
+                    if not value.get("ok") and value.get("error") == "time_budget":
+                        raise BrowserDeadline()
                     if not value.get("ok"):
                         diagnostic = self._browser_failure(value.get("browserDiagnostic"))
                         if diagnostic:
@@ -562,6 +602,9 @@ class LinkedInBrowser:
                                 "recoveredTimeouts": recovered_timeouts,
                             }
                     return result
+            self.unanswered = True
+            if left is not None and left < COMMAND_SECONDS:
+                raise BrowserDeadline()
             raise BrowserError("LinkedIn browser operation timed out")
         except (OSError, ValueError):
             raise BrowserError("LinkedIn browser transport failed") from None
@@ -622,6 +665,20 @@ def linkedin_browser_configured(environment=None):
     if env.get("COMPASS_LINKEDIN_CDP_URL"):
         return True
     return bool(env.get("BROWSER_USE_API_KEY") and env.get("COMPASS_LINKEDIN_PROFILE_ID"))
+
+
+def with_linkedin_signin(kinds, environment=None):
+    """The task kinds a worker claims, with the owner's LinkedIn sign-ins added where it can open them.
+
+    A worker that runs searches and has a LinkedIn browser also claims
+    ``linkedin_signin``: the app hands a sign-in only to a claim that names it.
+    Every way of starting a worker uses this one rule (the command line and the
+    reference stack's clock), so none of them can leave the sign-in unclaimed.
+    """
+    kinds = tuple(kinds)
+    if "search" not in kinds or "linkedin_signin" in kinds or not linkedin_browser_configured(environment):
+        return kinds
+    return (*kinds, "linkedin_signin")
 
 
 def check_connection():

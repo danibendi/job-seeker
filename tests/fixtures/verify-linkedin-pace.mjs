@@ -1,25 +1,35 @@
 // Runs the real LinkedIn reader against a LinkedIn-shaped test page in a real
 // browser and checks how it behaves: wheel scrolling, pointer clicks on the
-// job in the list, reading from the pane beside the list, the fall-backs, and
-// the stops. No request leaves the browser: every address under the reserved
-// test host is answered here, and the reader refuses any other host.
+// job in the list, reading from the pane beside the list, what it does when a
+// control cannot be reached, how it tells who is signed in, and how it stops.
+// No request leaves the browser: every address under the reserved test hosts
+// is answered here, and the reader refuses any other host.
+//
+// Each scenario runs in its own browser with its own reader, because a
+// refusal ends a reader's session for good.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ACCOUNT_NAME, CHECKPOINT_INDEX, FIRST_JOB_ID, OWN_PAGE_INDEX, REFUSED_JOB_ID, RESULT_COUNT,
-  STALE_PANE_INDEXES, TEST_ORIGIN, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
+import { ACCOUNT_NAME, CHECKPOINT_INDEX, COVERED_MORE_INDEX, DECOY_TITLE_INDEX, ELSEWHERE_ORIGIN, FIRST_JOB_ID, OTHER_ACCOUNT_NAME,
+  OWN_PAGE_INDEX, OWN_SUBDOMAIN_ORIGIN, REFUSED_JOB_ID, REFUSED_PANE_INDEX, RESULT_COUNT, STALE_PANE_INDEXES,
+  TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
 
 const fail = (code, detail) => { throw new Error(detail === undefined ? code : `${code}:${JSON.stringify(detail)}`); };
 const idAt = index => String(FIRST_JOB_ID + index);
+const searchFor = words => `${TEST_ORIGIN}/jobs/search/?keywords=${words}&start=0`;
+const searchUrl = searchFor('program');
+// Made-up session cookie values for the test site: no real session looks like these.
+const SESSION_COOKIE = 'fixture-session-cookie-A-0f3a91c27d';
+const OTHER_SESSION_COOKIE = 'fixture-session-cookie-B-55e08b146a';
 
 /**
- * `endpoint` is a browser's debugging address. `scale` shrinks the reader's
- * waits (1 is the real pace). Returns the timing record of the run: numbers
- * only, no page content.
+ * Starts the reader against a browser's debugging address and hands `run` the
+ * means to drive it. `scale` shrinks the reader's waits (1 is the real pace).
  */
-export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', seed = '7', commandTimeoutMs = 60_000 }) {
+async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7', commandTimeoutMs = 60_000 }, run) {
   let address = endpoint;
   if (/^https?:/.test(address)) {
     const discovery = new URL(address);
@@ -31,7 +41,10 @@ export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', se
     socket.addEventListener('open', resolve, { once: true });
     socket.addEventListener('error', () => reject(new Error('browser_connect_failed')), { once: true });
   });
-  let sequence = 0, pageSession = null, served = 0;
+  let sequence = 0, pageSession = null;
+  // What the browser asked for: pages of the test site (and which), requests
+  // to another site, to a name under the test site, and for a job's text.
+  const served = { documents: 0, paths: [], elsewhere: 0, subdomain: 0, jobText: 0, unanswered: 0 };
   const pending = new Map();
   const cdp = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     if (socket.readyState !== WebSocket.OPEN) return reject(new Error('cdp_closed'));
@@ -43,13 +56,29 @@ export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', se
     const message = JSON.parse(event.data);
     if (message.method === 'Fetch.requestPaused' && message.sessionId === pageSession) {
       const url = new URL(message.params.request.url);
-      const refused = url.pathname === `/jobs/view/${REFUSED_JOB_ID}/`;
-      served += 1;
+      let responseCode = 200, body = fixturePage();
+      if (url.origin === ELSEWHERE_ORIGIN) {
+        served.elsewhere += 1;
+        [responseCode, body] = [403, ''];
+      } else if (url.origin === OWN_SUBDOMAIN_ORIGIN) {
+        served.subdomain += 1;
+        [responseCode, body] = [999, ''];
+      } else if (url.pathname.startsWith('/voyager/api/jobs/')) {
+        served.jobText += 1;
+        [responseCode, body] = [429, ''];
+      } else {
+        served.documents += 1;
+        served.paths.push(url.pathname);
+        if (url.pathname === `/jobs/view/${REFUSED_JOB_ID}/`) [responseCode, body] = [429, refusedPage()];
+      }
       cdp('Fetch.fulfillRequest', {
-        requestId: message.params.requestId, responseCode: refused ? 429 : 200,
-        responseHeaders: [{ name: 'content-type', value: 'text/html; charset=utf-8' }],
-        body: Buffer.from(refused ? refusedPage() : fixturePage()).toString('base64'),
-      }, pageSession).catch(() => {});
+        requestId: message.params.requestId, responseCode,
+        // Chrome knows no phrase for 999 and wants one spelled out.
+        ...(responseCode === 999 ? { responsePhrase: 'Request denied' } : {}),
+        responseHeaders: [{ name: 'content-type', value: 'text/html; charset=utf-8' },
+          { name: 'access-control-allow-origin', value: '*' }],
+        body: Buffer.from(body).toString('base64'),
+      }, pageSession).catch(() => { served.unanswered += 1; });
       return;
     }
     const request = pending.get(message.id);
@@ -66,21 +95,37 @@ export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', se
   const blank = targetInfos.filter(item => item.type === 'page' && item.url === 'about:blank');
   if (blank.length !== 1) fail('startup_page_missing', blank.length);
   ({ sessionId: pageSession } = await cdp('Target.attachToTarget', { targetId: blank[0].targetId, flatten: true }));
-  await cdp('Fetch.enable', { patterns: [{ urlPattern: TEST_ORIGIN + '/*', requestStage: 'Request' }] }, pageSession);
-  const inPage = async expression => (await cdp('Runtime.evaluate', { expression, returnByValue: true }, pageSession)).result.value;
+  await cdp('Fetch.enable', { patterns: [TEST_ORIGIN, ELSEWHERE_ORIGIN, OWN_SUBDOMAIN_ORIGIN]
+    .map(origin => ({ urlPattern: origin + '/*', requestStage: 'Request' })) }, pageSession);
+  const inPage = async (expression, awaitPromise = false) =>
+    (await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise }, pageSession)).result.value;
   const tally = async () => JSON.parse(await inPage(`sessionStorage.getItem('tally')`) || '{}');
+  // Signs the browser in to the test site the way a sign-in does: the site's
+  // session cookie is set in the browser, where the reader can ask for it.
+  const secrets = [];
+  const setSessionCookie = async value => {
+    const set = await cdp('Network.setCookie', { name: 'li_at', value, url: TEST_ORIGIN + '/', httpOnly: true, secure: true }, pageSession);
+    if (set.success === false) fail('session_cookie_not_set');
+    const hash = createHash('sha256').update(value).digest('hex');
+    secrets.push(value, value.slice(0, 20), hash, hash.slice(0, 16));
+  };
 
   // The reader gets exactly what the worker gives it, plus the test settings.
   const transport = spawn(process.execPath, [transportPath], {
-    stdio: ['pipe', 'pipe', 'inherit'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, NODE_ENV: 'test', COMPASS_TEST_LINKEDIN_ORIGIN: TEST_ORIGIN,
       COMPASS_TEST_PACE_SEED: String(seed), COMPASS_TEST_PACE_SCALE: String(scale) },
   });
-  const transportExited = new Promise(resolve => transport.once('exit', resolve));
+  const transportExited = new Promise(resolve => transport.once('close', resolve));
   const replies = [];
+  // Everything the reader writes, to either stream.
+  const written = { stdout: '', stderr: '' };
   let buffered = '', wake = null;
   transport.stdout.setEncoding('utf8');
+  transport.stderr.setEncoding('utf8');
+  transport.stderr.on('data', chunk => { written.stderr += chunk; process.stderr.write(chunk); });
   transport.stdout.on('data', chunk => {
+    written.stdout += chunk;
     buffered += chunk;
     while (buffered.includes('\n')) {
       const boundary = buffered.indexOf('\n');
@@ -90,20 +135,24 @@ export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', se
     wake?.();
   });
   const record = { scale: Number(scale), commands: [] };
-  const command = async value => {
+  /** Sends one command and returns the reader's whole answer, failed or not. */
+  const attempt = async value => {
     const started = Date.now();
     transport.stdin.write(JSON.stringify(value) + '\n');
     while (!replies.length) {
       if (Date.now() - started > commandTimeoutMs) fail('transport_timeout', value.op);
       await new Promise(resolve => { wake = resolve; setTimeout(resolve, 250); });
     }
-    const reply = replies.shift();
+    return { reply: replies.shift(), ms: Date.now() - started };
+  };
+  const command = async value => {
+    const { reply, ms } = await attempt(value);
     if (!reply.ok) fail('transport_failed', { op: value.op, error: reply.error });
     const result = reply.result || {};
     if (value.op !== 'connect') {
       if (!result._pace || !result._response) fail('pace_record_missing', value.op);
       if (result._pace.scriptClicks !== 0 || result._pace.scriptScrolls !== 0) fail('scripted_input_used', { op: value.op, pace: result._pace });
-      record.commands.push({ op: value.op, ms: Date.now() - started, via: result.via ?? null, reading: result.reading ?? null,
+      record.commands.push({ op: value.op, ms, via: result.via ?? null, reading: result.reading ?? null,
         fromList: result.fromList ?? null, reason: result.reason ?? null, pace: result._pace, response: result._response });
     }
     return result;
@@ -122,109 +171,27 @@ export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', se
     if (!['glance', 'skim', 'read'].includes(result.reading)) fail('reading_not_recorded', id);
     if (!result.auth?.authenticated || result.auth.identities.join() !== ACCOUNT_NAME) fail('account_not_confirmed', id);
   };
+  /** The reader touched nothing: no pointer move, click or wheel turn, and no page was asked for. */
+  const expectUntouched = (result, documentsBefore, code) => {
+    if (result._pace.clicks !== 0 || result._pace.pointerMoves !== 0 || result._pace.wheelNotches !== 0 ||
+        result._pace.wheelBackNotches !== 0 || served.documents !== documentsBefore) {
+      fail(code, { pace: result._pace, documents: served.documents - documentsBefore });
+    }
+  };
 
   try {
     const connected = await command({ op: 'connect', endpoint, dedicatedProfile: true });
     if (!connected.reusedStartupTarget || connected.mediaBlocking !== false) fail('connect_wrong', connected);
-
-    const searchUrl = TEST_ORIGIN + '/jobs/search/?keywords=program&start=0';
-    const found = await command({ op: 'search', url: searchUrl });
-    if (!found.auth?.authenticated || found.auth.identities.join() !== ACCOUNT_NAME) fail('search_account_not_confirmed', found.auth);
-    if (found.items.length !== RESULT_COUNT || !found.fullyLoaded || found.exhausted || found.stopReason !== null ||
-        found.items.some((item, index) => item.jobId !== idAt(index) || item.title !== jobFor(idAt(index)).title)) {
-      fail('search_incomplete', { count: found.items.length, fullyLoaded: found.fullyLoaded, stop: found.stopReason });
+    const result = await run({ command, attempt, expectJob, expectUntouched, inPage, tally, served, record, setSessionCookie });
+    // Every request of the test pages was answered by this check, not left hanging.
+    if (served.unanswered) fail('request_not_answered', served.unanswered);
+    // The session cookie stayed inside the reader: neither its value nor its
+    // hash is in anything the reader wrote.
+    for (const [stream, text] of Object.entries(written)) {
+      if (secrets.some(secret => text.includes(secret))) fail('session_cookie_left_the_reader', stream);
     }
-    if (found._response.status !== 200 || found._pace.wheelNotches < 10 || found._pace.clicks !== 2) {
-      fail('search_input_wrong', { pace: found._pace, response: found._response });
-    }
-
-    // Three jobs on the list, read the way the worker asks for any job. The
-    // reader opens each from the list with the pointer: further down, near the
-    // end, then back up.
-    for (const index of [3, 19, 8]) {
-      const opened = await command({ op: 'details', jobId: idAt(index) });
-      if (opened.fromList !== 'opened' || opened.leftResults !== false) fail('pane_not_opened', { index, fromList: opened.fromList });
-      expectJob(opened, idAt(index), 'pane');
-      if (new URL(opened.sourceUrl).pathname !== `/jobs/view/${idAt(index)}/` || opened._pace.clicks !== 2) {
-        fail('pane_evidence_wrong', { index, pace: opened._pace });
-      }
-    }
-    const missing = await command({ op: 'open_job', jobId: '4455999999' });
-    if (missing.opened !== false || missing.clicked !== false || missing.reason !== 'card_missing' ||
-        missing._pace.clicks !== 0) fail('missing_card_clicked', missing.reason);
-
-    // A click that opens the job's own page is read there, and says it left the list.
-    const ownPage = await command({ op: 'details', jobId: idAt(OWN_PAGE_INDEX) });
-    if (ownPage.fromList !== 'opened' || ownPage.leftResults !== true) fail('own_page_not_reported', ownPage.fromList);
-    expectJob(ownPage, idAt(OWN_PAGE_INDEX), 'page');
-
-    // With no list on screen the job's own address is opened directly.
-    const direct = await command({ op: 'details', jobId: idAt(22) });
-    expectJob(direct, idAt(22), 'page');
-    if (direct.fromList !== 'none' || direct._response.status !== 200 || direct._pace.clicks !== 1) fail('direct_read_wrong', direct._pace);
-
-    // A refusal is reported as one: the status, and no job evidence.
-    const refused = await command({ op: 'details', jobId: REFUSED_JOB_ID });
-    if (refused._response.status !== 429 || refused.auth?.authenticated !== false || refused.auth?.challenge !== true ||
-        'description' in refused) fail('refusal_not_reported', { response: refused._response, auth: refused.auth });
-
-    // After a page that did not show the signed-in account, the remembered
-    // name is dropped and the account is confirmed afresh (the menu again).
-    const again = await command({ op: 'search', url: searchUrl });
-    if (again.items.length !== RESULT_COUNT || again._pace.clicks !== 2 ||
-        again.auth.identities.join() !== ACCOUNT_NAME) fail('second_search_wrong', again._pace);
-    // A click that lands on a security check: reported at once. The reader
-    // does not then try the job's own address or anything else.
-    const servedBefore = served;
-    const checkpoint = await command({ op: 'details', jobId: idAt(CHECKPOINT_INDEX) });
-    if (checkpoint.auth?.authenticated !== false || checkpoint.auth?.challenge !== true || 'description' in checkpoint ||
-        checkpoint._pace.clicks !== 1 || served !== servedBefore + 1 ||
-        (await inPage('location.pathname')) !== '/checkpoint/challenge/') {
-      fail('checkpoint_not_reported', { auth: checkpoint.auth, pace: checkpoint._pace, served: served - servedBefore });
-    }
-
-    // The address names the clicked job but the pane still shows the one that
-    // was there before. The reader must not hand that text back under the new
-    // ID: asked directly, it says the pane was not ready; asked to read the
-    // job, it falls back to the job's own address and reads the right one.
-    for (const index of STALE_PANE_INDEXES) {
-      await command({ op: 'search', url: searchUrl });
-      const stale = await command({ op: 'details', jobId: idAt(index) });
-      if (stale.fromList !== 'pane_not_ready') fail('stale_pane_accepted', stale.fromList);
-      expectJob(stale, idAt(index), 'page');
-    }
-    // After two clicks in a row that did not show the job, the list is left
-    // alone for the rest of the session and jobs are opened by address.
-    await command({ op: 'search', url: searchUrl });
-    const afterFailures = await command({ op: 'details', jobId: idAt(2) });
-    expectJob(afterFailures, idAt(2), 'page');
-    if (afterFailures.fromList !== 'none' || afterFailures._pace.clicks !== 1) fail('list_still_tried', afterFailures._pace);
-    const explicit = await command({ op: 'open_job', jobId: idAt(4) });
-    if (explicit.opened !== false || explicit.reason !== 'not_on_results') fail('list_guard_missing', explicit.reason);
-
-    const environment = await command({ op: 'environment' });
-    if (typeof environment.timeZone !== 'string' || !Array.isArray(environment.languages) ||
-        !(environment.window?.width > 0)) fail('environment_missing', environment);
-    record.environment = environment;
-
-    // What the page itself saw. Every wheel turn and click came from real
-    // input, and the only things ever clicked were the account button (to
-    // open and close its menu: at the start and after each page that did not
-    // show the account, not on every page), job titles in the list and
-    // "… more" in a description.
-    const seen = await tally();
-    const clicked = (seen.clicks || []).map(click => click.on).sort();
-    const expected = [...Array(6).fill('me'),
-      ...[3, 19, 8, OWN_PAGE_INDEX, CHECKPOINT_INDEX, ...STALE_PANE_INDEXES].map(index => 'title:' + idAt(index)),
-      ...Array(8).fill('more')].sort();
-    if (JSON.stringify(clicked) !== JSON.stringify(expected)) fail('unexpected_clicks', clicked);
-    if (seen.clicks.some(click => !click.trusted) || seen.wheelUntrusted !== 0 || seen.oddWheelDeltas !== 0 ||
-        seen.wheel < 20 || seen.moves < 60) fail('input_not_real', { ...seen, clicks: seen.clicks.length });
-    record.page = { wheelTurns: seen.wheel, wheelTurnsBack: seen.wheelBack, pointerMoves: seen.moves,
-      clicks: seen.clicks.length, pagesServed: served };
-
     transport.stdin.write(JSON.stringify({ op: 'close' }) + '\n');
-    return record;
+    return result;
   } finally {
     transport.stdin.end();
     const killTimer = setTimeout(() => transport.kill('SIGKILL'), 3000);
@@ -233,6 +200,344 @@ export async function runPaceCheck({ endpoint, transportPath, scale = '0.02', se
     clearTimeout(killTimer);
     socket.close();
   }
+}
+
+async function searchWholeList({ command, served }) {
+  const found = await command({ op: 'search', url: searchUrl });
+  if (!found.auth?.authenticated || found.auth.identities.join() !== ACCOUNT_NAME) fail('search_account_not_confirmed', found.auth);
+  if (found.items.length !== RESULT_COUNT || !found.fullyLoaded || found.exhausted || found.stopReason !== null ||
+      found.items.some((item, index) => item.jobId !== idAt(index) || item.title !== jobFor(idAt(index)).title)) {
+    fail('search_incomplete', { count: found.items.length, fullyLoaded: found.fullyLoaded, stop: found.stopReason });
+  }
+  // The account menu was opened and closed (two clicks) and the list was
+  // scrolled with the wheel. The page also asked another site for something
+  // and was refused there, which is not a refusal of the reader.
+  if (found._response.status !== 200 || found._pace.wheelNotches < 10 || found._pace.clicks !== 2 ||
+      found._response.refused !== 0 || found.refused || served.elsewhere < 1) {
+    fail('search_input_wrong', { pace: found._pace, response: found._response, elsewhere: served.elsewhere });
+  }
+  return found;
+}
+
+/**
+ * An ordinary reading: the list, jobs opened from it, jobs opened by address,
+ * a check, and what happens when a click does not show the job. Returns the
+ * timing record of the run: numbers only, no page content.
+ */
+async function reading(reader) {
+  const { command, expectJob, inPage, tally, served, record } = reader;
+  // The browser is signed in, as it is for a real reading: it holds the site's
+  // session cookie. The account menu is opened on the first page; later pages
+  // keep the name read there while that cookie is unchanged.
+  await reader.setSessionCookie(SESSION_COOKIE);
+  /** Opens the result page again; the account menu is used for it only when `menu` says so. */
+  const resultsAgain = async (menu, code) => {
+    const found = await command({ op: 'search', url: searchUrl });
+    if (!found.auth?.authenticated || found.auth.identities.join() !== ACCOUNT_NAME ||
+        found._pace.clicks !== (menu ? 2 : 0)) fail(code, { auth: found.auth, pace: found._pace });
+  };
+  await searchWholeList(reader);
+
+  // Three jobs on the list, read the way the worker asks for any job. The
+  // reader opens each from the list with the pointer: further down, near the
+  // end, then back up. The account was named on this page already, so each
+  // job takes two clicks: its title and "… more".
+  for (const index of [3, 19, 8]) {
+    const opened = await command({ op: 'details', jobId: idAt(index) });
+    if (opened.fromList !== 'opened' || opened.leftResults !== false || opened.readCollapsed !== false) {
+      fail('pane_not_opened', { index, fromList: opened.fromList });
+    }
+    expectJob(opened, idAt(index), 'pane');
+    if (new URL(opened.sourceUrl).pathname !== `/jobs/view/${idAt(index)}/` || opened._pace.clicks !== 2) {
+      fail('pane_evidence_wrong', { index, pace: opened._pace });
+    }
+  }
+  const missing = await command({ op: 'open_job', jobId: '4455999999' });
+  if (missing.opened !== false || missing.clicked !== false || missing.reason !== 'card_missing' ||
+      missing._pace.clicks !== 0) fail('missing_card_clicked', missing.reason);
+
+  // "… more" is covered, so the pointer cannot press it, and nothing else
+  // presses it. The rest of the text is in the page, only hidden: the reader
+  // takes the description as it stands. One click, on the title.
+  const covered = await command({ op: 'details', jobId: idAt(COVERED_MORE_INDEX) });
+  expectJob(covered, idAt(COVERED_MORE_INDEX), 'pane');
+  if (covered.fromList !== 'opened' || covered.readCollapsed !== true || covered._pace.clicks !== 1 ||
+      (await inPage(`document.querySelector('.scaffold-layout__detail .more').textContent`)) !== '… more') {
+    fail('covered_expander_pressed', covered._pace);
+  }
+  // Covered again, and this time the page does not hold the rest of the text.
+  // The reader takes no description rather than a part of one.
+  const unshown = await command({ op: 'details', jobId: idAt(UNSHOWN_TAIL_INDEX) });
+  if (unshown.fromList !== 'opened' || unshown.via !== 'pane' || unshown.description !== '' ||
+      unshown.title !== jobFor(idAt(UNSHOWN_TAIL_INDEX)).title || unshown._pace.clicks !== 1 ||
+      (await inPage(`document.querySelector('.scaffold-layout__detail .tail').childElementCount`)) !== 0) {
+    fail('partial_description_taken', { description: unshown.description?.length, pace: unshown._pace });
+  }
+
+  // A click that opens the job's own page is read there, and says it left the
+  // list. That is a new page in the same session, so the account menu stays
+  // shut: two clicks, the title and "… more".
+  const ownPage = await command({ op: 'details', jobId: idAt(OWN_PAGE_INDEX) });
+  if (ownPage.fromList !== 'opened' || ownPage.leftResults !== true || ownPage._pace.clicks !== 2) {
+    fail('own_page_not_reported', { fromList: ownPage.fromList, pace: ownPage._pace });
+  }
+  expectJob(ownPage, idAt(OWN_PAGE_INDEX), 'page');
+
+  // With no list on screen a click on the title is not possible, so the job's
+  // own address is opened: one click, on "… more".
+  const direct = await command({ op: 'details', jobId: idAt(22) });
+  expectJob(direct, idAt(22), 'page');
+  if (direct.fromList !== 'none' || direct._response.status !== 200 || direct._pace.clicks !== 1) fail('direct_read_wrong', direct._pace);
+
+  // A click that lands on a security check: reported at once. The reader
+  // does not then try the job's own address or anything else.
+  await resultsAgain(false, 'menu_opened_on_a_later_result_page');
+  const documentsBefore = served.documents;
+  const checkpoint = await command({ op: 'details', jobId: idAt(CHECKPOINT_INDEX) });
+  if (checkpoint.auth?.authenticated !== false || checkpoint.auth?.challenge !== true || 'description' in checkpoint ||
+      checkpoint._pace.clicks !== 1 || served.documents !== documentsBefore + 1 ||
+      (await inPage('location.pathname')) !== '/checkpoint/challenge/') {
+    fail('checkpoint_not_reported', { auth: checkpoint.auth, pace: checkpoint._pace, served: served.documents - documentsBefore });
+  }
+
+  // The address names the clicked job but the pane still shows the one that
+  // was there before. The reader must not hand that text back under the new
+  // ID, and the click was its one opening of a job for that command: the job
+  // comes back unread and no other page is opened. Only when the worker asks
+  // again, by address, is the job's own page opened and the right job read.
+  for (const index of STALE_PANE_INDEXES) {
+    // The check page dropped the account name, so the first result page after
+    // it reads the name from the account menu again. The one after does not.
+    await resultsAgain(index === STALE_PANE_INDEXES[0], 'menu_use_after_a_check_wrong');
+    const before = served.documents;
+    const stale = await command({ op: 'details', jobId: idAt(index) });
+    if (stale.fromList !== 'pane_not_ready' || stale.unread !== true || 'description' in stale || 'via' in stale ||
+        stale._pace.clicks !== 1 || served.documents !== before || !stale.auth?.authenticated) {
+      fail('stale_pane_accepted', { fromList: stale.fromList, unread: stale.unread, documents: served.documents - before });
+    }
+    const second = await command({ op: 'details', jobId: idAt(index), byAddress: true });
+    expectJob(second, idAt(index), 'page');
+    if (second.fromList !== 'none' || second._pace.clicks !== 1 || served.documents !== before + 1 ||
+        served.paths.at(-1) !== `/jobs/view/${idAt(index)}/`) fail('second_opening_wrong', second._pace);
+  }
+  // After two clicks in a row that did not show the job, the list is left
+  // alone for the rest of the session and jobs are opened by address.
+  await resultsAgain(false, 'menu_opened_on_the_last_result_page');
+  const afterFailures = await command({ op: 'details', jobId: idAt(2) });
+  expectJob(afterFailures, idAt(2), 'page');
+  if (afterFailures.fromList !== 'none' || afterFailures._pace.clicks !== 1) fail('list_still_tried', afterFailures._pace);
+  const explicit = await command({ op: 'open_job', jobId: idAt(4) });
+  if (explicit.opened !== false || explicit.reason !== 'not_on_results') fail('list_guard_missing', explicit.reason);
+
+  const environment = await command({ op: 'environment' });
+  if (typeof environment.timeZone !== 'string' || !Array.isArray(environment.languages) ||
+      !(environment.window?.width > 0)) fail('environment_missing', environment);
+  record.environment = environment;
+
+  // What the page itself saw. Every wheel turn and click came from real
+  // input, and the only things ever clicked were the account button (to open
+  // and close its menu: on the first page, and once more after the check page
+  // dropped the name), job titles in the list and "… more" in a description.
+  // Ten signed-in pages were loaded in all. Nothing that covers a control was
+  // pressed, and nothing was pressed by script.
+  const seen = await tally();
+  const clicked = (seen.clicks || []).map(click => click.on).sort();
+  const signedInPages = served.paths.filter(path => !path.startsWith('/checkpoint/')).length;
+  const expected = [...Array(2 * 2).fill('me'),
+    ...[3, 19, 8, COVERED_MORE_INDEX, UNSHOWN_TAIL_INDEX, OWN_PAGE_INDEX, CHECKPOINT_INDEX, ...STALE_PANE_INDEXES]
+      .map(index => 'title:' + idAt(index)),
+    ...Array(8).fill('more')].sort();
+  if (signedInPages !== 10 || JSON.stringify(clicked) !== JSON.stringify(expected)) fail('unexpected_clicks', clicked);
+  const counted = record.commands.reduce((total, entry) => total + entry.pace.clicks, 0);
+  if (counted !== seen.clicks.length) fail('clicks_miscounted', { counted, seen: seen.clicks.length });
+  if (seen.clicks.some(click => !click.trusted) || seen.wheelUntrusted !== 0 || seen.oddWheelDeltas !== 0 ||
+      seen.wheel < 20 || seen.moves < 60) fail('input_not_real', { ...seen, clicks: seen.clicks.length });
+  record.page = { wheelTurns: seen.wheel, wheelTurnsBack: seen.wheelBack, pointerMoves: seen.moves,
+    clicks: seen.clicks.length, pagesServed: served.documents };
+  return record;
+}
+
+/** A job's own page is refused. The reader says so and does nothing more, whatever it is asked next. */
+async function refusedPageScenario(reader) {
+  const { command, expectUntouched, tally, served } = reader;
+  await searchWholeList(reader);
+  const before = served.documents;
+  // A refusal is reported as one: the status, what the page shows, and no job evidence.
+  const refused = await command({ op: 'details', jobId: REFUSED_JOB_ID });
+  if (refused.refused !== true || refused._response.status !== 429 || refused._response.refused < 1 ||
+      refused.auth?.authenticated !== false || refused.auth?.challenge !== true || 'description' in refused ||
+      served.documents !== before + 1) fail('refusal_not_reported', { response: refused._response, auth: refused.auth });
+  const seen = await tally();
+  // Asked for another page, another job, the same job by address: it answers
+  // that it was refused, and touches nothing.
+  for (const next of [{ op: 'search', url: searchUrl }, { op: 'details', jobId: idAt(3) },
+    { op: 'details', jobId: REFUSED_JOB_ID, byAddress: true }, { op: 'open_job', jobId: idAt(4) }]) {
+    const after = await command(next);
+    if (after.refused !== true || after._response.refused < 1 || 'description' in after) fail('went_on_after_refusal', next.op);
+    expectUntouched(after, before + 1, 'acted_after_refusal');
+  }
+  const later = await tally();
+  if (later.clicks.length !== seen.clicks.length || later.wheel !== seen.wheel || later.moves !== seen.moves) {
+    fail('input_after_refusal', { clicks: later.clicks.length - seen.clicks.length, moves: later.moves - seen.moves });
+  }
+}
+
+/** The request made by a click on a job is refused. The job's own address is not tried instead. */
+async function refusedPaneScenario(reader) {
+  const { command, expectUntouched, tally, served } = reader;
+  await searchWholeList(reader);
+  const before = served.documents;
+  const id = idAt(REFUSED_PANE_INDEX);
+  const tried = await command({ op: 'details', jobId: id });
+  if (tried.refused !== true || tried._response.refused < 1 || 'description' in tried || tried._pace.clicks !== 1 ||
+      served.jobText !== 1 || served.documents !== before) {
+    fail('refused_pane_not_reported', { refused: tried.refused, response: tried._response, documents: served.documents - before });
+  }
+  const again = await command({ op: 'details', jobId: id, byAddress: true });
+  if (again.refused !== true) fail('address_opened_after_refused_pane', again.fromList);
+  expectUntouched(again, before, 'address_opened_after_refused_pane');
+  if (served.paths.includes(`/jobs/view/${id}/`)) fail('address_opened_after_refused_pane', served.paths.at(-1));
+  const seen = await tally();
+  if (seen.clicks.filter(click => click.on === 'title:' + id).length !== 1) fail('refused_job_clicked_again');
+}
+
+/** A refusal from a name under the site, while the reader is idle between commands. */
+async function refusedBetweenCommandsScenario(reader) {
+  const { command, expectUntouched, inPage, served } = reader;
+  await searchWholeList(reader);
+  const before = served.documents;
+  // The page asks for something by itself, as pages do, and is refused.
+  await inPage(`fetch(${JSON.stringify(OWN_SUBDOMAIN_ORIGIN + '/ping')}, {mode: 'no-cors'}).then(() => true, () => true)`, true);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  if (served.subdomain !== 1) fail('subdomain_request_missing', served.subdomain);
+  const next = await command({ op: 'details', jobId: idAt(3) });
+  if (next.refused !== true || next._response.refused < 1 || 'description' in next) fail('idle_refusal_missed', next._response);
+  expectUntouched(next, before, 'acted_after_idle_refusal');
+}
+
+/**
+ * Who is signed in is read from the page in front of the reader, in English,
+ * or kept from an earlier page while the browser's session cookie is
+ * unchanged. Without either, the page is not read.
+ */
+async function evidenceScenario(reader) {
+  const { command, attempt, tally, served } = reader;
+  const signedOut = (result, code) => {
+    if (result.auth?.authenticated !== false || result.auth?.challenge !== false || result.auth.identities.length !== 0 ||
+        result.items.length !== 0 || result.stopReason !== 'authentication_required') {
+      fail(code, { auth: result.auth, items: result.items.length, stop: result.stopReason });
+    }
+  };
+  // A navigation bar in another language: not read as signed in, nothing
+  // pressed, and the page is opened once.
+  let before = served.documents;
+  const translated = await command({ op: 'search', url: searchFor(VARIANTS.translated) });
+  signedOut(translated, 'translated_page_read');
+  if (translated._pace.clicks !== 0 || served.documents !== before + 1) fail('translated_page_pressed', translated._pace);
+  // English, but the account menu names nobody.
+  before = served.documents;
+  signedOut(await command({ op: 'search', url: searchFor(VARIANTS.nameless) }), 'nameless_page_read');
+  if (served.documents !== before + 1) fail('nameless_page_opened_again', served.documents - before);
+
+  // The browser holds no session cookie yet, so nothing says a later page
+  // belongs to the same session: the account menu is opened on every new page
+  // (searchWholeList checks the two clicks each time).
+  await searchWholeList(reader);
+  await searchWholeList(reader);
+  // The account is named on one page. On the next page its button cannot be
+  // pressed, so that page names nobody: the earlier name is not carried over.
+  const coveredMenu = await command({ op: 'search', url: searchFor(VARIANTS.coveredMenu) });
+  signedOut(coveredMenu, 'earlier_name_carried_over');
+  if (coveredMenu._pace.clicks !== 0) fail('covered_account_button_pressed', coveredMenu._pace);
+
+  // With a session cookie, the name read on one page is kept for the next
+  // while the cookie is unchanged: the page whose button cannot be pressed is
+  // read under that name, and its button is not needed.
+  await reader.setSessionCookie(SESSION_COOKIE);
+  await searchWholeList(reader);
+  const sameSession = await command({ op: 'search', url: searchFor(VARIANTS.coveredMenu) });
+  if (!sameSession.auth?.authenticated || sameSession.auth.identities.join() !== ACCOUNT_NAME ||
+      sameSession.items.length !== RESULT_COUNT || sameSession._pace.clicks !== 0) {
+    fail('name_not_kept_within_the_session', { auth: sameSession.auth, items: sameSession.items.length, pace: sameSession._pace });
+  }
+  // A card whose title leads to another job is never clicked. The job asked
+  // for is opened by its own address instead, and no title on the list is
+  // pressed for it. The card next to it, whose title is its own, is still
+  // opened from the list.
+  const decoyPage = await command({ op: 'search', url: searchFor(VARIANTS.decoyTitle) });
+  if (!decoyPage.auth?.authenticated || decoyPage.items.length !== RESULT_COUNT) {
+    fail('decoy_page_not_read', { auth: decoyPage.auth, items: decoyPage.items.length });
+  }
+  const titleClicks = async () => (await tally()).clicks.filter(click => String(click.on).startsWith('title:')).length;
+  const titlesBefore = await titleClicks();
+  const own = await command({ op: 'details', jobId: idAt(DECOY_TITLE_INDEX + 1) });
+  reader.expectJob(own, idAt(DECOY_TITLE_INDEX + 1), 'pane');
+  if (own.fromList !== 'opened' || await titleClicks() !== titlesBefore + 1) fail('own_title_not_clicked', own.fromList);
+  before = served.documents;
+  const decoy = await command({ op: 'details', jobId: idAt(DECOY_TITLE_INDEX) });
+  reader.expectJob(decoy, idAt(DECOY_TITLE_INDEX), 'page');
+  if (decoy.fromList !== 'none' || served.documents !== before + 1 ||
+      served.paths.at(-1) !== `/jobs/view/${idAt(DECOY_TITLE_INDEX)}/` || await titleClicks() !== titlesBefore + 1 ||
+      served.paths.some(path => path.includes(String(Number(idAt(DECOY_TITLE_INDEX)) + 5000)))) {
+    fail('title_leading_elsewhere_clicked', { fromList: decoy.fromList, paths: served.paths.slice(-3), pace: decoy._pace });
+  }
+
+  // The cookie changes: the name is not kept. The same page names nobody again.
+  await reader.setSessionCookie(OTHER_SESSION_COOKIE);
+  const changedSession = await command({ op: 'search', url: searchFor(VARIANTS.coveredMenu) });
+  signedOut(changedSession, 'earlier_name_given_to_another_session');
+  if (changedSession._pace.clicks !== 0) fail('covered_account_button_pressed', changedSession._pace);
+  // And a page that names somebody else says so: its menu is opened and read.
+  const other = await command({ op: 'search', url: searchFor(VARIANTS.otherAccount) });
+  if (!other.auth?.authenticated || other.auth.identities.join() !== OTHER_ACCOUNT_NAME || other._pace.clicks !== 2) {
+    fail('changed_account_missed', { auth: other.auth, pace: other._pace });
+  }
+
+  // The wheel does not reach the list. The reader tries the pointer somewhere
+  // else in the list, then leaves the list where it is and reports the page
+  // as not fully read. Nothing scrolls it by script.
+  const scrollsBefore = (await tally()).listScrolls;
+  const stuck = await command({ op: 'search', url: searchFor(VARIANTS.stuckList) });
+  const listTop = await reader.inPage(`document.querySelector('#list-scroll').scrollTop`);
+  if (stuck.stopReason !== 'list_not_scrollable' || stuck.fullyLoaded !== false || stuck.exhausted !== false ||
+      stuck.items.length === 0 || stuck.items.length >= RESULT_COUNT || listTop !== 0 ||
+      (await tally()).listScrolls !== scrollsBefore || stuck._pace.wheelNotches < 3) {
+    fail('stuck_list_scrolled', { stop: stuck.stopReason, items: stuck.items.length, top: listTop, pace: stuck._pace });
+  }
+
+  // A command given no time asks nothing of the browser and says it ran out of time.
+  before = served.documents;
+  const late = await attempt({ op: 'search', url: searchUrl, budgetMs: 0 });
+  if (late.reply.ok !== false || late.reply.error !== 'time_budget' || served.documents !== before) {
+    fail('acted_past_deadline', { reply: late.reply.error ?? late.reply.ok, documents: served.documents - before });
+  }
+  // And one that runs out of time part-way stops there: it does not finish the page.
+  const cut = await attempt({ op: 'search', url: searchUrl, budgetMs: 700 });
+  if (cut.reply.ok !== false || cut.reply.error !== 'time_budget' || cut.ms > 2_500) {
+    fail('deadline_overrun', { reply: cut.reply.error ?? cut.reply.ok, ms: cut.ms });
+  }
+
+  const seen = await tally();
+  if (seen.clicks.some(click => !click.trusted || click.on === 'cover') || seen.wheelUntrusted !== 0) {
+    fail('input_not_real', { clicks: seen.clicks.map(click => click.on) });
+  }
+}
+
+export const scenarios = {
+  reading,
+  'refused-page': refusedPageScenario,
+  'refused-pane': refusedPaneScenario,
+  'refused-between-commands': refusedBetweenCommandsScenario,
+  evidence: evidenceScenario,
+};
+
+/**
+ * `endpoint` is a browser's debugging address. `scale` shrinks the reader's
+ * waits (1 is the real pace). Runs the ordinary reading and returns its timing
+ * record: numbers only, no page content.
+ */
+export async function runPaceCheck(options) {
+  return await withReader(options, reading);
 }
 
 async function withLocalChrome(chromeBin, run) {
@@ -269,8 +574,20 @@ async function withLocalChrome(chromeBin, run) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const [transportPath, chromeBin] = process.argv.slice(2);
-  if (!transportPath || !chromeBin) throw new Error('usage: verify-linkedin-pace.mjs TRANSPORT CHROME');
-  const record = await withLocalChrome(chromeBin, endpoint => runPaceCheck({ endpoint, transportPath }));
-  process.stdout.write(JSON.stringify({ commands: record.commands.length, page: record.page }) + '\n');
+  const [transportPath, chromeBin, ...chosen] = process.argv.slice(2);
+  if (!transportPath || !chromeBin) throw new Error('usage: verify-linkedin-pace.mjs TRANSPORT CHROME [SCENARIO...]');
+  const names = chosen.length ? chosen : Object.keys(scenarios);
+  const summary = {};
+  for (const name of names) {
+    if (!Object.hasOwn(scenarios, name)) throw new Error(`unknown_scenario:${name}`);
+    try {
+      const record = await withLocalChrome(chromeBin, endpoint =>
+        withReader({ endpoint, transportPath }, scenarios[name]));
+      summary[name] = record?.commands ? { commands: record.commands.length, page: record.page } : 'ok';
+    } catch (error) {
+      error.message = `${name}:${error.message}`;
+      throw error;
+    }
+  }
+  process.stdout.write(JSON.stringify(summary) + '\n');
 }

@@ -532,7 +532,13 @@ sudo -u job-seeker sh -c '
 ```
 
 Put the returned profile ID in the protected stack configuration, rerender, and
-reinstall `worker.env`. Then sign in from the app: **Settings → Search → Connect
+reinstall `worker.env`. With `linkedin.enabled`, a rendered worker whose
+`worker.taskKinds` include `search` claims the owner's sign-in task
+(`linkedin_signin`) by itself; the list may name that kind only when
+`linkedin.enabled` is true. Follow the order under *Switching it on* in
+[the browser connector](agents.md#browser-connector): LinkedIn stays out of the
+search sources until the worker and the app are both updated and the connection
+check has passed. Then sign in from the app: **Settings → Search → Connect
 LinkedIn** opens LinkedIn's sign-in in the hosted browser, and the worker saves the
 account name LinkedIn shows (see [the browser connector](agents.md#browser-connector)).
 The rendered `COMPASS_LINKEDIN_EXPECTED_NAME` (`linkedin.expectedAccountName`)
