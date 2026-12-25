@@ -1,0 +1,200 @@
+"""What a model is shown of a search's sources, in each worker route."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import sys
+import unittest
+
+from scripts.compass_worker.api import DirectApiAdapter
+from scripts.compass_worker.client import TaskClaim
+from scripts.compass_worker.codex import CodexAdapter
+from scripts.compass_worker.hermes import HermesKanbanAdapter
+from scripts.compass_worker.linkedin import SearchRoutingAdapter
+from scripts.compass_worker.model_view import LINKEDIN_INACTIVE_INSTRUCTION, model_payload
+from scripts.compass_worker.runner import AdapterResult
+from tests.python.test_api_adapter import Control as ApiControl
+from tests.python.test_api_adapter import Mcp as ApiMcp
+from tests.python.test_api_adapter import Transport as ApiTransport
+
+COLLECTION_SENTENCE = "For LinkedIn collection, use only the configured signed-in browser connector."
+
+
+def search_claim(payload: dict, *, checkpoint: dict | None = None, attempt: int = 2) -> TaskClaim:
+    return TaskClaim(
+        task={
+            "id": "task-synthetic", "kind": "search", "executor": "codex",
+            "attemptCount": attempt, "payload": payload, "checkpoint": checkpoint or {},
+        },
+        claim_token="attempt-token", lease_expires_at=None, heartbeat_interval_seconds=30,
+    )
+
+
+def payload_with(sources: list[str], **extra) -> dict:
+    return {
+        "candidateId": "candidate-synthetic",
+        "sources": list(sources),
+        "budgets": {"maxPages": 10, "maxDetailFetches": 30, "maxDurationSeconds": 1200},
+        "execution": {"executor": "codex", "sources": list(sources), "maxPages": 10},
+        **extra,
+    }
+
+
+# LinkedIn asked for but not connected: the claim admits only the public source.
+SKIPPED = payload_with(["public"], requestedSources=["linkedin", "public"], linkedinSkipped="not_connected")
+# LinkedIn asked for and connected, and a model reads it itself.
+ACTIVE = payload_with(
+    ["linkedin", "public"], requestedSources=["linkedin", "public"],
+    linkedinAccount={"expectedName": "Synthetic Owner", "connectedAt": "2030-01-01T00:00:00Z"},
+)
+# LinkedIn never asked for: the claim leaves the payload as it was queued.
+ABSENT = payload_with(["public"])
+
+
+def prompt_parts(prompt: str) -> tuple[str, dict]:
+    match = re.search(r"\n\n<compass_task_data>\n(.*)\n</compass_task_data>\n$", prompt, re.S)
+    assert match, "prompt has no task data block"
+    return prompt[: match.start()], json.loads(match.group(1))
+
+
+class CodexPromptViewTest(unittest.TestCase):
+    def prompt(self, claim: TaskClaim) -> tuple[str, dict]:
+        return prompt_parts(CodexAdapter("https://compass.example.com")._prompt(claim))
+
+    def assert_model_view(self, data: dict, active: list[str]) -> None:
+        self.assertNotIn("requestedSources", data["payload"])
+        self.assertNotIn("linkedinSkipped", data["payload"])
+        self.assertEqual(data["payload"]["sources"], active)
+        self.assertEqual(data["payload"]["execution"]["sources"], active)
+
+    def test_linkedin_requested_but_not_connected(self) -> None:
+        claim = search_claim(copy.deepcopy(SKIPPED))
+        instructions, data = self.prompt(claim)
+        self.assert_model_view(data, ["public"])
+        self.assertNotIn("linkedin", json.dumps(data).lower())
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, instructions)
+        self.assertNotIn(COLLECTION_SENTENCE, instructions)
+        # The worker's own claim keeps what the search asked for.
+        self.assertEqual(claim.task["payload"]["requestedSources"], ["linkedin", "public"])
+        self.assertEqual(claim.task["payload"]["linkedinSkipped"], "not_connected")
+
+    def test_linkedin_active_for_the_model(self) -> None:
+        claim = search_claim(copy.deepcopy(ACTIVE))
+        instructions, data = self.prompt(claim)
+        self.assert_model_view(data, ["linkedin", "public"])
+        self.assertIn(COLLECTION_SENTENCE, instructions)
+        self.assertNotIn(LINKEDIN_INACTIVE_INSTRUCTION, instructions)
+        self.assertEqual(claim.task["payload"]["requestedSources"], ["linkedin", "public"])
+
+    def test_linkedin_never_requested(self) -> None:
+        claim = search_claim(copy.deepcopy(ABSENT))
+        instructions, data = self.prompt(claim)
+        self.assert_model_view(data, ["public"])
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, instructions)
+        self.assertNotIn(COLLECTION_SENTENCE, instructions)
+        self.assertEqual(claim.task["payload"], ABSENT)
+
+    def test_a_skipped_and_an_unrequested_linkedin_look_the_same_to_the_model(self) -> None:
+        skipped = self.prompt(search_claim(copy.deepcopy(SKIPPED)))
+        absent = self.prompt(search_claim(copy.deepcopy(ABSENT)))
+        self.assertEqual(skipped, absent)
+
+    def test_other_kinds_are_unchanged(self) -> None:
+        claim = TaskClaim(
+            task={"id": "q", "kind": "question", "attemptCount": 1, "payload": {"note": "x"}},
+            claim_token="t", lease_expires_at=None, heartbeat_interval_seconds=30,
+        )
+        instructions, data = self.prompt(claim)
+        self.assertEqual(data["payload"], {"note": "x"})
+        self.assertNotIn(LINKEDIN_INACTIVE_INSTRUCTION, instructions)
+
+
+class RoutedSearchViewTest(unittest.TestCase):
+    """LinkedIn connected: fixed code reads it, then the assistant does the public part."""
+
+    class Collector:
+        def run(self, collection_claim, _control):
+            return AdapterResult(
+                status="succeeded", summary="LinkedIn read", cleanup_confirmed=True,
+                checkpoint={"linkedin_collection": {"attempt": collection_claim.task["attemptCount"], "collected": True}},
+                result={"collection": {"pages": 2, "details": 3}},
+            )
+
+    class Assistant:
+        def __init__(self) -> None:
+            self.claims: list[TaskClaim] = []
+            self.prompts: list[str] = []
+
+        def run(self, staged_claim, _control):
+            self.claims.append(staged_claim)
+            self.prompts.append(CodexAdapter("https://compass.example.com")._prompt(staged_claim))
+            return AdapterResult(status="succeeded", summary="Public done", cleanup_confirmed=True, result={})
+
+    class Control:
+        cancelled = False
+
+        def report_progress(self, **_value) -> bool:
+            return True
+
+    def test_the_assistant_stage_sees_only_the_public_source(self) -> None:
+        assistant = self.Assistant()
+        readings = iter((0, 30))
+        routing = SearchRoutingAdapter("https://synthetic.invalid", assistant, clock=lambda: next(readings))
+        routing.collector = self.Collector()
+        routing.run(search_claim(copy.deepcopy(ACTIVE)), self.Control())
+
+        staged = assistant.claims[0].task
+        # What the worker hands its assistant stage keeps the request and account.
+        self.assertEqual(staged["payload"]["requestedSources"], ["linkedin", "public"])
+        self.assertIn("linkedinAccount", staged["payload"])
+        self.assertEqual(staged["payload"]["sources"], ["public"])
+
+        instructions, data = prompt_parts(assistant.prompts[0])
+        self.assertNotIn("requestedSources", data["payload"])
+        self.assertNotIn("linkedinAccount", data["payload"])
+        self.assertEqual(data["payload"]["sources"], ["public"])
+        self.assertEqual(data["payload"]["execution"]["sources"], ["public"])
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, instructions)
+        self.assertIn("The worker's LinkedIn stage has run for this search.", instructions)
+        self.assertNotIn(COLLECTION_SENTENCE, instructions)
+
+    def test_a_finished_stage_hides_linkedin_even_if_sources_still_name_it(self) -> None:
+        task = search_claim(copy.deepcopy(ACTIVE), checkpoint={"linkedin_collection": {"attempt": 2, "stage_finished": True}}).task
+        view = model_payload(task)
+        self.assertEqual(view["sources"], ["public"])
+        self.assertEqual(view["execution"]["sources"], ["public"])
+        self.assertNotIn("linkedinAccount", view)
+        # A stage from an earlier attempt does not count.
+        earlier = search_claim(copy.deepcopy(ACTIVE), checkpoint={"linkedin_collection": {"attempt": 1, "collected": True}}).task
+        self.assertEqual(model_payload(earlier)["sources"], ["linkedin", "public"])
+
+
+class HermesCardViewTest(unittest.TestCase):
+    def body(self, **kwargs) -> str:
+        adapter = HermesKanbanAdapter(
+            "https://compass.example", hermes_bin=sys.executable,
+            source_env={"PATH": "/usr/bin", "HOME": "/tmp/test-user"},
+            command_runner=lambda *_a, **_k: None, sleeper=lambda _: None,
+        )
+        return adapter._card_body("task-1", 2, "search", **kwargs)
+
+    def test_the_card_tells_the_model_to_leave_linkedin_alone_unless_it_reads_it(self) -> None:
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, self.body())
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, self.body(linkedin_collected=True))
+        self.assertNotIn(LINKEDIN_INACTIVE_INSTRUCTION, self.body(linkedin_active=True))
+
+
+class DirectApiSearchViewTest(unittest.TestCase):
+    def test_the_public_search_prompt_tells_the_model_to_leave_linkedin_alone(self) -> None:
+        mcp = ApiMcp({"policyHash": "a" * 64, "effectivePolicy": {}})
+        transport = ApiTransport([{"summary": "Nothing found.", "jobs": []}], web_search=True)
+        adapter = DirectApiAdapter("https://jobs.example", transport, task_kinds=("search",), mcp_factory=lambda *_a: mcp)
+        claim = search_claim(copy.deepcopy(SKIPPED), attempt=1)
+        self.assertEqual(adapter.run(claim, ApiControl()).status, "succeeded")
+        self.assertIn(LINKEDIN_INACTIVE_INSTRUCTION, transport.calls[0]["system"])
+
+
+if __name__ == "__main__":
+    unittest.main()
