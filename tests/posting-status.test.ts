@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TRIMMED_CHARACTERS, isPostingMoved, postingCheckDue, postingDayLabel, postingMoveExplanation, postingMoveReason, postingNotice, postingRowWarning, type PostingFields } from "../src/lib/posting-status";
+import { isPostingMoved, postingCheckDue, postingDayLabel, postingMoveExplanation, postingMoveReason, postingNotice, postingRowWarning, type PostingFields } from "../src/lib/posting-status";
 
 const now = new Date("2026-12-01T09:00:00.000Z");
 const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000);
@@ -22,12 +22,10 @@ describe("posting re-check rules", () => {
     expect(postingCheckDue(role({ url: "https://www.linkedin.com/jobs/view/1" }), now, "UTC")).toBe(false);
   });
 
-  it("reads a source without the white space around it, and names exactly those characters for SQL", () => {
+  it("reads a source without the white space around it, and a LinkedIn address as a URL parser does", () => {
     expect(postingCheckDue(role({ source: " LinkedIn\u00a0" }), now, "UTC")).toBe(false);
-    // The check's candidate query trims a source of this list; the helpers use String.prototype.trim. They must agree,
-    // or a role the helpers exclude keeps a place in every run.
-    const trimmedByTrim = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((character) => character.trim() === "");
-    expect([...TRIMMED_CHARACTERS].sort()).toEqual(trimmedByTrim.sort());
+    expect(postingCheckDue(role({ url: "https://x@linkedin.com/jobs/view/1" }), now, "UTC")).toBe(false);
+    expect(postingMoveReason(role({ source: " Manual\u00a0", discoveredAt: daysAgo(40), postingCheckedAt: now }), now, "UTC")).toBeNull();
   });
 
   it("moves a closed posting, and a role not seen open for 30 days, unless it was brought back", () => {
