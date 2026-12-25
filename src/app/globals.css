@@ -169,8 +169,11 @@ p { margin: 0; }
 .btn-row .btn { width: 100%; }
 
 /* ---------- Segmented / chips ---------- */
-.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 6px; margin: 0 -16px; padding-inline: 16px; scroll-snap-type: x proximity; }
+.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 6px; margin: 0 -16px; padding-inline: 16px; scroll-padding-inline: 16px; scroll-snap-type: x proximity; }
 .scroller::-webkit-scrollbar { display: none; }
+/* On a phone the strip runs to the screen's edges: what scrolls out fades there, so a tab half off screen reads as "more this way", not as cut off.
+   Tabs settle a gutter in from the edge (scroll-padding), clear of the fade. */
+.scroller { -webkit-mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
 .seg { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 13px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); font-size: 13px; font-weight: 650; scroll-snap-align: start; white-space: nowrap; }
 .seg .count { color: var(--ink-3); font-weight: 600; font-size: 12px; }
 .seg.active { background: var(--brand); border-color: var(--brand); color: #fff; }
@@ -228,8 +231,8 @@ p { margin: 0; }
 .loc .radius { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); }
 .loc .radius input { width: 52px; min-height: 34px; padding: 4px; text-align: center; border-radius: 8px; font-size: 14px; }
 .loc-add { display: grid; gap: 8px; margin-top: 10px; }
-/* Five section names are wider than a phone. They wrap, so none is cut off at the edge. */
-.settings-tabs { margin-bottom: 14px; flex-wrap: wrap; }
+/* Five section names are wider than a phone. They wrap, so none is cut off at the edge, and nothing scrolls off it to fade. */
+.settings-tabs { margin-bottom: 14px; flex-wrap: wrap; -webkit-mask-image: none; mask-image: none; }
 .settings-card { display: grid; gap: 18px; }
 .settings-card h2 { font-size: 17px; }
 .settings-foot { display: flex; align-items: center; gap: 12px; }
@@ -546,7 +549,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
   .hero { padding: 18px 20px 16px; }
   .hero-stat .value { font-size: 32px; }
   .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .scroller { margin: 0; padding-inline: 0; }
+  .scroller { margin: 0; padding-inline: 0; scroll-padding-inline: 0; -webkit-mask-image: none; mask-image: none; }
   .board { margin: 0; padding-inline: 0; }
   .board-col { flex-basis: 256px; }
   .loc-add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px auto; align-items: end; }
@@ -607,8 +610,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .dya-text .title { text-wrap: pretty; }
 /* Needs-you titles end in the company's name, so they take a second line before they are cut. */
 .ny-list .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
-/* Their second line names the role, which a phone would cut after one line. */
-.ny-list .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* Their second line names the role, which a phone would cut after one line; in Pipeline it holds the company and the place. */
+.ny-list .meta.truncate, .pipe-list .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
 /* Similar long role titles in Pipeline and Review next only differ near their end, so they take a second line too. */
 .pipe-list .title.truncate, .rv-head .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
 .dya-text .hit { inset: -12px -14px -4px -64px; }
