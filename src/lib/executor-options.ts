@@ -1,4 +1,5 @@
 import type { AgentTaskExecutor } from "./agent-task-contract";
+import { requestedSearchSources } from "./linkedin-connection-state";
 
 export type WorkerExecutor = Exclude<AgentTaskExecutor, "unassigned">;
 
@@ -37,18 +38,29 @@ export function supportedExecutor(value: string | null | undefined, allowed: rea
 }
 
 /**
+ * Whether the direct model API can run a search: only when public search is all
+ * the search asked for. It cannot check Watchlist sites or read LinkedIn, and
+ * its worker refuses any other source list. The sources the search asked for
+ * count, not the ones its last claim was admitted with: a search that lost
+ * LinkedIn while the owner was signed out gets it back at its next claim.
+ */
+export function directApiCanRunSearch(payload: Record<string, unknown> | null) {
+  const requested = requestedSearchSources(payload ?? {});
+  return requested.length > 0 && requested.every((source) => source === "public");
+}
+
+/**
  * The executors a queued task may be assigned to in Operator → Tasks. The
  * assign action applies the same rule, so the list never offers a choice it
  * would refuse or that no worker could take:
  * - a search review runs on Codex only;
- * - the direct model API cannot check Watchlist sites;
+ * - the direct model API runs a search only when it asked for public search alone;
  * - a LinkedIn sign-in is opened by the search worker it was queued for, within
  *   its short window, so it is never reassigned (a new one starts from Settings → Search).
  */
 export function assignableExecutors(task: { kind: string; payload: Record<string, unknown> | null }, offered: readonly WorkerExecutor[] = selectableExecutors()): WorkerExecutor[] {
   if (task.kind === "linkedin_signin") return [];
   if (task.kind === "search_review") return offered.filter((executor) => executor === "codex");
-  const sources = Array.isArray(task.payload?.sources) ? task.payload.sources : [];
-  if (task.kind === "search" && sources.includes("watchlist")) return offered.filter((executor) => executor !== "api");
+  if (task.kind === "search" && !directApiCanRunSearch(task.payload)) return offered.filter((executor) => executor !== "api");
   return [...offered];
 }

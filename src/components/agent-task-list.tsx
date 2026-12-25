@@ -108,7 +108,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
   }
   return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
-    // Only executors that can run this task: a search review runs on Codex only, the direct API cannot check Watchlist sites.
+    // Only executors that can run this task: a search review runs on Codex only, the direct API runs only a public-only search.
     const choices = assignableExecutors(task, offered);
     const interrupted = interruptedIds ? interruptedIds.has(task.id) : isInterruptedTask(task);
     const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";

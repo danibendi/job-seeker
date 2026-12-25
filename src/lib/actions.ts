@@ -37,6 +37,7 @@ import {
 import { assertWatchlistExecutor, cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { assignableExecutors, selectableExecutors } from "@/lib/executor-options";
+import { requestedSearchSources } from "@/lib/linkedin-connection-state";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
 import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
@@ -911,11 +912,16 @@ export async function controlAgentTask(form: FormData) {
     const executor = required(form, "executor");
     if (!(selectableExecutors() as string[]).includes(executor) || (executor !== "hermes" && executor !== "codex" && executor !== "api")) throw new Error("Choose an executor this installation offers");
     await getDb().transaction(async (tx) => {
-      // The direct model API cannot run a search that checks Watchlist sites, however it was queued.
+      // The direct model API runs only a public-only search, however the task was queued.
       const [queued] = await tx.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1).for("update");
       if (queued?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
       if (queued?.kind === "linkedin_signin") throw new Error("A LinkedIn sign-in stays with the search assistant. Start a new one from Settings → Search.");
-      if (queued?.kind === "search") assertWatchlistExecutor(executor, Array.isArray(queued.payload.sources) ? queued.payload.sources.filter((source): source is string => typeof source === "string") : []);
+      if (queued?.kind === "search" && executor === "api") {
+        // What the search asked for counts: one that lost LinkedIn while signed out gets it back at its next claim.
+        const requested = requestedSearchSources(queued.payload);
+        assertWatchlistExecutor(executor, requested);
+        if (requested.includes("linkedin")) throw new Error("The direct model API cannot read LinkedIn. Choose Codex or Hermes for this search.");
+      }
       // The same rule the task list uses for its choices.
       if (queued && !assignableExecutors(queued).includes(executor)) throw new Error("This task cannot run on that assistant");
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
