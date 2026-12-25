@@ -1,30 +1,34 @@
 "use client";
 
-import { Fragment, useEffect, useState } from "react";
+import { useRef } from "react";
 import { useRouter } from "next/navigation";
 import { DeviceNotifications } from "@/components/settings/device-notifications";
-import { ALL_NOTIFICATION_SWITCHES, FIRST_DEVICE_SWITCHES } from "@/lib/notification-messages";
-
-const SWITCHED_ON_FOR_FIRST_DEVICE = ALL_NOTIFICATION_SWITCHES.map((key) => (FIRST_DEVICE_SWITCHES as readonly string[]).includes(key) ? "1" : "0").join("");
+import { FIRST_DEVICE_SWITCHES } from "@/lib/notification-messages";
 
 /**
  * The device card and the What to send card. When the first device switches
- * four kinds on, the switches are redrawn once the stored values arrive; an
- * ordinary save keeps the form, and its confirmation, as it is.
+ * four kinds on, their checkboxes are ticked in the page at once and the page
+ * is refreshed as well. Waiting for the refresh was not enough: a refresh
+ * after an action is sometimes not shown (see useRefreshAfterAction in
+ * linkedin-card-actions.tsx), and the switches then still read off, so a save
+ * switched the four kinds off again unseen. Redrawing the form when the stored
+ * values arrive could also wipe a switch toggled in the meantime.
  */
-export function NotificationsTab({ publicKey, switches, children }: { publicKey: string | null; switches: string; children: React.ReactNode }) {
+export function NotificationsTab({ publicKey, children }: { publicKey: string | null; switches: string; children: React.ReactNode }) {
   const router = useRouter();
-  const [version, setVersion] = useState(0);
-  const [awaiting, setAwaiting] = useState(false);
+  const wrapper = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!awaiting || switches !== SWITCHED_ON_FOR_FIRST_DEVICE) return;
-    setAwaiting(false);
-    setVersion((current) => current + 1);
-  }, [awaiting, switches]);
+  function switchedOn() {
+    for (const name of FIRST_DEVICE_SWITCHES) {
+      const input = wrapper.current?.querySelector<HTMLInputElement>(`input[type="checkbox"][name="${name}"]`);
+      // The default too: the form goes back to its defaults after a save, and they are stale until the refresh shows.
+      if (input) { input.checked = true; input.defaultChecked = true; }
+    }
+    router.refresh();
+  }
 
-  return <div className="stack">
-    <DeviceNotifications publicKey={publicKey} onSwitchedOn={() => { setAwaiting(true); router.refresh(); }} />
-    <Fragment key={version}>{children}</Fragment>
+  return <div className="stack" ref={wrapper}>
+    <DeviceNotifications publicKey={publicKey} onSwitchedOn={switchedOn} />
+    {children}
   </div>;
 }
