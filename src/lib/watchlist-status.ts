@@ -154,7 +154,8 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
     if (input.linkedIn && !input.legacy.checkedAt) return { kind: "legacy", meta: "skipped · LinkedIn has its own search", findingsMd: null, emptyText: "Searches skip LinkedIn links here: LinkedIn has its own search." };
     return {
       kind: "legacy",
-      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : "not checked yet",
+      // A site just added is checked by the next search, not from its row; "not checked yet" sent a tester looking for a way to check it.
+      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : input.enabled ? "waits for the next search" : "not checked yet",
       findingsMd: input.legacy.findingsMd,
     };
   }
