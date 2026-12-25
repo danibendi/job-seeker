@@ -53,7 +53,7 @@ export function deviceOnMeta(scope: Scope, nothingSwitchedOn: boolean) {
   return scope === "all" && nothingSwitchedOn ? "On · nothing switched on below" : "On";
 }
 
-export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: () => void }) {
+export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (at: string) => void }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
@@ -102,7 +102,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
       const result = await registerPushDevice({ endpoint: subscription.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" });
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       setState({ kind: "on", endpoint: subscription.endpoint, scope: result.scope === "problems" ? "problems" : "all" });
-      if (result.switchedOn) onSwitchedOn?.();
+      if (result.switchedOnAt) onSwitchedOn?.(result.switchedOnAt);
     } catch {
       setMessage({ text: "Notifications could not be turned on. Try again.", bad: true });
     } finally {
