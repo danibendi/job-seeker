@@ -139,9 +139,9 @@ function checkedWhen(check: WatchlistCheckView, now: Date, timeZone: string) {
 
 function coverageText(check: WatchlistCheckView | null, assistantLabel: string) {
   if (!check) return null;
-  // A list read only in part is not called a full list, and says what was missed.
+  // Only a list read whole says "Read in full" (a statement: "Full list of …" was tapped as a link); one read in part says what was missed.
   if (check.method === "full_list") return check.complete
-    ? `Full list of ${plural(check.openCount ?? 0, "open role")}`
+    ? `Read in full · ${plural(check.openCount ?? 0, "open role")}`
     : `${plural(check.openCount ?? 0, "open role")} read${check.error ? ` · ${check.error}` : ""}`;
   return `Read by ${assistantLabel} · may miss roles`;
 }

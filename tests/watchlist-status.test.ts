@@ -48,7 +48,7 @@ describe("the report in each Watchlist row", () => {
       headline: { text: "2 new since yesterday" },
       notFit: "1 didn’t fit",
       when: "Checked today 09:02 · next check tomorrow",
-      coverage: "Full list of 38 open roles",
+      coverage: "Read in full · 38 open roles",
     });
   });
 
@@ -71,7 +71,7 @@ describe("the report in each Watchlist row", () => {
       meta: { text: "couldn't check today", warn: true },
       headline: { text: "The site didn't answer at 09:04", warn: true },
       when: "Last good check Sun 29 Nov · next try tomorrow",
-      coverage: "Full list of 21 open roles",
+      coverage: "Read in full · 21 open roles",
     });
     const missed = check({ outcome: "not_checked", method: "assistant", openCount: null, newCount: null });
     expect(watchlistRowView(row({ latest: missed }))).toMatchObject({ meta: { text: "not checked today" }, headline: { text: "The search ended before Orbit read this site at 09:02" }, when: "No good check yet · the next search tries again" });
@@ -85,6 +85,11 @@ describe("the report in each Watchlist row", () => {
       meta: { text: "waits for the next search", warn: false },
       headline: { text: "The last search had more sites than it reads at once; this one waits for the next" },
     });
+  });
+
+  it("states a list read in full rather than naming it like a link", () => {
+    const one = check({ openCount: 1, newCount: 0 });
+    expect(watchlistRowView(row({ latest: one, latestGood: one, goodChecks: 2 }))).toMatchObject({ coverage: "Read in full · 1 open role" });
   });
 
   it("does not call a first partial read that found nothing an empty site", () => {
