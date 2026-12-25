@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitBand, formatDate, makeDedupeKey, normalizeDedupePart, slugify } from "../src/lib/format";
+import { fitBand, formatDate, humanize, makeDedupeKey, normalizeDedupePart, slugify } from "../src/lib/format";
 
 describe("job normalization", () => {
   it("deduplicates cosmetic company and location differences", () => {
@@ -20,5 +20,19 @@ describe("presentation rules", () => {
     expect(fitBand(60)).toBe("Worth a review");
     expect(fitBand(40)).toBe("Possible with caveats");
     expect(fitBand(39)).toBe("Low fit");
+  });
+});
+
+describe("stored codes in plain words", () => {
+  it("writes names the way people write them", () => {
+    expect(humanize("linkedin_signin_cancelled")).toBe("LinkedIn sign-in cancelled");
+    expect(humanize("cv_tailoring_proposed")).toBe("CV tailoring proposed");
+    expect(humanize("search_review")).toBe("Search review");
+    expect(humanize("recruiter_screening")).toBe("Recruiter screening");
+  });
+
+  it("leaves other words alone and an empty code empty", () => {
+    expect(humanize("discovery")).toBe("Discovery");
+    expect(humanize(null)).toBe("");
   });
 });
