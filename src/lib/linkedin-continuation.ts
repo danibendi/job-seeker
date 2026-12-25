@@ -38,7 +38,7 @@ export function linkedinContinuation(input: {
   // A source limit in one lane must not strand accessible pages or stored
   // detail IDs elsewhere. The collector retains terminal lane/detail gaps and
   // explicitly reports whether any accessible work remains.
-  const blockers = new Set(["authentication_required", "browser_unavailable"]);
+  const blockers = new Set(["authentication_required", "configuration_required", "browser_unavailable"]);
   if (collection.provider_blocked === true || gaps.some((gap) => blockers.has(String(gap.reason)))) return { ...base, resume: false, reason: "source_gap" };
   const budgetStop = gaps.some((gap) => ["page_budget", "detail_budget", "time_budget"].includes(String(gap.reason)));
   const counts = record(collection.collection);

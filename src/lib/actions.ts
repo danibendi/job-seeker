@@ -39,6 +39,7 @@ import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mu
 import { selectableExecutors } from "@/lib/executor-options";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
+import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
 import { availableJobTransitions, canTransitionJob, isJobDestination, resolveJobDestination } from "@/lib/job-workflow";
 import {
   INTERVIEW_OUTCOMES,
@@ -926,6 +927,26 @@ export async function controlAgentTask(form: FormData) {
     });
   } else throw new Error("Unknown task action");
   revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/operator");
+}
+
+/** Settings → Search: open a hosted LinkedIn sign-in. Returns a message for the card instead of throwing when it cannot start. */
+export async function connectLinkedin(): Promise<{ error?: string }> {
+  await requireAgentControlSession();
+  try {
+    await startLinkedinSignin();
+  } catch (error) {
+    if (error instanceof LinkedinSigninUnavailable) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/settings"); revalidatePath("/");
+  return {};
+}
+
+export async function cancelLinkedinConnect(taskId: string) {
+  await requireAgentControlSession();
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error("Unknown sign-in");
+  await cancelLinkedinSignin(taskId);
+  revalidatePath("/settings"); revalidatePath("/");
 }
 
 export async function resumeWorker(form: FormData) {

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangle, CalendarClock, ChevronRight, FileText, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, FileText, LogIn, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { NeedsYou } from "@/components/needs-you";
 import { RefreshWhenStale } from "@/components/refresh-when-stale";
@@ -8,6 +8,7 @@ import { ReviewNext, type ReviewRow } from "@/components/review-next";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getTodayData } from "@/lib/data";
+import { getLinkedinSignInNeeded } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
@@ -25,7 +26,7 @@ export const dynamic = "force-dynamic";
 const REVIEW_ROWS = 5;
 
 export default async function HomePage() {
-  const data = await getTodayData();
+  const [data, linkedinSignIn] = await Promise.all([getTodayData(), getLinkedinSignInNeeded()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
   const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
   const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
@@ -36,7 +37,7 @@ export default async function HomePage() {
   const { hour } = zonedDateParts(now, data.timeZone);
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: data.timeZone, weekday: "long", day: "numeric", month: "long" }).format(now);
-  const otherNeeds = (reviewNeedsYou ? 1 : 0) + data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0);
+  const otherNeeds = (reviewNeedsYou ? 1 : 0) + data.tailorings.length + data.followUps.length + data.failedRequests.length + (data.recentFailure ? 1 : 0) + (linkedinSignIn ? 1 : 0);
   // Every role still to review goes to the client list, so the next role can join as soon as one is decided.
   const review: ReviewRow[] = data.jobs.map(({ job, company }) => ({
     id: job.id,
@@ -97,6 +98,11 @@ export default async function HomePage() {
           </span>
         </span>
       </div>)}
+      {linkedinSignIn && <Link className="row interactive" href="/settings?tab=search#linkedin">
+        <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><LogIn aria-hidden /></span>
+        <span style={{ minWidth: 0 }}><span className="title truncate">Sign in to LinkedIn again</span><span className="meta truncate">Searches skip LinkedIn until you do</span></span>
+        <ChevronRight className="chev" aria-hidden />
+      </Link>}
       {data.recentFailure && <Link className="row interactive" href="/operator?tab=log">
         <span className="menu-icon" style={{ background: "var(--warn-soft)", color: "var(--warn-ink)" }}><AlertTriangle aria-hidden /></span>
         <span style={{ minWidth: 0 }}><span className="title truncate">{humanize(data.recentFailure.workflow)} failed</span><span className="meta">See what happened</span></span>

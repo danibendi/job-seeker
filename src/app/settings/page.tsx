@@ -6,6 +6,8 @@ import { LocationsForm } from "@/components/settings/locations-form";
 import { ScheduleForm } from "@/components/settings/schedule-form";
 import { TokenField } from "@/components/settings/token-field";
 import { NotificationsTab } from "@/components/settings/notifications-tab";
+import { LinkedinCardView } from "@/components/settings/linkedin-card";
+import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
 import { getSettingsData, isSearchQueued } from "@/lib/data";
@@ -48,11 +50,12 @@ const NOTIFICATION_SWITCHES = [
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; review?: string }> }) {
   const { tab: requested, review: reviewFlash } = await searchParams;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
-  const [{ settings, preferences, target, timeZone }, searchQueued, review, workspace] = await Promise.all([
+  const [{ settings, preferences, target, timeZone }, searchQueued, review, workspace, linkedin] = await Promise.all([
     getSettingsData(),
     tab === "schedule" ? isSearchQueued() : Promise.resolve(false),
     tab === "search" && hasDatabase() ? getSettingsReviewState() : Promise.resolve(null),
     tab === "search" && hasDatabase() ? getWorkspace() : Promise.resolve(null),
+    tab === "search" ? getLinkedinCard() : Promise.resolve(null),
   ]);
 
   return <>
@@ -84,6 +87,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Essential hands-on ML research" />
       <div><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} style={{ minHeight: 64 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
     </SaveForm>
+    {linkedin && <LinkedinCardView card={linkedin} timeZone={timeZone} />}
     </div>}
 
     {tab === "locations" && <LocationsForm locations={settings.locations} workModes={settings.workModes} remote={settings.remote} />}
