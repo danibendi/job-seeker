@@ -500,6 +500,10 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .nw { white-space: nowrap; }
 /* Activity → Searches: one compact row per search, in one card */
 .search-list > * + * { border-top: 1px solid var(--line); }
+/* A link in a row's title that takes a tap anywhere in the row; other links in the row stay on top. */
+.row:has(.row-link), .run-row:has(.row-link) { position: relative; }
+.row-link::after { content: ""; position: absolute; inset: 0; }
+:is(.row, .run-row):has(.row-link) a:not(.row-link) { position: relative; z-index: 1; }
 .srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .show-more { margin-top: 12px; }

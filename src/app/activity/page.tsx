@@ -109,7 +109,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const answer = search.status === "succeeded" && search.result ? requestResponse(search.result) : null;
         return <div className="run-row srow" key={search.id} style={answer ? { alignItems: "start" } : undefined} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
-          <div style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
+          <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
+            {search.failure && <p className="error tiny"><PlaceText text={search.failure} /></p>}
             {answer && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={answer} /></Disclosure>}
           </div>
         </div>;
@@ -124,7 +125,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       </div>
       {data.requests.length ? <div className="card"><div className="list">{data.requests.map(({ request, job }) => <div className="row plain" key={request.id} style={{ alignItems: "start" }}>
         <div style={{ minWidth: 0 }}>
-          <div className="title">{request.text}</div>
+          <div className="title">{data.requestTaskIds[request.id] ? <Link className="link row-link" href={`/operator#task-${data.requestTaskIds[request.id]}`}>{request.text}</Link> : request.text}</div>
           <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {requestLabel(request)}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
           {request.status === "answered" && request.responseMd && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={request.responseMd} /></Disclosure>}
           {request.status === "failed" && !cancelledByOwner(request) && request.errorMd && <p className="error tiny"><PlaceText text={request.errorMd} /></p>}

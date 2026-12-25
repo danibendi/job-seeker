@@ -79,6 +79,8 @@ export type AssistantStatusInput = {
   workerPauses: readonly WorkerPauseRef[];
   runningTasks: readonly RunningTaskRef[];
   waitingRequests: number;
+  /** A search is waiting to start, or was left behind by a worker that stopped. */
+  searchQueued?: boolean;
   lastSuccessfulSearchAt: Date | null;
   schedule: SearchSchedule;
   hasElapsedScheduleOccurrence: boolean;
@@ -649,7 +651,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     };
   }
 
-  const lastPart = input.lastSuccessfulSearchAt
+  const lastPart = input.searchQueued ? "Search queued" : input.lastSuccessfulSearchAt
     ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
     : "No searches yet";
   const next = getNextScheduledSearch(input.schedule, tz, now);

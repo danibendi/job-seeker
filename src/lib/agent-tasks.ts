@@ -1200,6 +1200,8 @@ export async function cancelAgentTask(taskId: string, reason = CANCELLED_BY_ASSI
     if (before) await cancelSigninCleanup(store, before, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
+    // The job seeker's timeline leaves out task bookkeeping, but it says a search was queued, so it also says it was stopped.
+    if (updated.kind === "search") await store.insert(activityLog).values({ actor: "owner", type: "search_cancelled", payload: { task_id: updated.id }, message: "Cancelled a job search." });
     return publicTask(updated);
   });
 }
