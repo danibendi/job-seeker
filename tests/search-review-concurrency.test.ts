@@ -144,6 +144,22 @@ describe.skipIf(!enabled)("search review settings writers on PostgreSQL", () => 
     }
   });
 
+  it("a Schedule save or an Operator limit save and an Apply finish in either order without deadlock", async () => {
+    const scheduleSave = () => db.getDb().transaction((tx) => writer.saveScheduleInTransaction(tx, { enabled: true, frequency: "daily", time: "08:30", days: [], tailorCvSuggestions: false }));
+    let limit = 20;
+    const limitSave = () => db.getDb().transaction((tx) => writer.saveMaxJobsInTransaction(tx, limit += 1));
+    for (const save of [scheduleSave, limitSave]) {
+      for (const order of ["apply-first", "save-first"] as const) {
+        await sql`delete from search_reviews`;
+        await sql`update search_settings set work_modes = ${baseSettings.work_modes} where id = 'owner'`;
+        const id = await insertWhereProposal();
+        const results = await inOrder<unknown>(order === "apply-first" ? [() => apply(id), save] : [save, () => apply(id)]);
+        expect(results.map((result) => result.status), order).toEqual(["fulfilled", "fulfilled"]);
+        expect((await appliedHash(id)).status, order).toBe("applied");
+      }
+    }
+  });
+
   it("Schedule and General saves keep a review's Undo", async () => {
     const id = await insertWhereProposal();
     await apply(id);

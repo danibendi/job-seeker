@@ -5,7 +5,7 @@ import { activityLog, eventsOutbox, notificationPreferences, searchReviews, sear
 import { lockSearchSettings } from "@/lib/search-settings-store";
 import { REVIEW_FIELD_LABELS, ReviewValidationError, applyReviewChanges, reviewableSettings, reviewableToPatch, type ReviewableSettings } from "@/lib/search-review";
 import { UUID_PATTERN, reviewableHash, storedChanges } from "@/lib/search-review-store";
-import type { SearchSettingsValues } from "@/lib/settings";
+import { normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -55,6 +55,26 @@ export async function persistSettings(tx: SettingsTx, patch: Partial<SearchSetti
     await tx.update(weeklyTargets).set(pace).where(gte(weeklyTargets.weekStart, weekStart));
   }
   await emitOwnerEvent(tx, "settings_updated", { settings: merged, time_zone: timeZone, weekly_pace: pace ?? null }, message);
+}
+
+/**
+ * Settings → Schedule: when to search, and CV suggestions. The per-search limit
+ * is set in Operator → Setup, so its stored value is kept. Takes the writer
+ * lock before the settings row, like every other settings write.
+ */
+export async function saveScheduleInTransaction(tx: SettingsTx, input: { enabled: boolean; frequency: string; time: string; days: string[]; tailorCvSuggestions: boolean }) {
+  await lockSettingsWriters(tx);
+  const { schedule: current } = await lockSearchSettings(tx);
+  const schedule = normalizeSchedule({ enabled: input.enabled, frequency: input.frequency, time: input.time, days: input.days, maxJobs: current.maxJobs });
+  if (schedule.enabled && ["weekly", "custom"].includes(schedule.frequency) && !schedule.days.length) throw new Error("Choose at least one day");
+  await persistSettings(tx, { schedule, tailorCvSuggestions: input.tailorCvSuggestions }, undefined, "Updated the search schedule.");
+}
+
+/** Operator → Setup: the public-role limit is stored with the schedule; only the limit changes here. */
+export async function saveMaxJobsInTransaction(tx: SettingsTx, maxJobs: number) {
+  await lockSettingsWriters(tx);
+  const { schedule } = await lockSearchSettings(tx);
+  if (schedule.maxJobs !== maxJobs) await persistSettings(tx, { schedule: { ...schedule, maxJobs } }, undefined, "Updated the public roles saved per search.");
 }
 
 export async function lockSearchReviewRow(tx: SettingsTx, id: string) {

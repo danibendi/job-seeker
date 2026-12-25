@@ -50,10 +50,9 @@ import { driveFileId } from "@/lib/cv-document";
 import { CV_TAILORING_PURPOSE, hasRoleCopy } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { settingsFromRow } from "@/lib/data";
-import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, normalizeSchedule, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
+import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
-import { lockSearchSettings } from "@/lib/search-settings-store";
-import { applySearchReviewInTransaction, emitOwnerEvent, lockSearchReviewRow as lockReview, persistSettings, undoSearchReviewInTransaction } from "@/lib/settings-writer";
+import { applySearchReviewInTransaction, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
 import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers } from "@/lib/search-review";
 import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, storedQuestions } from "@/lib/search-review-store";
 import { getWorkspace, workspaceCandidateLocked } from "@/lib/workspace";
@@ -867,13 +866,8 @@ export async function saveScheduleSettings(form: FormData) {
   const frequency = required(form, "frequency");
   if (!SCHEDULE_FREQUENCIES.some((option) => option.id === frequency)) throw new Error("Invalid frequency");
   const days = form.getAll("days").map(String).filter((day) => WEEKDAYS.some((option) => option.id === day));
-  await getDb().transaction(async (tx) => {
-    // The per-search limit is set in Operator → Setup; keep the stored value.
-    const { schedule: current } = await lockSearchSettings(tx);
-    const schedule = normalizeSchedule({ enabled: form.get("enabled") === "on", frequency, time: required(form, "time"), days, maxJobs: current.maxJobs });
-    if (schedule.enabled && ["weekly", "custom"].includes(schedule.frequency) && !schedule.days.length) throw new Error("Choose at least one day");
-    await persistSettings(tx, { schedule, tailorCvSuggestions: form.get("tailorCvSuggestions") === "on" }, undefined, "Updated the search schedule.");
-  });
+  const input = { enabled: form.get("enabled") === "on", frequency, time: required(form, "time"), days, tailorCvSuggestions: form.get("tailorCvSuggestions") === "on" };
+  await getDb().transaction((tx) => saveScheduleInTransaction(tx, input));
   revalidateSettings();
 }
 
@@ -899,10 +893,10 @@ export async function saveAgentExecution(form: FormData) {
   const execution = { searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) };
   const maxJobs = boundedInt(form, "maxJobs", 1, 100);
   await getDb().transaction(async (tx) => {
+    // Before any row lock, as every settings write does, so this cannot deadlock with a search-review Apply.
+    await lockSettingsWriters(tx);
     await updateAgentExecutionSettings(execution, tx);
-    // The public-role limit is stored with the schedule; only the limit changes here.
-    const { schedule } = await lockSearchSettings(tx);
-    if (schedule.maxJobs !== maxJobs) await persistSettings(tx, { schedule: { ...schedule, maxJobs } }, undefined, "Updated the public roles saved per search.");
+    await saveMaxJobsInTransaction(tx, maxJobs);
   });
   revalidateSettings();
 }
