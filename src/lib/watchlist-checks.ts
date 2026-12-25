@@ -611,6 +611,17 @@ function checkView(row: RankedCheckRow): WatchlistCheckView {
   };
 }
 
+/**
+ * A search that reads Watchlist sites is queued or running now (waiting for a sign-in counts:
+ * it carries on after it). Its roles still to look at are being looked at by that search, not
+ * left for the next one.
+ */
+export async function isWatchlistSearchActive(db: Database = getDb()) {
+  const active = await db.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks)
+    .where(and(eq(agentTasks.kind, "search"), inArray(agentTasks.status, ["queued", "running", "waiting_for_user"])));
+  return active.some(taskUsesWatchlist);
+}
+
 /** Per Watchlist site: its latest check, its two latest good checks, and what the latest good check turned up. */
 export async function getWatchlistChecksBySite(db: Database = getDb()) {
   const ranked = [...await db.execute<RankedCheckRow>(sql`

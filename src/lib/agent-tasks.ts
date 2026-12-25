@@ -111,6 +111,12 @@ function requestStatusUnlessSaved(status: "open" | "in_progress" | "failed") {
 function requestErrorUnlessSaved(error: string | null) {
   return sql`case when ${SAVED_OUTCOME} then null else ${error}::text end`;
 }
+/** Whether the request's result is already saved. No problem is then reported for its task: the owner was told the result is ready. */
+async function outcomeSaved(store: AgentTaskTransaction, requestId: string | null) {
+  if (!requestId) return false;
+  const [saved] = await store.select({ id: requests.id }).from(requests).where(and(eq(requests.id, requestId), SAVED_OUTCOME)).limit(1);
+  return Boolean(saved);
+}
 /** Leaves a published outcome's timestamp alone, so a late lifecycle write cannot make an old result look newest. */
 function requestUpdatedUnlessSaved(now: Date) {
   return sql`case when ${SAVED_OUTCOME} then ${requests.updatedAt} else ${now.toISOString()}::timestamptz end`;
@@ -430,7 +436,7 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
     if (failed) await finishWatchlistForTask(tx, task, now);
-    if (failed) await queueFailedTaskNotification(tx, task, "The worker stopped responding before it finished.");
+    if (failed && !(await outcomeSaved(tx, task.requestId))) await queueFailedTaskNotification(tx, task, "The worker stopped responding before it finished.");
     await endSigninForTask(tx, task, "failed", now);
   }
 }
@@ -660,7 +666,7 @@ export async function decideAgentTaskClaim(input: ClaimInput, tx?: AgentTaskTran
         if (candidate!.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), errorMd: requestErrorUnlessSaved(message), updatedAt: requestUpdatedUnlessSaved(now) })
           .where(eq(requests.id, candidate!.requestId));
         await emitTaskEvent(store, "system", "agent_task_waiting_for_user", { task_id: candidate!.id, kind: candidate!.kind }, message);
-        await queueWaitingTaskNotification(store, candidate!, message, false);
+        if (!(await outcomeSaved(store, candidate!.requestId))) await queueWaitingTaskNotification(store, candidate!, message, false);
       };
       try {
         // Receipts are always verified here; the LinkedIn spend ceiling applies
@@ -1061,7 +1067,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
         total_sessions: recovery.totalSessions,
       } } : {}),
     }, retry ? `Queued ${updated.kind.replaceAll("_", " ")} task for another attempt.` : `${updated.kind.replaceAll("_", " ")} task failed.`);
-    if (!retry) await queueFailedTaskNotification(store, updated, error);
+    if (!retry && !(await outcomeSaved(store, updated.requestId))) await queueFailedTaskNotification(store, updated, error);
     return publicTask(updated);
   });
 }
@@ -1099,7 +1105,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       await queuePausedWorkerNotification(store, { workerId: grant.workerId, reason: options.pauseWorker, pausedAt: now });
     } else {
       const { message } = mergedCheckpoint as Record<string, unknown>;
-      await queueWaitingTaskNotification(store, updated, typeof message === "string" ? message : "", hasAuthenticationStop(mergedCheckpoint));
+      if (!(await outcomeSaved(store, updated.requestId))) await queueWaitingTaskNotification(store, updated, typeof message === "string" ? message : "", hasAuthenticationStop(mergedCheckpoint));
     }
     return publicTask(updated);
   });

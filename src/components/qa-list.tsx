@@ -21,9 +21,11 @@ export function QaList({
   interruptedRequestIds?: readonly string[];
   requestWaitReasons?: Readonly<Record<string, string>>;
 }) {
-  if (!requests.length) return null;
+  // Mounted even with no questions, so an answer link to one that is gone still loses its parameter.
+  if (!requests.length) return <AnswerFocus />;
   const interrupted = new Set(interruptedRequestIds);
-  return <div className="qa">{requests.slice(0, limit).map((request) => {
+  // Older questions are on the page but hidden, so an answer's notification can still show the one it names.
+  return <div className="qa">{requests.map((request, index) => {
     const statusText = assistantStatus
       ? roleQuestionStatusLabel(request, assistantStatus, interrupted, requestWaitReasons)
       : cancelledByOwner(request)
@@ -35,7 +37,7 @@ export function QaList({
           : request.status === "in_progress" && !interrupted.has(request.id)
             ? "An agent is working on it"
             : "Waiting for an agent";
-    return <div className="qa-item" key={request.id} id={answerEntryId(request.id)}>
+    return <div className="qa-item" key={request.id} id={answerEntryId(request.id)} hidden={index >= limit}>
       {request.status === "answered" && request.responseMd
         ? <Disclosure quiet title={<span className="qa-q">{request.text}</span>} meta={formatShortDate(request.answeredAt ?? request.createdAt)}><Markdown className="compact" content={request.responseMd} /></Disclosure>
         : <><div className="qa-q">{request.text}</div><div className="qa-status">{statusText}</div></>}

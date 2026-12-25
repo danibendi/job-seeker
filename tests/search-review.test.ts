@@ -185,6 +185,43 @@ describe("search review proposals", () => {
     });
   });
 
+  describe("a changed free text", () => {
+    const notes = (current: string | null, proposed: string | null) => describeReviewChange({ field: "notesMd", current, proposed });
+    const kept = "Prefer teams that publish their design system.\nNo agencies.";
+
+    it("shows lines added after an unchanged paragraph as added, with nothing removed", () => {
+      expect(notes(kept, `${kept}\n\nAvoid roles with weekend on-call.\nHybrid is fine.`)).toEqual({ kind: "lines", blocks: [
+        { text: kept, tone: "keep" },
+        { text: "Avoid roles with weekend on-call.\nHybrid is fine.", tone: "add" },
+      ] });
+    });
+
+    it("shows trailing lines taken out as removed", () => {
+      expect(notes(`${kept}\nAvoid roles with weekend on-call.  `, `${kept}   \n`)).toEqual({ kind: "lines", blocks: [
+        { text: kept, tone: "keep" },
+        { text: "Avoid roles with weekend on-call.", tone: "drop" },
+      ] });
+    });
+
+    it("shows a change in the middle between the lines that stay", () => {
+      expect(notes("First line.\nOld middle.\nLast line.", "First line.\nNew middle.\nAnother new line.\nLast line.")).toEqual({ kind: "lines", blocks: [
+        { text: "First line.", tone: "keep" },
+        { text: "Old middle.", tone: "drop" },
+        { text: "New middle.\nAnother new line.", tone: "add" },
+        { text: "Last line.", tone: "keep" },
+      ] });
+    });
+
+    it("shows both texts whole when no line is kept", () => {
+      expect(notes("Only remote roles.\n", "Hybrid roles in town are fine.\n")).toEqual({ kind: "text", from: "Only remote roles.\n", to: "Hybrid roles in town are fine.\n" });
+    });
+
+    it("keeps the old text over No additional preferences when the text is cleared", () => {
+      expect(notes(kept, null)).toEqual({ kind: "text", from: kept, to: null });
+      expect(notes(kept, "")).toEqual({ kind: "text", from: kept, to: "" });
+    });
+  });
+
   it("shows a reordered list as before and after instead of unchanged chips", () => {
     const [change] = buildReviewChanges(settings, [{ field: "targetRoles", value: ["Principal Service Designer", "Design Program Manager"], reason: "Order of priority." }]);
     expect(describeReviewChange(change)).toEqual({ kind: "text", from: "Design Program Manager, Principal Service Designer", to: "Principal Service Designer, Design Program Manager" });

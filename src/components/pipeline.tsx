@@ -69,16 +69,18 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
     if (!scroller || !active) return;
     const box = scroller.getBoundingClientRect();
     const tab = active.getBoundingClientRect();
-    if (tab.left >= box.left && tab.right <= box.right) return;
-    // The strip settles with some tab at its left edge and springs back from a smaller nudge,
+    // Tabs settle this far in from the strip's edges (its scroll-padding), where nothing fades.
+    const gutter = parseFloat(getComputedStyle(scroller).scrollPaddingLeft) || 0;
+    if (tab.left >= box.left + gutter - 0.5 && tab.right <= box.right - gutter + 0.5) return;
+    // The strip settles with some tab at its left gutter and springs back from a smaller nudge,
     // so go to the nearest such resting place that shows the whole tab.
     const startOf = (item: Element) => scroller.scrollLeft + item.getBoundingClientRect().left - box.left;
     const end = scroller.scrollWidth - scroller.clientWidth;
     const start = startOf(active);
-    const rests = [...scroller.querySelectorAll('[role="tab"]')].map((item) => Math.min(startOf(item), end))
-      .filter((rest) => rest <= start && start + tab.width <= rest + scroller.clientWidth);
+    const rests = [...scroller.querySelectorAll('[role="tab"]')].map((item) => Math.max(0, Math.min(startOf(item) - gutter, end)))
+      .filter((rest) => rest + gutter <= start + 0.5 && start + tab.width <= rest + scroller.clientWidth - gutter + 0.5);
     const from = scroller.scrollLeft;
-    scroller.scrollLeft = rests.length ? rests.reduce((best, rest) => Math.abs(rest - from) < Math.abs(best - from) ? rest : best) : Math.min(start, end);
+    scroller.scrollLeft = rests.length ? rests.reduce((best, rest) => Math.abs(rest - from) < Math.abs(best - from) ? rest : best) : Math.max(0, Math.min(start - gutter, end));
   }, [stage, view]);
 
   const filtered = useMemo(() => {

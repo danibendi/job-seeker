@@ -62,7 +62,9 @@ export function nextSearchLabel(schedule: SearchSchedule, now: Date, timeZone: s
 
 /**
  * When a site checked successfully at `lastGood` is checked next: the first
- * scheduled search on or after its due date, or the due date itself without a schedule.
+ * scheduled search on or after its due date. Without a schedule only a search
+ * checks it, so a later due date reads "at a search from tomorrow": a bare
+ * "tomorrow" left a tester unsure whether a check would happen without one.
  */
 export function nextCheckLabel(lastGood: Date, cadence: WatchlistCadence, schedule: SearchSchedule, now: Date, timeZone: string) {
   const tz = zone(timeZone);
@@ -70,7 +72,7 @@ export function nextCheckLabel(lastGood: Date, cadence: WatchlistCadence, schedu
   const dueStart = resolveScheduledInstant(dueDate, "00:00", tz);
   if (dueStart.getTime() <= now.getTime()) return nextSearchLabel(schedule, now, tz);
   const next = getNextScheduledSearch(schedule, tz, new Date(dueStart.getTime() - 1));
-  return next ? relativeDay(next.dueAt, now, tz) : relativeLocalDate(dueDate, now, tz);
+  return next ? relativeDay(next.dueAt, now, tz) : `at a search from ${relativeLocalDate(dueDate, now, tz)}`;
 }
 
 export type WatchlistCheckView = {
@@ -103,6 +105,8 @@ export type WatchlistRowInput = {
   pending: number;
   linkedIn: boolean;
   enabled: boolean;
+  /** A search that reads Watchlist sites is queued or running now. */
+  searching: boolean;
   assistantLabel: string;
   schedule: SearchSchedule;
   timeZone: string;
@@ -139,9 +143,9 @@ function checkedWhen(check: WatchlistCheckView, now: Date, timeZone: string) {
 
 function coverageText(check: WatchlistCheckView | null, assistantLabel: string) {
   if (!check) return null;
-  // A list read only in part is not called a full list, and says what was missed.
+  // Only a list read whole says "Read in full" (a statement: "Full list of …" was tapped as a link); one read in part says what was missed.
   if (check.method === "full_list") return check.complete
-    ? `Full list of ${plural(check.openCount ?? 0, "open role")}`
+    ? `Read in full · ${plural(check.openCount ?? 0, "open role")}`
     : `${plural(check.openCount ?? 0, "open role")} read${check.error ? ` · ${check.error}` : ""}`;
   return `Read by ${assistantLabel} · may miss roles`;
 }
@@ -154,13 +158,14 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
     if (input.linkedIn && !input.legacy.checkedAt) return { kind: "legacy", meta: "skipped · LinkedIn has its own search", findingsMd: null, emptyText: "Searches skip LinkedIn links here: LinkedIn has its own search." };
     return {
       kind: "legacy",
-      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : "not checked yet",
+      // A site just added is checked by the next search, not from its row; "not checked yet" sent a tester looking for a way to check it.
+      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : input.enabled ? "waits for the next search" : "not checked yet",
       findingsMd: input.legacy.findingsMd,
     };
   }
 
   const pending = input.pending > 0
-    ? `${input.pending} still to look at${input.enabled ? ` · ${assistantLabel} continues ${nextSearchLabel(input.schedule, now, timeZone)}` : ""}`
+    ? `${input.pending} still to look at${input.enabled ? ` · ${assistantLabel} ${input.searching ? "is searching now" : `continues ${nextSearchLabel(input.schedule, now, timeZone)}`}` : ""}`
     : null;
 
   if (latest.outcome !== "checked") {

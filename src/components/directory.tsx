@@ -12,6 +12,37 @@ import { Input, Select, Textarea } from "@/components/ui/input";
 import { revealWhenRendered, watchlistRowId, watchlistTabAfterAdd } from "@/components/reveal-row";
 import { AGENCY_STATUS_LABELS, SOURCE_KIND_LABELS } from "@/lib/directory-labels";
 
+/** A link typed without a scheme, such as job-boards.example.com/team, gets https:// in front. */
+export function withScheme(value: string) {
+  const link = value.trim();
+  return !link || /^[a-z][a-z0-9+.-]*:\/\//i.test(link) ? value : `https://${link}`;
+}
+
+/**
+ * The link fields are type="url", which the browser refuses without a scheme ("Please enter a URL").
+ * Completing the link when the field is left, and on Enter before the browser checks the form, lets
+ * the person see the full address before it is saved.
+ */
+function fillScheme(input: HTMLInputElement) {
+  const link = withScheme(input.value);
+  if (link !== input.value) input.value = link;
+}
+const completeLink = {
+  onBlur: (event: React.FocusEvent<HTMLInputElement>) => fillScheme(event.currentTarget),
+  onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => { if (event.key === "Enter") fillScheme(event.currentTarget); },
+  // The form sent with the field still in focus (a tap on the button does not always take focus out of
+  // it): the browser has refused the link as typed, so complete it and send the form again.
+  onInvalid: (event: React.FormEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    if (withScheme(input.value) === input.value) return;
+    fillScheme(input);
+    if (!input.validity.valid) return;
+    event.preventDefault();
+    const form = input.form;
+    window.setTimeout(() => form?.requestSubmit(), 0);
+  },
+};
+
 export function AddAgency() {
   const [open, setOpen] = useState(false);
   return <>
@@ -20,7 +51,7 @@ export function AddAgency() {
       <SaveForm action={addAgency} label="Add agency" pendingLabel="Adding…" className="field-group" onSaved={() => setOpen(false)}>
         <div className="field-grid">
           <div className="wide"><label className="label" htmlFor="agency-name">Name</label><Input id="agency-name" name="name" required maxLength={240} /></div>
-          <div><label className="label" htmlFor="agency-website">Website <span className="opt">optional</span></label><Input id="agency-website" name="website" type="url" inputMode="url" placeholder="https://" /></div>
+          <div><label className="label" htmlFor="agency-website">Website <span className="opt">optional</span></label><Input id="agency-website" name="website" type="url" inputMode="url" placeholder="https://" {...completeLink} /></div>
           <div><label className="label" htmlFor="agency-status">Status</label><Select id="agency-status" name="status" defaultValue="not_contacted">{Object.entries(AGENCY_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select></div>
           <div><label className="label" htmlFor="agency-contact">Contact <span className="opt">optional</span></label><Input id="agency-contact" name="contactName" placeholder="Name" /></div>
           <div><label className="label" htmlFor="agency-contact-role">Their role <span className="opt">optional</span></label><Input id="agency-contact-role" name="contactRole" /></div>
@@ -58,7 +89,7 @@ export function AddSource({ kind }: { kind: keyof typeof SOURCE_KIND_LABELS }) {
       <SaveForm action={addWatchlistSource} label="Add source" pendingLabel="Adding…" className="field-group" onSaved={onSaved}>
         <div className="field-grid">
           <div className="wide"><label className="label" htmlFor="source-label">Name</label><Input id="source-label" name="label" required maxLength={240} placeholder="Northwind careers" /></div>
-          <div className="wide"><label className="label" htmlFor="source-url">Link</label><Input id="source-url" name="url" type="url" inputMode="url" required placeholder="https://" /></div>
+          <div className="wide"><label className="label" htmlFor="source-url">Link</label><Input id="source-url" name="url" type="url" inputMode="url" required placeholder="https://" {...completeLink} /></div>
           <div><label className="label" htmlFor="source-kind">Type</label><Select id="source-kind" name="kind" defaultValue={kind}>{Object.entries(SOURCE_KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select></div>
           <div><label className="label" htmlFor="source-cadence">Check</label><Select id="source-cadence" name="cadence" defaultValue="daily"><option value="daily">Daily</option><option value="weekly">Weekly</option></Select></div>
         </div>
