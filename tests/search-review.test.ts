@@ -216,6 +216,16 @@ describe("search review proposals", () => {
       expect(notes("Only remote roles.\n", "Hybrid roles in town are fine.\n")).toEqual({ kind: "text", from: "Only remote roles.\n", to: "Hybrid roles in town are fine.\n" });
     });
 
+    it("shows both texts whole when they differ only in spacing, with no line marked as going or added", () => {
+      const spaced: Array<[string, string]> = [
+        ["First line.\r\nLast line.", "First line.\nLast line."],
+        ["First line.  \nLast line.", "First line.\nLast line."],
+        ["First line.\nLast line.", "First line.\n\nLast line."],
+        ["First line.\nLast line.", "First line.\nLast line.\n"],
+      ];
+      for (const [from, to] of spaced) expect(notes(from, to)).toEqual({ kind: "text", from, to });
+    });
+
     it("keeps the old text over No additional preferences when the text is cleared", () => {
       expect(notes(kept, null)).toEqual({ kind: "text", from: kept, to: null });
       expect(notes(kept, "")).toEqual({ kind: "text", from: kept, to: "" });
