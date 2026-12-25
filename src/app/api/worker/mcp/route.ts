@@ -15,6 +15,7 @@ import { linkedinIngestBatchSchema } from "@/lib/linkedin-ingestion";
 import { linkedinScanDetailsSchema, linkedinScanPageSchema, linkedinScanPlanSchema, linkedinScanStopSchema } from "@/lib/linkedin-scan-contract";
 import { getOrCreateLinkedinScanState, recordLinkedinScanDetails, recordLinkedinScanPage, recordLinkedinScanStop } from "@/lib/linkedin-scan";
 import { ingestLinkedinBatch, lookupLinkedinJobs } from "@/lib/linkedin-store";
+import { scheduleNotificationDispatch } from "@/lib/notifications";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -80,7 +81,12 @@ async function authorized(request: Request) {
       server.registerTool("record_linkedin_scan_details", { description: "Acknowledge pending detail IDs from the named track after durable full snapshots exist. The server clears each ID across every compatible fresh/backfill run so older task backlogs are not lost.", inputSchema: linkedinScanDetailsSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => result(await withTask(input, principal, (task, tx) => recordLinkedinScanDetails(task, input, tx))));
       server.registerTool("record_linkedin_scan_stop", { description: "Record a bounded source, authentication, pagination, unavailable-detail, or resource stop without advancing its durable page frontier. Include detail_job_id when full evidence is unavailable so it remains an explicit gap without being fetched again. When an incomplete page was durably ingested, include its pending detail IDs so they remain in the compatible backlog.", inputSchema: linkedinScanStopSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => result(await withTask(input, principal, (task, tx) => recordLinkedinScanStop(task, input, tx))));
       server.registerTool("save_job", { description: "Save an eligible public-web job with both a current worker attestation and the matching server receipt from verify_public_source. Missing, stale, non-200, identity-mismatched, soft-closed or expired evidence is refused. LinkedIn requires separate evaluation.", inputSchema: taskIdentitySchema.extend({ job: publicDiscoveredJobSchema }) }, async (input) => result(await withTask(input, principal, (task, tx) => saveDiscoveredJob(task, input.job, tx))));
-      server.registerTool("save_cv_tailoring", { description: "Save this CV tailoring attempt's proposal before completing the task. Each change quotes current wording copied exactly from the supplied CV, found once and not overlapping another change; a change that does not match is refused. Send no changes with a reason when nothing is worth changing. Resending the same content is safe.", inputSchema: cvTailoringSaveSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => result(await withTask(input, principal, (task, tx) => saveCvTailoring(task, input, tx))));
+      server.registerTool("save_cv_tailoring", { description: "Save this CV tailoring attempt's proposal before completing the task. Each change quotes current wording copied exactly from the supplied CV, found once and not overlapping another change; a change that does not match is refused. Send no changes with a reason when nothing is worth changing. Resending the same content is safe.", inputSchema: cvTailoringSaveSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => {
+        const saved = await withTask(input, principal, (task, tx) => saveCvTailoring(task, input, tx));
+        // The app, not the worker, tells the owner about the proposal.
+        scheduleNotificationDispatch();
+        return result(saved);
+      });
       server.registerTool("complete_linkedin_evaluation", { description: "Atomically record one policy-fenced structured evaluation and, when promoted, its evidence-bound Job Seeker job.", inputSchema: taskIdentitySchema.extend({ status: z.enum(["promoted", "rejected", "needs_review"]), reason: z.string().min(1).max(10_000), policy_hash: z.string().length(64), evaluation: linkedinEvaluationSchema, job: discoveredJobSchema.optional() }) }, async (input) => result(await withTask(input, principal, (task, tx) => finishLinkedinEvaluation(task, input, tx))));
     }, { serverInfo: { name: "compass-task", version: "1.0.0" }, ...toolInputLimit });
     return await handler(bounded);
