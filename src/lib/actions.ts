@@ -59,6 +59,7 @@ import { normalizeWorkspaceInput, WORKSPACE_ID } from "@/lib/workspace-values";
 import { makeDedupeKey, slugify } from "@/lib/format";
 import { readDecisionReceipt, signDecisionReceipt } from "@/lib/decision-receipt";
 import { applyPromptOpen, type DecisionReceipt, type DecisionResult } from "@/lib/review";
+import { historyClock } from "@/lib/history-clock";
 import { companyDisplayName, companyDisplayNameFitsStorage, companySlugCandidates, normalizeCompanyIdentity } from "@/lib/company-identity";
 
 async function requireAgentControlSession() {
@@ -363,7 +364,7 @@ export async function bringBackJob(form: FormData) {
     if (!isPostingMoved(current)) throw new Error("This role was not moved by a posting check");
     const [move] = await tx.select().from(jobStatusHistory).where(and(eq(jobStatusHistory.jobId, jobId), eq(jobStatusHistory.toStatus, "archived"), eq(jobStatusHistory.actor, "system"))).orderBy(desc(jobStatusHistory.createdAt)).limit(1);
     const restored = move?.fromStatus === "to_apply" ? "to_apply" as const : "sourced" as const;
-    const now = new Date();
+    const now = await historyClock(tx, jobId);
     // As with undo: put it back in the bucket it came from (to review, or saved for later).
     const triage = move?.fromTriaged == null ? {} : { triagedAt: move.fromTriaged ? current.triagedAt ?? now : null };
     await tx.update(jobs).set({ status: restored, statusChangedAt: now, postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now, ...triage }).where(eq(jobs.id, jobId));
