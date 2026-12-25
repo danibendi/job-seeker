@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { QaList } from '@/components/qa-list';
-import { answerHref, revealAnswer } from '@/lib/answer-link';
+import { answerHref, revealAnswer, revealAnswerNextFrame } from '@/lib/answer-link';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 // A tap on an answer's notification opens the role's page at that answer, opened (DEV-121).
@@ -54,6 +54,28 @@ describe('the address of an answer', () => {
     expect(revealAnswer(win, doc)).toBe(false);
     expect(scrolled).toEqual([]);
     expect(replaced).toEqual(['/jobs/j1']);
+  });
+
+  it('waits one frame before touching the address, so Next.js has taken over replaceState on a fresh load', () => {
+    const details = { open: false };
+    const { win, doc, replaced, scrolled } = page('https://app.example/jobs/j1?answer=r1', { 'answer-r1': { top: 2400, details } });
+    const frames: Array<() => void> = [];
+    const cancelled: number[] = [];
+    const framed = Object.assign(win, {
+      requestAnimationFrame: (run: () => void) => frames.push(run),
+      cancelAnimationFrame: (frame: number) => { cancelled.push(frame); },
+    });
+    const callOff = revealAnswerNextFrame(framed, doc);
+    expect(frames).toHaveLength(1);
+    expect(replaced).toEqual([]);
+    expect(scrolled).toEqual([]);
+    expect(details.open).toBe(false);
+    frames[0]();
+    expect(replaced).toEqual(['/jobs/j1']);
+    expect(scrolled).toEqual([1000 + 2400 - 60 - 12]);
+    expect(details.open).toBe(true);
+    callOff();
+    expect(cancelled).toEqual([1]);
   });
 
   it('gives every question on a role page the id its address points to, with answers closed', () => {

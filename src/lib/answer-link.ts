@@ -40,3 +40,17 @@ export function revealAnswer(win: Win, doc: Doc) {
   win.scrollTo(0, Math.max(0, Math.round(entry.getBoundingClientRect().top + win.scrollY - barHeight - GAP_BELOW_APP_BAR)));
   return true;
 }
+
+type FrameWin = Win & Pick<Window, "requestAnimationFrame" | "cancelAnimationFrame">;
+
+/**
+ * Reveals the answer one frame after the page mounts, and returns how to call that off.
+ * On a fresh page load, which is how a notification opens the page, a component's effect
+ * runs before Next.js has patched replaceState. The browser's own replaceState would drop
+ * the state Next keeps on the history entry, so a later Back would change the address but
+ * not the page, and would leave Next's copy of the address with the parameter still in it.
+ */
+export function revealAnswerNextFrame(win: FrameWin, doc: Doc) {
+  const frame = win.requestAnimationFrame(() => { revealAnswer(win, doc); });
+  return () => win.cancelAnimationFrame(frame);
+}
