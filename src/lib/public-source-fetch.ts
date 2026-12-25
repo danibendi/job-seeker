@@ -304,14 +304,15 @@ function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+type AshbyPosting = { title: string; organization: string | null; locationName: string | null; descriptionHtml: string; open: boolean };
+
 /**
  * Ashby draws its job pages in the browser. The HTML its server sends carries the
- * posting in a window.__appData data block rather than as visible text, so for an
- * Ashby job page that block, from the same direct fetch, is inspected as the
- * vacancy. Only a listed posting whose deadline has not passed gets an apply
- * signal; anything else is left to fail the usual checks.
+ * posting in a window.__appData data block rather than as visible text. This reads
+ * that block from a direct fetch: the posting the address names, and whether it is
+ * listed with its deadline not passed. Null when the page carries no such posting.
  */
-export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now = new Date()) {
+function ashbyPosting(html: string, pageUrl: URL | null, now: Date): AshbyPosting | null {
   // The data block is the script's own assignment, not any text that mentions it.
   const assignment = /<script\b[^>]*>\s*window\.__appData\s*=\s*\{/.exec(html);
   if (!assignment) return null;
@@ -328,13 +329,29 @@ export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now =
   const deadlinePassed = deadline !== null && (/^\d{4}-\d{2}-\d{2}$/.test(deadline)
     ? deadline < now.toISOString().slice(0, 10)
     : !(Date.parse(deadline) > now.getTime()));
-  const open = posting.isListed === true && !deadlinePassed;
+  return {
+    title: posting.title,
+    organization: typeof organization.name === "string" ? organization.name : null,
+    locationName: typeof posting.locationName === "string" ? posting.locationName : null,
+    descriptionHtml: posting.descriptionHtml,
+    open: posting.isListed === true && !deadlinePassed,
+  };
+}
+
+/**
+ * For an Ashby job page, the posting from its data block is inspected as the
+ * vacancy. Only a listed posting whose deadline has not passed gets an apply
+ * signal; anything else is left to fail the usual checks.
+ */
+export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now = new Date()) {
+  const posting = ashbyPosting(html, pageUrl, now);
+  if (!posting) return null;
   return [
     `<h1>${escapeHtml(posting.title)}</h1>`,
-    typeof organization.name === "string" ? `<p>${escapeHtml(organization.name)}</p>` : "",
-    typeof posting.locationName === "string" ? `<p>${escapeHtml(posting.locationName)}</p>` : "",
+    posting.organization !== null ? `<p>${escapeHtml(posting.organization)}</p>` : "",
+    posting.locationName !== null ? `<p>${escapeHtml(posting.locationName)}</p>` : "",
     posting.descriptionHtml,
-    open ? "<p><a href=\"#application\">Apply for this job</a></p>" : "<p>This job is no longer accepting applications</p>",
+    posting.open ? "<p><a href=\"#application\">Apply for this job</a></p>" : "<p>This job is no longer accepting applications</p>",
   ].join("\n");
 }
 
@@ -376,7 +393,8 @@ export async function verifyPublicSource(input: {
 }
 
 export type PostingCheckOutcome = "open" | "closed" | "unknown";
-export type PostingPage = { status: number; contentType: string; html: string; redirected: boolean };
+/** `url` is the address the fetch ended on; it lets an Ashby job page be read from its data block. */
+export type PostingPage = { status: number; contentType: string; html: string; redirected: boolean; url?: URL | null };
 
 /** Words that mark a bot wall, sign-in or consent page when they are its title or main heading. */
 const REFUSAL_PAGE = /\b(?:access denied|forbidden|captcha|are you (?:a )?human|verify you are (?:a )?human|verifying you are human|just a moment|checking your browser|security check|enable javascript|unusual traffic|request (?:was )?blocked|attention required|sign in|log in|login|rate limit(?:ed)?|too many requests|cookies?|consent|privacy (?:settings|preferences|choices))\b/i;
@@ -496,12 +514,22 @@ function looksLikeJobListing(html: string) {
  * (refusals, challenge, consent or sign-in pages, language or country pickers,
  * empty app shells, errors, a page without the title and without a redirect) is
  * "unknown" and leaves the role where it is.
+ *
+ * An Ashby job page shows no text until its script runs, so the posting in its
+ * data block is judged instead, by the same rule that let the role be saved:
+ * listed with its deadline not passed is open (when it still carries the role's
+ * title), unlisted or past its deadline is closed.
  */
-export function classifyPostingPage(page: PostingPage, expectedTitle: string): PostingCheckOutcome {
+export function classifyPostingPage(page: PostingPage, expectedTitle: string, now = new Date()): PostingCheckOutcome {
   if (page.status === 404 || page.status === 410) return "closed";
   if (page.status !== 200 || !new Set(["text/html", "application/xhtml+xml"]).has(page.contentType)) return "unknown";
   const title = unicodeText(expectedTitle);
   if (!title) return "unknown";
+  const ashby = page.url && isAshbyJobPage(page.url) ? ashbyPosting(page.html, page.url, now) : null;
+  if (ashby) {
+    if (!ashby.open) return "closed";
+    return ` ${unicodeText(ashby.title)} `.includes(` ${title} `) ? "open" : "unknown";
+  }
   const blocks = visibleBlocks(page.html);
   const visible = blocks.join(" ");
   const notice = visibleBlocks(vacancyContent(page.html)).some((block) => isClosureNotice(block, title));
@@ -523,7 +551,7 @@ export function classifyPostingPage(page: PostingPage, expectedTitle: string): P
 export async function checkPostingStillOpen(input: { url: string; expectedTitle: string; timeoutMs?: number }): Promise<PostingCheckOutcome> {
   try {
     const fetched = await fetchPinnedHtml(publicHttpsUrl(input.url), Date.now() + Math.min(input.timeoutMs ?? FETCH_DEADLINE_MS, FETCH_DEADLINE_MS));
-    return classifyPostingPage({ status: fetched.status, contentType: fetched.contentType, html: fetched.body.toString("utf8"), redirected: fetched.redirected }, input.expectedTitle);
+    return classifyPostingPage({ status: fetched.status, contentType: fetched.contentType, html: fetched.body.toString("utf8"), redirected: fetched.redirected, url: fetched.finalUrl }, input.expectedTitle);
   } catch {
     // Refused, unreachable, too large, another host, or a URL this fetch never follows.
     return "unknown";

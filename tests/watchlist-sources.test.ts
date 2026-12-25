@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ashbyPostingHtml, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
+import { ashbyPostingHtml, classifyPostingPage, inspectStaticVacancyHtml } from "../src/lib/public-source-fetch";
 import { assistantRoleId, comparableTitle, companyMatchesSite, titleOnlyRoleId, isLinkedInUrl, jobBoardFromHtml, jobBoardFromUrl, jobBoardsFromHtml, JobListFormatError, listCoverageGap, MAX_BOARDS_PER_PAGE, MAX_LISTED_ROLES, parseJobList } from "../src/lib/watchlist-sources";
 
 describe("full-list sites are recognised by address", () => {
@@ -151,5 +151,26 @@ describe("Ashby job pages", () => {
     // The posting must be the one the address names.
     expect(ashbyPostingHtml(page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description }), new URL("https://jobs.ashbyhq.com/northwind/other"), now)).toBeNull();
     expect(ashbyPostingHtml("<html>No data</html>")).toBeNull();
+  });
+
+  it("re-checks a saved Ashby role from the same data block, so a listed posting is seen open", () => {
+    const now = new Date("2026-12-02T18:00:00Z");
+    const check = (posting: Record<string, unknown>, at = url, title = "Design Operations Lead") =>
+      classifyPostingPage({ status: 200, contentType: "text/html", html: page({ descriptionHtml: description, ...posting }), redirected: false, url: at }, title, now);
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: null })).toBe("open");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-02" })).toBe("open");
+    // Unlisted or past its deadline: the posting this address names takes no applications.
+    expect(check({ title: "Design Operations Lead", isListed: false })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2020-01-01" })).toBe("closed");
+    expect(check({ title: "Design Operations Lead", isListed: true, applicationDeadline: "2026-12-02T09:00:00Z" })).toBe("closed");
+    // A listed posting that no longer carries the saved title, another posting's
+    // data, or a page without the data block proves nothing: the role stays.
+    expect(check({ title: "Brand Designer", isListed: true })).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: false }, new URL("https://jobs.ashbyhq.com/northwind/other"))).toBe("unknown");
+    expect(classifyPostingPage({ status: 200, contentType: "text/html", html: "<html><body><div id=\"root\"></div></body></html>", redirected: false, url }, "Design Operations Lead", now)).toBe("unknown");
+    // Without the address, or on another host, the raw page is judged as before.
+    expect(classifyPostingPage({ status: 200, contentType: "text/html", html: page({ title: "Design Operations Lead", isListed: true, descriptionHtml: description }), redirected: false }, "Design Operations Lead", now)).toBe("unknown");
+    expect(check({ title: "Design Operations Lead", isListed: true }, new URL("https://careers.example/northwind/0d9c"))).toBe("unknown");
+    expect(classifyPostingPage({ status: 404, contentType: "text/html", html: "", redirected: false, url }, "Design Operations Lead", now)).toBe("closed");
   });
 });
