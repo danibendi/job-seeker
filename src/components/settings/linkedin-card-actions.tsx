@@ -50,10 +50,17 @@ const HOLD_AFTER_SUCCESS_MS = FOLLOW_UP_MS[FOLLOW_UP_MS.length - 1] + 1_000;
 function usePendingUntilCardChanges() {
   const [pending, setPending] = useState(false);
   const timer = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    };
   }, []);
   const holdAfterSuccess = useCallback(() => {
+    // The card can change, and take the button away, while the action is still answering: nothing is left to hold.
+    if (!mounted.current) return;
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => { timer.current = null; setPending(false); }, HOLD_AFTER_SUCCESS_MS);
   }, []);
