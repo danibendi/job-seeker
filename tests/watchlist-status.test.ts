@@ -15,7 +15,7 @@ function check(overrides: Partial<WatchlistCheckView>): WatchlistCheckView {
 function row(overrides: Partial<WatchlistRowInput>): WatchlistRowInput {
   return {
     cadence: "daily", url: "https://careers.northwind.example", latest: null, latestGood: null, previousGood: null, goodChecks: 0,
-    legacy: { checkedAt: null, findingsMd: null }, saved: [], notFit: 0, pending: 0, linkedIn: false, enabled: true,
+    legacy: { checkedAt: null, findingsMd: null }, saved: [], notFit: 0, pending: 0, linkedIn: false, enabled: true, searching: false,
     assistantLabel: "Orbit", schedule: OFF, timeZone: TZ, now: NOW, ...overrides,
   };
 }
@@ -56,6 +56,12 @@ describe("the report in each Watchlist row", () => {
     const latest = check({ openCount: 64, newCount: 64 });
     const view = watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, saved: [{ roleId: "r1", jobId: "j1", title: "A" }, { roleId: "r2", jobId: "j2", title: "B" }], notFit: 50, pending: 12 }));
     expect(view).toMatchObject({ meta: { text: "first check today · 2 saved" }, headline: { text: "First check: all 64 are new" }, pending: "12 still to look at · Orbit continues at the next search" });
+  });
+
+  it("says the assistant is at it while a search is queued or running", () => {
+    const latest = check({ openCount: 4, newCount: 4 });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, searching: true }))).toMatchObject({ pending: "2 still to look at · Orbit is searching now" });
+    expect(watchlistRowView(row({ latest, latestGood: latest, goodChecks: 1, pending: 2, searching: true, enabled: false }))).toMatchObject({ pending: "2 still to look at" });
   });
 
   it("marks a site the assistant read as possibly incomplete and shows its note", () => {

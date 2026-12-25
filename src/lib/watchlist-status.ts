@@ -103,6 +103,8 @@ export type WatchlistRowInput = {
   pending: number;
   linkedIn: boolean;
   enabled: boolean;
+  /** A search that reads Watchlist sites is queued or running now. */
+  searching: boolean;
   assistantLabel: string;
   schedule: SearchSchedule;
   timeZone: string;
@@ -161,7 +163,7 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
   }
 
   const pending = input.pending > 0
-    ? `${input.pending} still to look at${input.enabled ? ` · ${assistantLabel} continues ${nextSearchLabel(input.schedule, now, timeZone)}` : ""}`
+    ? `${input.pending} still to look at${input.enabled ? ` · ${assistantLabel} ${input.searching ? "is searching now" : `continues ${nextSearchLabel(input.schedule, now, timeZone)}`}` : ""}`
     : null;
 
   if (latest.outcome !== "checked") {
