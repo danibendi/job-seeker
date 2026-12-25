@@ -71,6 +71,19 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
 
   const selected = (id: string, label: string) => shown(`/activity?tab=${id}`, label);
 
+  // DEV-179: the card's first line (kind and status) must land on screen, below the sticky app bar
+  // and above the phone tab bar.
+  const expectCardInView = (hash: string) => expect.poll(() => page.locator(hash).evaluate((card) => {
+    const bar = document.querySelector(".appbar");
+    if (!bar) throw new Error("The sticky app bar is missing.");
+    const tabbar = document.querySelector(".tabbar");
+    const visibleBottom = tabbar && getComputedStyle(tabbar).display !== "none" ? tabbar.getBoundingClientRect().top : innerHeight;
+    const top = card.getBoundingClientRect().top;
+    const barBottom = bar.getBoundingClientRect().bottom;
+    return top >= barBottom && top + 40 <= visibleBottom ? "on screen below the app bar"
+      : `card top ${Math.round(top)} px, app bar bottom ${Math.round(barBottom)} px, visible bottom ${Math.round(visibleBottom)} px`;
+  }), { timeout: 5_000 }).toBe("on screen below the app bar");
+
   async function taskLink(label: string, taskTitle: string) {
     const link = page.getByRole("link", { name: label, exact: true });
     const target = new URL((await link.getAttribute("href", clickDeadline)) ?? "", page.url());
@@ -78,18 +91,7 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
     await click(label, link, async () => {
       await expect(page).toHaveURL(`${taskPage}${target.hash}`, clickDeadline);
       await expect(page.locator(target.hash).getByText(taskTitle, { exact: true })).toBeVisible(clickDeadline);
-      // DEV-179: the card's first line (kind and status) must land on screen, below the sticky app bar
-      // and above the phone tab bar.
-      await expect.poll(() => page.locator(target.hash).evaluate((card) => {
-        const bar = document.querySelector(".appbar");
-        if (!bar) throw new Error("The sticky app bar is missing.");
-        const tabbar = document.querySelector(".tabbar");
-        const visibleBottom = tabbar && getComputedStyle(tabbar).display !== "none" ? tabbar.getBoundingClientRect().top : innerHeight;
-        const top = card.getBoundingClientRect().top;
-        const barBottom = bar.getBoundingClientRect().bottom;
-        return top >= barBottom && top + 40 <= visibleBottom ? "on screen below the app bar"
-          : `card top ${Math.round(top)} px, app bar bottom ${Math.round(barBottom)} px, visible bottom ${Math.round(visibleBottom)} px`;
-      }), { timeout: 5_000 }).toBe("on screen below the app bar");
+      await expectCardInView(target.hash);
     });
   }
 
@@ -114,6 +116,21 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   await taskLink("Parent search", "Job search");
   await openTasks();
   await taskLink("Held task", "LinkedIn evaluation");
+  await openTasks();
+  // DEV-191: a card further down the page must be in view when its address is opened directly, as in a new tab or
+  // from an old Activity link, although the page streams in after the browser's own jump. That jump
+  // finds the card on some loads by itself, so each address is opened several times.
+  const parentHash = new URL((await page.getByRole("link", { name: "Parent search", exact: true }).getAttribute("href", clickDeadline)) ?? "", page.url()).hash;
+  for (const address of [taskPage, "/activity?tab=tasks"]) {
+    await test.step(`Open ${address}#task-… directly`, async () => {
+      for (let load = 1; load <= 4; load++) {
+        await page.goto("about:blank");
+        await page.goto(`${address}${parentHash}`);
+        await expect(page).toHaveURL(new RegExp(`/operator(\\?tab=tasks)?${parentHash}$`), clickDeadline);
+        await expectCardInView(parentHash);
+      }
+    });
+  }
   await openTasks();
   for (const [path, label] of operatorTabs) {
     await click(`Operator tab ${label}`, tab(label), () => shown(path, label));
