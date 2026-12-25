@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import type { SearchReviewActionResult } from "@/lib/actions";
@@ -42,7 +42,21 @@ export function useReviewSubmit(actions: Record<string, ReviewAction>) {
   return { onSubmit, pending, error, clearError: () => setError("") };
 }
 
-/** A submit button for one named action of a review form. */
+const noSubscription = () => () => {};
+
+/** False in the server-rendered page and until this script runs in the browser. */
+function useHydrated() {
+  return useSyncExternalStore(noSubscription, () => true, () => false);
+}
+
+/**
+ * What every review form carries. Until its script runs, a form would submit
+ * natively: `post` keeps a note or answers out of the address (and so out of
+ * access logs and browser history), and the buttons stay disabled until then.
+ */
+export const REVIEW_FORM_METHOD = "post";
+
+/** A submit button for one named action of a review form. Disabled until the page script can handle the submit. */
 export function ReviewSubmit({ action, pending, pendingLabel, className, disabled, children }: {
   action: string;
   pending: string | null;
@@ -51,8 +65,9 @@ export function ReviewSubmit({ action, pending, pendingLabel, className, disable
   disabled?: boolean;
   children: React.ReactNode;
 }) {
-  const busy = pending !== null;
-  return <Button type="submit" name="_action" value={action} className={className} disabled={busy || disabled} aria-disabled={busy || disabled}>
+  const ready = useHydrated();
+  const inactive = !ready || pending !== null || Boolean(disabled);
+  return <Button type="submit" name="_action" value={action} className={className} disabled={inactive} aria-disabled={inactive}>
     {pending === action ? pendingLabel : children}
   </Button>;
 }
@@ -73,7 +88,7 @@ export function ReviewButtonForm({ action, reviewId, children, className = "btn-
   pendingLabel?: string;
 }) {
   const { onSubmit, pending, error } = useReviewSubmit({ run: action });
-  return <form className="review-button-form" onSubmit={onSubmit}>
+  return <form className="review-button-form" method={REVIEW_FORM_METHOD} onSubmit={onSubmit}>
     <input type="hidden" name="reviewId" value={reviewId} />
     <ReviewSubmit action="run" pending={pending} pendingLabel={pendingLabel} className={className}>{children}</ReviewSubmit>
     <ReviewError error={error} />

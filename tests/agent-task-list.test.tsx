@@ -22,6 +22,19 @@ describe('partial task UI temporary browser fixture', () => {
     expect(html).toContain('Backfill: 0/1 lanes touched · 1 untouched · 5 details pending');
   });
 
+  it('offers no retry for a search review task once its review is closed', () => {
+    const date = new Date('2026-12-20T09:00:00Z');
+    const taskId = '77777777-7777-4777-8777-777777777777';
+    const task = { id: taskId, kind: 'search_review', executor: 'codex', status: 'cancelled', attemptCount: 1, maxAttempts: 3,
+      checkpoint: {}, result: null, createdAt: date, updatedAt: date, availableAt: date, startedAt: date, completedAt: date,
+      requestId: null, snapshotId: null, parentTaskId: null, resultHash: null, claimedBy: null, leaseExpiresAt: null, scheduledFor: null,
+      externalRef: null, lastError: 'Search review dismissed', dedupeKey: 'search-review:fixture:questions', payload: {} } as AgentTaskRecord;
+    // Dismissing a review cancels its task; the server refuses to retry it.
+    expect(renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" closedReviewTaskIds={[taskId]} />)).not.toContain('Retry');
+    // A review still waiting on this task (for example after the owner cancelled the run) keeps Retry.
+    expect(renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" />)).toContain('Retry');
+  });
+
   it('hides retry for a superseded task but keeps it for an ordinary cancellation', () => {
     const date = new Date('2026-09-15T15:04:53Z');
     const taskId = '686c3a29-586d-4722-a15f-6ff7a503dad5';

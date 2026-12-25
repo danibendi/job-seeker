@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
 import { getDb, hasDatabase } from "@/db";
 import { jobPostingOpens, jobs } from "@/db/schema";
-import { asksDidYouApply } from "@/lib/review";
+import { asksDidYouApply, postingOpenedAt } from "@/lib/review";
 import { safeHttpUrl } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
@@ -20,10 +20,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!GUID.test(id) || !hasDatabase()) return NextResponse.redirect(new URL("/pipeline", request.url));
   // Under the role's row lock, like answering the question, so an opening never lands mid-answer.
   const job = await getDb().transaction(async (tx) => {
-    const [row] = await tx.select({ url: jobs.url, status: jobs.status }).from(jobs).where(eq(jobs.id, id)).limit(1).for("update");
+    const [row] = await tx.select({ url: jobs.url, status: jobs.status, statusChangedAt: jobs.statusChangedAt, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, id)).limit(1).for("update");
     if (!row || !safeHttpUrl(row.url) || !asksDidYouApply(row.status)) return row;
-    const now = new Date();
-    await tx.insert(jobPostingOpens).values({ jobId: id, openedAt: now }).onConflictDoUpdate({ target: jobPostingOpens.jobId, set: { openedAt: now } });
+    const [last] = await tx.select({ answeredAt: jobPostingOpens.answeredAt }).from(jobPostingOpens).where(eq(jobPostingOpens.jobId, id)).limit(1);
+    // Dated after the role's last move, review and answer, so this opening always raises the question.
+    const openedAt = postingOpenedAt(row, last?.answeredAt, new Date());
+    await tx.insert(jobPostingOpens).values({ jobId: id, openedAt }).onConflictDoUpdate({ target: jobPostingOpens.jobId, set: { openedAt } });
     return row;
   });
   if (!job) return NextResponse.redirect(new URL("/pipeline", request.url));
