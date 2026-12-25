@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ArrowRight, Check, Minus, Plus } from "lucide-react";
 import { applySearchReview, dismissSearchReview } from "@/lib/actions";
 import { REVIEW_FIELD_LABELS, describeReviewChange, type ReviewChange } from "@/lib/search-review";
-import { ReviewError, ReviewSubmit, useReviewSubmit } from "./review-form";
+import { REVIEW_FORM_METHOD, ReviewError, ReviewSubmit, useReviewSubmit } from "./review-form";
 
 const ACTIONS = { apply: applySearchReview, dismiss: dismissSearchReview };
 
@@ -35,7 +35,7 @@ export function ProposalForm({ reviewId, changes }: { reviewId: string; changes:
     clearError();
     setDecisions((current) => ({ ...current, [id]: current[id] === decision ? undefined : decision }));
   };
-  return <form className="card card-pad stack proposal" aria-label="Proposed changes" onSubmit={onSubmit}>
+  return <form className="card card-pad stack proposal" aria-label="Proposed changes" method={REVIEW_FORM_METHOD} onSubmit={onSubmit}>
     <h2>Proposed changes</h2>
     <input type="hidden" name="reviewId" value={reviewId} />
     {changes.map((change) => {
