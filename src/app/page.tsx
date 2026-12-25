@@ -66,7 +66,7 @@ export default async function HomePage() {
         {/* Roles waiting for a decision, at or above the search's minimum fit. When that hides some, the label says so ("fit ≥ 70"), as Pipeline's filter does. */}
         <Link className="hero-stat" href="/pipeline?stage=sourced"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review{data.stats.hidden > 0 && <small>fit ≥ {settings.minimumFitScore}</small>}</span></Link>
         {/* This week's applications against the weekly goal. */}
-        <Link className="hero-stat" href="/pipeline?stage=applied"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
+        <Link className="hero-stat" href="/insights"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
         {/* Roles in screening, interviews or at an offer. */}
         <Link className="hero-stat" href="/pipeline?stage=interviewing"><span className="value">{data.stats.interviewing}</span><span className="label">In talks</span></Link>
       </div>
