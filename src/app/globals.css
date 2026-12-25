@@ -332,6 +332,16 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .stat { padding: 12px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--line); min-width: 0; }
 .stat .value { font-family: var(--font-display); font-size: 24px; font-weight: 650; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .stat .label { color: var(--ink-3); font-size: 11.5px; font-weight: 600; margin-top: 4px; }
+/* The five funnel tiles sit three over two on a phone: five in a row are narrower than "Interviewing". */
+.stat-grid.funnel { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.funnel .stat { grid-column: span 2; padding: 10px; }
+.funnel .stat:nth-child(n + 4) { grid-column: span 3; }
+.funnel .stat .value { font-size: 22px; }
+.funnel .stat .label { font-size: 10.5px; }
+@media (min-width: 520px) {
+  .stat-grid.funnel { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .funnel .stat, .funnel .stat:nth-child(n + 4) { grid-column: auto; }
+}
 
 /* ---------- Disclosure ---------- */
 .disclosure { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); overflow: hidden; }
@@ -578,6 +588,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .row.dya-ask { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
 .dya-text { position: relative; min-width: 0; }
 .dya-text .title { text-wrap: pretty; }
+/* Needs-you titles end in the company's name, so they take a second line before they are cut. */
+.ny-list .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
 .dya-text .hit { inset: -12px -14px -4px -64px; }
 .dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
 .dya-ask .dya-err { grid-column: 2; margin-top: 0; }
