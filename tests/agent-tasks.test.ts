@@ -11,7 +11,8 @@ import {
   stableJsonHash,
 } from "../src/lib/agent-task-contract";
 import type { SearchSchedule } from "../src/lib/settings";
-import { assertSearchSourcesConfigured, assertWatchlistExecutor, isPartialSearchResult, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
+import { assertSearchSourcesConfigured, isPartialSearchResult, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
+import { assertSearchExecutorSources } from "../src/lib/executor-options";
 import {
   LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS,
   LINKEDIN_DAILY_LOOKBACK_SECONDS,
@@ -43,9 +44,17 @@ describe("agent task contract", () => {
     expect(() => assertSearchSourcesConfigured([])).toThrow(/at least one search source/i);
     expect(() => assertSearchSourcesConfigured(["public"])).not.toThrow();
     // The direct model API cannot read sites or record Watchlist decisions.
-    expect(() => assertWatchlistExecutor("api", ["public", "watchlist"])).toThrow(/cannot check Watchlist sites/);
-    expect(() => assertWatchlistExecutor("codex", ["watchlist"])).not.toThrow();
-    expect(() => assertWatchlistExecutor("api", ["public"])).not.toThrow();
+    expect(() => assertSearchExecutorSources("api", ["public", "watchlist"])).toThrow(/cannot check Watchlist sites/);
+    expect(() => assertSearchExecutorSources("codex", ["watchlist"])).not.toThrow();
+    expect(() => assertSearchExecutorSources("api", ["public"])).not.toThrow();
+    // Nor can it open LinkedIn, alone or beside public search; Setup and queueing refuse that too.
+    expect(() => assertSearchExecutorSources("api", ["linkedin"])).toThrow(/cannot read LinkedIn/);
+    expect(() => assertSearchExecutorSources("api", ["public", "linkedin"])).toThrow(/cannot read LinkedIn/);
+    expect(() => assertSearchExecutorSources("api", ["linkedin", "watchlist", "public"])).toThrow(/cannot check Watchlist sites/);
+    expect(() => assertSearchExecutorSources("api", ["public", "something-new"])).toThrow(/public search only/);
+    for (const executor of ["codex", "hermes", "unassigned"]) expect(() => assertSearchExecutorSources(executor, ["linkedin", "watchlist", "public"]), executor).not.toThrow();
+    // Saving Setup with no source chosen yet stays allowed; queueing a search is what needs one.
+    expect(() => assertSearchExecutorSources("api", [])).not.toThrow();
   });
 
   it("classifies explicit and server-derived partial search results", () => {

@@ -34,10 +34,9 @@ import {
   type TailoringChange,
   FEEDBACK_REASONS,
 } from "@/db/schema";
-import { assertWatchlistExecutor, cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
+import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
-import { assignableExecutors, selectableExecutors } from "@/lib/executor-options";
-import { requestedSearchSources } from "@/lib/linkedin-connection-state";
+import { assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch, selectableExecutors } from "@/lib/executor-options";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
 import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
@@ -890,7 +889,8 @@ export async function saveAgentExecution(form: FormData) {
   };
   const sources = form.getAll("searchSources").map(String);
   if (sources.some((source) => !["watchlist", "public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
-  assertWatchlistExecutor(executor("searchExecutor"), sources);
+  // The direct model API runs public search only: no Watchlist sites, no LinkedIn.
+  assertSearchExecutorSources(executor("searchExecutor"), sources);
   const execution = { searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) };
   const maxJobs = boundedInt(form, "maxJobs", 1, 100);
   await getDb().transaction(async (tx) => {
@@ -916,12 +916,7 @@ export async function controlAgentTask(form: FormData) {
       const [queued] = await tx.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1).for("update");
       if (queued?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
       if (queued?.kind === "linkedin_signin") throw new Error("A LinkedIn sign-in stays with the search assistant. Start a new one from Settings → Search.");
-      if (queued?.kind === "search" && executor === "api") {
-        // What the search asked for counts: one that lost LinkedIn while signed out gets it back at its next claim.
-        const requested = requestedSearchSources(queued.payload);
-        assertWatchlistExecutor(executor, requested);
-        if (requested.includes("linkedin")) throw new Error("The direct model API cannot read LinkedIn. Choose Codex or Hermes for this search.");
-      }
+      if (queued?.kind === "search" && executor === "api" && !directApiCanRunSearch(queued.payload)) throw new Error("The direct model API runs public search only. Choose Codex or Hermes for this search.");
       // The same rule the task list uses for its choices.
       if (queued && !assignableExecutors(queued).includes(executor)) throw new Error("This task cannot run on that assistant");
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });

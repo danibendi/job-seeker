@@ -1,5 +1,4 @@
 import type { AgentTaskExecutor } from "./agent-task-contract";
-import { requestedSearchSources } from "./linkedin-connection-state";
 
 export type WorkerExecutor = Exclude<AgentTaskExecutor, "unassigned">;
 
@@ -38,15 +37,38 @@ export function supportedExecutor(value: string | null | undefined, allowed: rea
 }
 
 /**
- * Whether the direct model API can run a search: only when public search is all
- * the search asked for. It cannot check Watchlist sites or read LinkedIn, and
- * its worker refuses any other source list. The sources the search asked for
- * count, not the ones its last claim was admitted with: a search that lost
- * LinkedIn while the owner was signed out gets it back at its next claim.
+ * The only source list the direct model API's worker runs: public search and
+ * nothing else. This mirrors the worker's own rule
+ * (`scripts/compass_worker/api.py`: a list whose set is exactly `{"public"}`),
+ * so the app never queues or assigns a search that worker would refuse.
+ */
+export function isPublicOnlySources(sources: unknown) {
+  return Array.isArray(sources) && sources.length > 0 && sources.every((source) => source === "public");
+}
+
+/**
+ * Whether the direct model API can run a queued search. Two lists must both be
+ * public-only: `sources`, which is what the worker receives, and the sources
+ * the search asked for (`requestedSources`, when a claim has recorded them),
+ * because a search that lost LinkedIn while the owner was signed out gets it
+ * back at its next claim.
  */
 export function directApiCanRunSearch(payload: Record<string, unknown> | null) {
-  const requested = requestedSearchSources(payload ?? {});
-  return requested.length > 0 && requested.every((source) => source === "public");
+  if (!payload) return false;
+  const requested = Array.isArray(payload.requestedSources) ? payload.requestedSources : payload.sources;
+  return isPublicOnlySources(payload.sources) && isPublicOnlySources(requested);
+}
+
+/**
+ * Refuses a search configuration the direct model API cannot run, in Operator →
+ * Setup and when a search is queued. It cannot read sites, record Watchlist
+ * decisions or open LinkedIn. Choosing no source at all is not refused here.
+ */
+export function assertSearchExecutorSources(executor: string, sources: readonly string[]) {
+  if (executor !== "api") return;
+  if (sources.includes("watchlist")) throw new Error("The direct model API cannot check Watchlist sites. Choose Codex or Hermes for searches, or switch Watchlist sites off.");
+  if (sources.includes("linkedin")) throw new Error("The direct model API cannot read LinkedIn. Choose Codex or Hermes for searches, or switch LinkedIn off.");
+  if (sources.length > 0 && !isPublicOnlySources(sources)) throw new Error("The direct model API runs public search only. Choose Codex or Hermes for searches.");
 }
 
 /**

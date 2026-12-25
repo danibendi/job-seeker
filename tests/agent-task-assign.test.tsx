@@ -6,7 +6,7 @@ vi.mock('@/lib/actions', () => ({ controlAgentTask: vi.fn(), resumeWorker: vi.fn
 vi.mock('@/components/save-form', () => ({ SaveForm: ({ children, label }: { children?: React.ReactNode; label?: string }) => React.createElement('form', null, children, React.createElement('button', null, label)) }));
 import { AgentTaskList } from '@/components/agent-task-list';
 import type { AgentTaskRecord } from '@/lib/agent-tasks';
-import { assignableExecutors } from '@/lib/executor-options';
+import { assignableExecutors, directApiCanRunSearch, isPublicOnlySources } from '@/lib/executor-options';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 describe('assigning a queued task', () => {
@@ -57,7 +57,9 @@ describe('assigning a queued task', () => {
     const retried = { ...queued('search', '77777777-7777-4777-8777-777777777777'), payload: { sources: ['public'], requestedSources: ['public', 'linkedin'], linkedinSkipped: 'signed_out' } } as AgentTaskRecord;
     expect(options(render(retried))).toEqual(['hermes', 'codex']);
     expect(assignableExecutors(retried, ['api'])).toEqual([]);
-    expect(assignableExecutors({ kind: 'search', payload: { sources: ['watchlist'], requestedSources: ['public'] } }, ['api', 'codex'])).toEqual(['api', 'codex']);
+    // The worker receives `sources`, so that list must be public-only as well as the one asked for.
+    expect(assignableExecutors({ kind: 'search', payload: { sources: ['watchlist'], requestedSources: ['public'] } }, ['api', 'codex'])).toEqual(['codex']);
+    expect(assignableExecutors({ kind: 'search', payload: { sources: ['public'], requestedSources: ['public'] } }, ['api', 'codex'])).toEqual(['api', 'codex']);
     // A search that names no source cannot be shown to be public-only.
     expect(assignableExecutors({ kind: 'search', payload: {} }, ['api', 'codex'])).toEqual(['codex']);
     expect(assignableExecutors({ kind: 'search', payload: null }, ['api', 'codex'])).toEqual(['codex']);
@@ -72,5 +74,25 @@ describe('assigning a queued task', () => {
     expect(options(onlyApi)).toEqual([]);
     expect(fixed(onlyApi)).toEqual([]);
     expect(onlyApi).toContain('No assistant this installation offers can run this task.');
+  });
+
+  it('agrees with the direct API worker about which source lists it runs', () => {
+    // scripts/compass_worker/api.py: a list whose set is exactly {"public"}.
+    for (const sources of [['public'], ['public', 'public']]) {
+      expect(isPublicOnlySources(sources), JSON.stringify(sources)).toBe(true);
+      expect(directApiCanRunSearch({ sources }), JSON.stringify(sources)).toBe(true);
+    }
+    for (const sources of [[], ['watchlist'], ['linkedin'], ['public', 'linkedin'], ['public', 'watchlist'], ['public', 5], ['Public'], 'public', null, undefined, { 0: 'public' }]) {
+      expect(isPublicOnlySources(sources), JSON.stringify(sources)).toBe(false);
+      expect(directApiCanRunSearch({ sources }), JSON.stringify(sources)).toBe(false);
+    }
+    // Either list disqualifies: what the worker receives now, and what the next claim restores.
+    expect(directApiCanRunSearch({ sources: ['public'], requestedSources: ['public', 'linkedin'] })).toBe(false);
+    expect(directApiCanRunSearch({ sources: ['watchlist'], requestedSources: ['public'] })).toBe(false);
+    expect(directApiCanRunSearch({ sources: ['public', 5], requestedSources: ['public'] })).toBe(false);
+    expect(directApiCanRunSearch({ sources: ['public'], requestedSources: [] })).toBe(false);
+    // A requestedSources that is not a list is ignored, as the claim ignores it.
+    expect(directApiCanRunSearch({ sources: ['public'], requestedSources: 'linkedin' })).toBe(true);
+    expect(directApiCanRunSearch(null)).toBe(false);
   });
 });
