@@ -1,9 +1,9 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/actions', () => ({ controlAgentTask: vi.fn(), resumeWorker: vi.fn() }));
 // Render the form's fields so the executor choices are visible.
-vi.mock('@/components/save-form', () => ({ SaveForm: ({ children }: { children?: React.ReactNode }) => React.createElement('form', null, children) }));
+vi.mock('@/components/save-form', () => ({ SaveForm: ({ children, label }: { children?: React.ReactNode; label?: string }) => React.createElement('form', null, children, React.createElement('button', null, label)) }));
 import { AgentTaskList } from '@/components/agent-task-list';
 import type { AgentTaskRecord } from '@/lib/agent-tasks';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -16,11 +16,27 @@ describe('assigning a queued task', () => {
     claimedBy: null, leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null, payload: {}, checkpoint: {}, dedupeKey: id,
   }) as AgentTaskRecord;
   const options = (html: string) => [...html.matchAll(/<option value="(\w+)"/g)].map((match) => match[1]);
+  const fixed = (html: string) => [...html.matchAll(/name="executor" value="(\w+)"/g)].map((match) => match[1]);
+  const review = queued('search_review', '33333333-3333-4333-8333-333333333333');
+  const question = queued('question', '44444444-4444-4444-8444-444444444444');
+  const render = (task: AgentTaskRecord) => renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" />);
 
-  it('offers only Codex for a search review and every executor for other tasks', () => {
-    const review = renderToStaticMarkup(<AgentTaskList tasks={[queued('search_review', '33333333-3333-4333-8333-333333333333')]} timeZone="UTC" />);
-    expect(options(review)).toEqual(['codex']);
-    const question = renderToStaticMarkup(<AgentTaskList tasks={[queued('question', '44444444-4444-4444-8444-444444444444')]} timeZone="UTC" />);
-    expect(options(question)).toEqual(['api', 'hermes', 'codex']);
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('offers only Codex for a search review and every offered executor for other tasks', () => {
+    vi.stubEnv('COMPASS_SELECTABLE_EXECUTORS', 'api,hermes,codex');
+    const reviewHtml = render(review);
+    expect(options(reviewHtml)).toEqual([]);
+    expect(fixed(reviewHtml)).toEqual(['codex']);
+    expect(reviewHtml).toContain('Assign to Codex');
+    expect(options(render(question))).toEqual(['api', 'hermes', 'codex']);
+  });
+
+  it('offers a search review no executor when the installation does not offer Codex', () => {
+    vi.stubEnv('COMPASS_SELECTABLE_EXECUTORS', 'hermes,api');
+    const reviewHtml = render(review);
+    expect(options(reviewHtml)).toEqual([]);
+    expect(fixed(reviewHtml)).toEqual([]);
+    expect(options(render(question))).toEqual(['hermes', 'api']);
   });
 });

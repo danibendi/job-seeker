@@ -67,7 +67,7 @@ export function JobActions(props: Props) {
     {tailoring.kind === "failed" && !closed && <p className="small" role="status" style={{ marginTop: 8, color: "var(--bad-ink)" }}>{props.assistantLabel} could not prepare CV changes.</p>}
     {tailoring.kind === "idle" && tailoring.reason && !closed && props.canTailor && <p className="small muted" style={{ marginTop: 8 }}>{props.assistantLabel} found nothing to change: {tailoring.reason}</p>}
 
-    <FeedbackSheet jobId={props.jobId} verdict={verdict} onClose={() => setVerdict(null)} />
+    <FeedbackSheet jobId={props.jobId} verdict={verdict} assistantLabel={props.assistantLabel} onClose={() => setVerdict(null)} />
 
     <Sheet open={sheet === "status"} onClose={close} title="Change status" subtitle={`Now: ${JOB_STATUS_LABELS[props.status]}`} initialFocus="select">
       {transitions.length > 0 && <form action={async (form) => { await moveJob(form); close(); }}>

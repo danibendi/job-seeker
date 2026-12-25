@@ -54,6 +54,9 @@ export const agentTaskKind = pgEnum("agent_task_kind", ["search", "question", "l
 export const agentTaskExecutor = pgEnum("agent_task_executor", ["hermes", "codex", "api", "unassigned"]);
 export const agentTaskStatus = pgEnum("agent_task_status", ["queued", "running", "waiting_for_user", "succeeded", "failed", "cancelled"]);
 
+export type PostingCheckResult = "open" | "closed" | "unknown";
+export type PostingMoveReason = "posting_closed" | "not_seen_open";
+
 export type FitFactor = {
   factor: string;
   weight: number;
@@ -134,6 +137,18 @@ export const jobs = pgTable("jobs", {
   status: jobStatus("status").notNull().default("sourced"),
   statusChangedAt: timestamp("status_changed_at", { withTimezone: true }).notNull().defaultNow(),
   triagedAt: timestamp("triaged_at", { withTimezone: true }),
+  /** When the posting re-check last fetched this role's page (see `src/lib/posting-checks.ts`). */
+  postingCheckedAt: timestamp("posting_checked_at", { withTimezone: true }),
+  postingCheckResult: varchar("posting_check_result", { length: 20 }).$type<PostingCheckResult>(),
+  /** Set while one run is fetching this posting, so other runs neither fetch nor age-move it. */
+  postingCheckClaimedAt: timestamp("posting_check_claimed_at", { withTimezone: true }),
+  /** Last time the posting was seen open; when null, the role counts as seen open when it was found. */
+  postingSeenOpenAt: timestamp("posting_seen_open_at", { withTimezone: true }),
+  /** Set while a check-moved role sits in Closed; cleared by Bring back. */
+  postingMovedAt: timestamp("posting_moved_at", { withTimezone: true }),
+  postingMovedReason: varchar("posting_moved_reason", { length: 20 }).$type<PostingMoveReason>(),
+  /** The owner brought this role back; posting checks never move it again. */
+  postingBroughtBackAt: timestamp("posting_brought_back_at", { withTimezone: true }),
 }, (table) => [
   uniqueIndex("jobs_dedupe_key_unique").on(table.dedupeKey),
   index("jobs_status_idx").on(table.status),
@@ -161,6 +176,17 @@ export const feedback = pgTable("feedback", {
   note: text("note"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index("feedback_job_idx").on(table.jobId)]);
+
+/**
+ * The owner's latest opening of a role's original posting, so Home can ask
+ * "Did you apply?". Kept off the role's timeline and the event outbox.
+ */
+export const jobPostingOpens = pgTable("job_posting_opens", {
+  jobId: uuid("job_id").primaryKey().references(() => jobs.id, { onDelete: "cascade" }),
+  openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+  /** When the owner answered the question; it asks again only after a later opening. */
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+});
 
 export const cvTailorings = pgTable("cv_tailorings", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -340,6 +366,49 @@ export const notificationPreferences = pgTable("notification_preferences", {
   timeZone: varchar("time_zone", { length: 80 }).notNull().default("UTC"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// One row per browser or installed app that turned phone notifications on.
+// The endpoint and keys come from the browser's push subscription; they are a
+// delivery capability, so diagnostics never print them.
+export const pushDevices = pgTable("push_devices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  endpoint: text("endpoint").notNull(),
+  p256dh: varchar("p256dh", { length: 200 }).notNull(),
+  auth: varchar("auth", { length: 64 }).notNull(),
+  /** "all": every kind switched on in What to send. "problems": only automation problems. */
+  scope: varchar("scope", { length: 20 }).notNull().default("all"),
+  lastDeliveredAt: timestamp("last_delivered_at", { withTimezone: true }),
+  ...timestamps,
+}, (table) => [uniqueIndex("push_devices_endpoint_unique").on(table.endpoint)]);
+
+// Notifications the app has decided to send. The unique key makes a retried
+// completion, failure or tool call queue the same message only once.
+export const pushMessages = pgTable("push_messages", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messageKey: varchar("message_key", { length: 240 }).notNull(),
+  category: varchar("category", { length: 40 }).notNull(),
+  /** The search request whose summary waits for its role scores. */
+  requestId: uuid("request_id"),
+  title: varchar("title", { length: 200 }),
+  body: text("body"),
+  url: varchar("url", { length: 500 }),
+  /** A search summary is sent once its roles are scored, or at this time at the latest. */
+  readyBy: timestamp("ready_by", { withTimezone: true }),
+  attempts: integer("attempts").notNull().default(0),
+  /** Not picked up again before this time: a search still being scored, or a retry. */
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  /** Devices that already received it, so a retry reaches only the others. */
+  deliveredTo: jsonb("delivered_to").$type<string[]>().notNull().default([]),
+  /** Devices whose last attempt failed for the moment: the only ones a retry goes to. */
+  retryTo: jsonb("retry_to").$type<string[]>().notNull().default([]),
+  delivered: integer("delivered").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("push_messages_key_unique").on(table.messageKey),
+  index("push_messages_pending_idx").on(table.sentAt, table.createdAt),
+]);
 
 export const searchSettings = pgTable("search_settings", {
   id: varchar("id", { length: 40 }).primaryKey().default("owner"),

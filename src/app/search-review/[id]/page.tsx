@@ -12,7 +12,7 @@ import { ReviewMessage } from "@/components/search-review/review-rows";
 import { StartReviewForm } from "@/components/search-review/start-review-form";
 import { dismissSearchReview, retrySearchReview, undoSearchReview } from "@/lib/actions";
 import { formatRelativeStartTime } from "@/lib/assistant-status";
-import { getAppTimeZone, isSearchQueued } from "@/lib/data";
+import { getAppTimeZone, isAssistantResumable, isSearchQueued } from "@/lib/data";
 import { appliedLabel } from "@/lib/search-review";
 import { getSearchReviewView } from "@/lib/search-review-store";
 import { getWorkspace } from "@/lib/workspace";
@@ -25,7 +25,8 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
   const { id } = await params;
   const view = hasDatabase() ? await getSearchReviewView(id) : null;
   if (!view) notFound();
-  const [workspace, timeZone, searchQueued] = await Promise.all([getWorkspace(), getAppTimeZone(), view.display === "applied" ? isSearchQueued() : Promise.resolve(false)]);
+  // A paused assistant is resumed on Activity only while its status row offers Resume (a usage limit); otherwise in Operator.
+  const [workspace, timeZone, searchQueued, resumeInActivity] = await Promise.all([getWorkspace(), getAppTimeZone(), view.display === "applied" ? isSearchQueued() : Promise.resolve(false), view.display === "paused" && view.pausedAtUsageLimit ? isAssistantResumable() : Promise.resolve(false)]);
   const label = workspace.assistantLabel.trim() || "Assistant";
   const started = view.taskStartedAt ? `Started ${formatRelativeStartTime(view.taskStartedAt, new Date(), timeZone)} · usually under 2 minutes` : "Usually under 2 minutes";
   const answersKept = view.phase === "proposal" ? "Your answers are kept." : null;
@@ -67,9 +68,9 @@ export default async function SearchReviewPage({ params }: { params: Promise<{ i
       </ReviewMessage>}
 
       {view.display === "paused" && <ReviewMessage icon={<CirclePause aria-hidden />} tone="st-warn" title={`${label} is paused`} meta={view.pauseReason ?? undefined}>
-        <p className="small muted">When {label} is back, resume it in Activity, then retry here.{answersKept ? ` ${answersKept}` : ""}</p>
+        <p className="small muted">{resumeInActivity ? `Resume ${label} in Activity. The review then carries on by itself.` : `When ${label} is back, resume it in Operator, then retry here.`}{answersKept ? ` ${answersKept}` : ""}</p>
         <div className="cluster" style={{ marginTop: 10 }}>
-          <Link className="btn btn-secondary btn-sm" href="/activity?tab=tasks">Open Activity</Link>
+          {resumeInActivity ? <Link className="btn btn-secondary btn-sm" href="/activity">Open Activity</Link> : <Link className="btn btn-secondary btn-sm" href="/operator">Open Operator</Link>}
           <ReviewButtonForm action={dismissSearchReview} reviewId={view.id}>Dismiss review</ReviewButtonForm>
         </div>
       </ReviewMessage>}

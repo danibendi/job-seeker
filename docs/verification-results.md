@@ -80,6 +80,23 @@ Checks ran on Node.js 24.19.0 against a disposable local PostgreSQL 18:
 - Owner MCP requests of 5 MB, and 6 MB streamed without a declared length, were refused with 413. A 3.9 MB request succeeded. Arguments with 100,001 elements were refused before validation on both endpoints.
 - On the fictional demo, a real browser (Chromium through Playwright) passed sign-in, a wrong password, saving a role note and reloading, and Pipeline stage filters. Over HTTP, owner tool discovery, worker claim and task context, and refusal of the owner credential on the worker endpoints also passed. Home, CV, Activity and Settings rendered without console errors, and Pipeline and a role page fit a 390 px phone width.
 
+## Operator page and plain search list, 30 November 2026
+
+Operator controls moved from the job seeker's Settings and Activity to **More → Operator** (Tasks, Setup, Run log); Activity → Searches became a plain list, and Resume on Activity's status row lifts a usage-limit pause. Checks ran on a production build against a disposable local PostgreSQL 16 holding the [fictional demo](../examples/demo/README.md) plus 26 synthetic searches, one Codex worker registration and stand-in Codex CLIs (usage limit, missing sign-in, success). No model was called.
+
+| Flow | Result |
+| --- | --- |
+| Settings → Schedule | Only the schedule and CV suggestions remain. |
+| Operator → Setup | Public roles per search saved as 10, kept after reload and after a separate schedule save. |
+| Activity → Searches | 20 rows in plain words, no worker text; Show more adds 20 and lands on the first new row. A search with 5 finished evaluations reads "Done · 5 roles checked"; one with 8 of 14 pending reads "Checking roles · 6 of 14". |
+| Usage-limit Resume | Paused at the limit, the status row offered Resume and the held search read "On hold". Resume cleared the pause and the requeued search reached Done without a manual reload. |
+| Sign-in pause | No Resume on Activity; Operator's Resume worker cleared it. |
+| Retry | Retrying a failed search in Operator → Tasks ran it to completion. |
+| Old links | `/activity?tab=tasks` and `?tab=runs` redirect to Operator → Tasks and Run log on the visitor's own host; a `#task-` anchor scrolls to the task. |
+
+Against the real database, Resume with one held task the retry rules refuse and one they accept lifted both pauses, requeued only the acceptable task and left the other on hold. Lint (no errors), type checking and 149 TypeScript tests passed, and the 19 tour screenshots were recaptured without browser errors or horizontal overflow. Two independent browser passes (Chromium, 390 × 844 and 1440 × 900) and two code reviews preceded the final build.
+
+Known separately (DEV-140): tab links and the background refresh sometimes do nothing in Chromium. A test showed it also happens with the service worker blocked, so the service worker is not its cause.
 ## Search review, 1 December 2026
 
 The career-advisor search review (DEV-127) was checked on Node.js 24.19.0 against disposable local PostgreSQL 18 databases holding only the [fictional demo](../examples/demo/README.md), with Codex CLI 0.171.0 signed in with a ChatGPT subscription and GPT-6.2 Sol at medium effort. Before building, one real demo question was answered in 18 s to confirm the existing Codex worker still worked.

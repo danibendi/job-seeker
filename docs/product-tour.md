@@ -8,11 +8,13 @@ Job Seeker brings the decisions, documents, and follow-through of a job search i
 
 Home brings together your weekly application target, roles to review, upcoming interviews, follow-ups, and CV changes awaiting a decision. Pending and failed requests remain visible so you can act on them.
 
+Each role to review shows its best reason and main concern. Shortlist, Later, or Pass it with one tap; Undo stays on the row while you are on Home, and a pass can take a reason for Insights. After you open a role's original posting, Home asks whether you applied, so one more tap records the application.
+
 ![Home: weekly progress, decisions waiting for you, scored roles, and upcoming interviews](screenshots/dashboard.png)
 
 ## Keep the whole pipeline in view
 
-Add a vacancy manually, find a role by title or company, filter by fit score, and move between review, shortlist, application, screening, interview, and offer stages. Closed roles retain their history. A board view is also available.
+Add a vacancy manually, find a role by title or company, filter by fit score, and move between review, shortlist, application, screening, interview, and offer stages. Closed roles retain their history. Before each search the assistant re-checks the postings of roles still waiting for a decision: a role whose posting has closed, or that has not been seen open for 30 days, moves to Closed with its reason, and **Bring back** on its page returns it. LinkedIn postings are not fetched, so LinkedIn roles move only after 30 days unseen; roles you added yourself move only when their posting is confirmed closed. Role pages say when the posting was last seen open, and rows warn after 7 days. A board view is also available.
 
 ![Pipeline: active roles with fit scores, companies, locations, and current stages](screenshots/pipeline.png)
 
@@ -40,21 +42,25 @@ The interview list brings together dates, companies, stages, and outcomes. Each 
 
 ## See what agents are doing
 
-Activity separates durable tasks, the event timeline, search history, and your requests. Task records expose status, executor, attempts, and relevant errors; available actions depend on the task state. The demo keeps scheduling paused and executors unassigned.
+Activity shows what the assistant is doing in plain words: its status, a timeline, each search with its outcome (such as “Done · 13 roles checked”), and your requests. When the assistant stops at its subscription usage limit, **Resume** on the status row starts it again and reruns the held search, unless retry checks refuse it (for example when LinkedIn browser usage is unconfirmed); that search stays on hold for the operator in **Operator → Tasks**.
 
-![Agent activity: task statuses and execution details](screenshots/activity.png)
+![Agent activity: each search with its time and outcome](screenshots/activity.png)
+
+The person who runs the installation uses **More → Operator**. Its task list exposes status, executor, attempts, worker pauses and relevant errors; available actions depend on the task state. The demo keeps scheduling paused and executors unassigned.
+
+![Operator: task statuses and execution details](screenshots/operator.png)
 
 Ask a question from the general requests page or from an individual role. A configured worker processes it in the background and saves the answer in the app. Requests remain usable as a visible queue when a worker is unavailable.
 
 ![Requests: a saved answer, a waiting question, and a failed request with retry](screenshots/requests.png)
 
-Search history preserves run summaries and counts. These records help explain what happened; they do not establish that every job board or employer was exhaustively scanned. See [capability status](project-status.md) for the current discovery limitations.
+The operator's run log preserves summaries and counts of runs an outside assistant reported. These records help explain what happened; they do not establish that every job board or employer was exhaustively scanned. See [capability status](project-status.md) for the current discovery limitations.
 
-![Search history: a saved run summary and search counts](screenshots/search-history.png)
+![Run log: a saved run summary and search counts](screenshots/search-history.png)
 
 ## Learn from progress and outcomes
 
-Insights shows the application funnel, progress against weekly targets, and recorded reasons for skipped or rejected roles. Use those signals to revisit your priorities and search preferences.
+Insights shows the application funnel, applications in each of the last eight weeks against the weekly target set in Settings, and the reasons recorded in those weeks for skipped or rejected roles. A week before any target, or with the target set to 0, shows its count alone. Use those signals to revisit your priorities and search preferences.
 
 ![Insights: application funnel, weekly progress, and recorded feedback](screenshots/insights.png)
 
@@ -78,9 +84,15 @@ When what you are looking for changes, **Review my search** on the Search tab as
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
 
-Schedule settings control when searches are due, their budgets, and which configured executor handles each kind of work. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
+Schedule settings control when searches are due and whether CV suggestions are prepared. **Operator → Setup** shows which executor handles each kind of work (Codex on a ChatGPT subscription by default; an installation can offer Hermes or the direct API with `COMPASS_SELECTABLE_EXECUTORS`), the sources, and the search limits. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces.
 
-![Schedule: paused automation, bounded search settings, and executor controls](screenshots/schedule.png)
+![Schedule: paused automation and CV suggestions](screenshots/schedule.png)
+
+![Operator setup: executors, sources, and search limits](screenshots/operator-setup.png)
+
+Notifications turns on phone notifications for the device you are holding, with a test message to check it works. Each device gets everything switched on under **What to send**, or only automation problems. A finished search sends one message with its new and high-fit roles; answers, CV suggestions, watchlist news and problems are sent as they happen, and a tap opens what the message is about. See [phone notifications](installation.md#phone-notifications) for what the operator configures.
+
+![Notifications: this device turned on, and the kinds of message to send](screenshots/notifications.png)
 
 ## Use the same workspace on your phone
 

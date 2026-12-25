@@ -256,6 +256,8 @@ export type SearchReviewView = {
   taskStartedAt: Date | null;
   failureReason: string | null;
   pauseReason: string | null;
+  /** The pause is a usage limit, the one kind Activity's Resume lifts. */
+  pausedAtUsageLimit: boolean;
 };
 
 export function reviewFailureReason(lastError: string | null, status: string) {
@@ -285,12 +287,14 @@ async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<Search
     let display: ReviewDisplay;
     let failureReason: string | null = null;
     let pauseReason: string | null = null;
+    let pausedAtUsageLimit = false;
     if (status === "questions_pending" || status === "proposal_pending") {
       const pause = task && (pauses.find((candidate) => candidate.taskId === task.id && task.status === "waiting_for_user")
         ?? (task.status === "queued" && held.includes(task.executor) ? pauses.find((candidate) => candidate.executor === task.executor) : undefined));
       if (pause) {
         display = "paused";
         pauseReason = pauseLabel(pause.reason);
+        pausedAtUsageLimit = pause.reason === "usage_limit";
       } else if (!task || ["waiting_for_user", "failed", "cancelled"].includes(task.status)) {
         display = "failed";
         failureReason = reviewFailureReason(task?.lastError ?? (typeof task?.checkpoint.message === "string" ? task.checkpoint.message : null), task?.status ?? "failed");
@@ -317,6 +321,7 @@ async function buildViews(store: Store, rows: SearchReviewRow[]): Promise<Search
       taskStartedAt: task ? (task.status === "running" ? task.startedAt : task.updatedAt) ?? task.createdAt : null,
       failureReason,
       pauseReason,
+      pausedAtUsageLimit,
     };
   });
 }

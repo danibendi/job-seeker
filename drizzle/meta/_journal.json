@@ -159,8 +159,29 @@
     {
       "idx": 22,
       "version": "7",
-      "when": 1796155589585,
-      "tag": "0022_search_reviews",
+      "when": 1796155415694,
+      "tag": "0022_posting_opens",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798179267219,
+      "tag": "0023_push_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798179413354,
+      "tag": "0024_posting_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798179646789,
+      "tag": "0025_search_reviews",
       "breakpoints": true
     }
   ]
