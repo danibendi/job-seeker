@@ -583,6 +583,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .rv-card, .ny-card { overflow: hidden; }
 .hit { position: absolute; z-index: 1; }
 .hit:focus-visible { outline-offset: -3px; border-radius: 0; }
+/* A full-width row at the card's edge: draw its focus ring inside, where the card does not clip it. */
+.ny-list > .row.interactive:focus-visible { outline-offset: -3px; border-radius: 0; }
 .rv-open { padding: 12px 14px; }
 .rv-head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 7px; }
 .rv-head .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
