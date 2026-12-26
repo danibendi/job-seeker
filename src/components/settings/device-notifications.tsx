@@ -54,8 +54,8 @@ export function deviceOnMeta(scope: Scope, nothingSwitchedOn: boolean) {
   return scope === "all" && nothingSwitchedOn ? "On · nothing switched on below" : "On";
 }
 
-/** `onRegistering` is called as the request to register this device goes out, `onSwitchedOn` when its answer says the first device switched four kinds on. */
-export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onRegistering, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onRegistering?: () => void; onSwitchedOn?: (at: string) => void }) {
+/** `onSwitchedOn` is called when the answer to registering this device says the first device switched four kinds on, with the time the server stored them. */
+export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (at: string) => void }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
@@ -105,7 +105,6 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onRe
       // The first device switches four kinds on and the page is refreshed to show them. A tap raises no submit event,
       // so start the wake that lets that update land (DEV-140); here, not at the tap, because the permission prompt can wait long.
       wakeAfterSubmit();
-      onRegistering?.();
       const result = await registerPushDevice({ endpoint: subscription.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" });
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       setState({ kind: "on", endpoint: subscription.endpoint, scope: result.scope === "problems" ? "problems" : "all" });
