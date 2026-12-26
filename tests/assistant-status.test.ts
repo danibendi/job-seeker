@@ -55,9 +55,25 @@ describe("assistant status derivation", () => {
     });
   });
 
+  const waitingSearch = { status: "queued", leaseExpiresAt: null };
+
   it("names a queued search in place of the last one", () => {
-    expect(computeAssistantStatus(baseInput({ searchQueued: true }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search queued · Next Fri 09:00" });
-    expect(computeAssistantStatus(baseInput({ searchQueued: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
+    expect(computeAssistantStatus(baseInput({ openSearches: [waitingSearch] }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search queued · Next Fri 09:00" });
+    expect(computeAssistantStatus(baseInput({ openSearches: [waitingSearch], hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
+  });
+
+  it("says a search runs while a worker holds it that is not among the chosen ones", () => {
+    const at = (value: string) => new Date(`2026-11-26T${value}:00Z`);
+    const held = { status: "running", leaseExpiresAt: at("10:21") };
+    const task = { id: "t1", kind: "search" as const, executor: "codex" as const, requestId: null, ...held, startedAt: at("10:19"), updatedAt: at("10:19"), createdAt: at("10:19") };
+    // Its worker was removed, or belongs to an executor no longer chosen.
+    for (const runningTasks of [[{ ...task, claimedBy: "codex-removed" }], [{ ...task, executor: "hermes" as const, claimedBy: "hermes-1" }]]) {
+      expect(computeAssistantStatus(baseInput({ runningTasks, openSearches: [held] }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search running · Next Fri 09:00" });
+    }
+    // A worker took it after the running tasks were read; another search waits behind it.
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, openSearches: [waitingSearch, held] }))).toMatchObject({ title: "Orbit is ready", meta: "Search running · No search source" });
+    // Its worker stopped: it waits for another one.
+    expect(computeAssistantStatus(baseInput({ openSearches: [{ ...held, leaseExpiresAt: at("10:20") }] }))).toMatchObject({ meta: "Search queued · Next Fri 09:00" });
   });
 
   it("asks for a search source while none is switched on, and names where", () => {
@@ -67,7 +83,7 @@ describe("assistant status derivation", () => {
     // A scheduled search that did not start had no source to start with.
     expect(computeAssistantStatus(baseInput({ noSearchSource: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject(needsSource);
     // A search queued before the last source was switched off still runs.
-    expect(computeAssistantStatus(baseInput({ noSearchSource: true, searchQueued: true }))).toMatchObject({ state: "ready", tone: "good", title: "Orbit is ready", meta: "Search queued · No search source" });
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, openSearches: [waitingSearch] }))).toMatchObject({ state: "ready", tone: "good", title: "Orbit is ready", meta: "Search queued · No search source" });
   });
 
   it("reports working for searching, answering a question, and scoring a role", () => {

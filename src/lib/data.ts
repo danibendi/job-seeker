@@ -165,9 +165,8 @@ async function loadAssistantStatus(
     .where(and(inArray(automationRuns.workflow, ["daily_search", "search"]), eq(automationRuns.status, "succeeded")))
     .orderBy(sql`coalesce(${automationRuns.completedAt}, ${automationRuns.startedAt}) desc nulls last`)
     .limit(1);
-  // Running too, in the same read: a worker can take the search between this read and the running tasks', and both would miss it.
-  const readUnfinishedSearch = () => store.select({ id: agentTasks.id }).from(agentTasks)
-    .where(and(eq(agentTasks.kind, "search"), inArray(agentTasks.status, ["queued", "running"]))).limit(1);
+  const readOpenSearches = () => store.select({ status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt }).from(agentTasks)
+    .where(and(eq(agentTasks.kind, "search"), inArray(agentTasks.status, ["queued", "running"])));
   const readElapsedOccurrence = () => elapsedDue
     ? store.select({ key: agentScheduleOccurrences.occurrenceKey })
       .from(agentScheduleOccurrences)
@@ -182,7 +181,7 @@ async function loadAssistantStatus(
   let waitingRequests: number;
   let latestTaskSearch: Awaited<ReturnType<typeof readLatestTaskSearch>>;
   let latestLegacySearch: Awaited<ReturnType<typeof readLatestLegacySearch>>;
-  let unfinishedSearch: Awaited<ReturnType<typeof readUnfinishedSearch>>;
+  let openSearches: Awaited<ReturnType<typeof readOpenSearches>>;
   let elapsedOccurrence: Awaited<ReturnType<typeof readElapsedOccurrence>>;
 
   if (sequential) {
@@ -193,7 +192,7 @@ async function loadAssistantStatus(
     waitingRequests = await readWaiting();
     latestTaskSearch = await readLatestTaskSearch();
     latestLegacySearch = await readLatestLegacySearch();
-    unfinishedSearch = await readUnfinishedSearch();
+    openSearches = await readOpenSearches();
     elapsedOccurrence = await readElapsedOccurrence();
   } else {
     [
@@ -204,7 +203,7 @@ async function loadAssistantStatus(
       waitingRequests,
       latestTaskSearch,
       latestLegacySearch,
-      unfinishedSearch,
+      openSearches,
       elapsedOccurrence,
     ] = await Promise.all([
       readExecution(),
@@ -214,7 +213,7 @@ async function loadAssistantStatus(
       readWaiting(),
       readLatestTaskSearch(),
       readLatestLegacySearch(),
-      readUnfinishedSearch(),
+      readOpenSearches(),
       readElapsedOccurrence(),
     ]);
   }
@@ -238,8 +237,7 @@ async function loadAssistantStatus(
     workerPauses,
     runningTasks,
     waitingRequests,
-    // The status asks this only when no worker is seen working.
-    searchQueued: unfinishedSearch.length > 0,
+    openSearches,
     noSearchSource: !executionRow?.searchSources.length,
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
