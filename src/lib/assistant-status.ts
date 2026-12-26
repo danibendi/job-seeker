@@ -82,8 +82,11 @@ export type AssistantStatusInput = {
   workerPauses: readonly WorkerPauseRef[];
   runningTasks: readonly RunningTaskRef[];
   waitingRequests: number;
-  /** A search is waiting to start, or was left behind by a worker that stopped. */
-  searchQueued?: boolean;
+  /**
+   * The searches queued or running, from one read: a worker can take one after `runningTasks` was read.
+   * One a worker holds runs, even when that worker is no longer chosen or registered.
+   */
+  openSearches?: ReadonlyArray<{ status: string; leaseExpiresAt: Date | null }>;
   /** Setup has no search source switched on, so no search can start. */
   noSearchSource?: boolean;
   lastSuccessfulSearchAt: Date | null;
@@ -646,9 +649,13 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     };
   }
 
+  const openSearches = input.openSearches ?? [];
+  const searchPart = openSearches.some((search) => search.status === "running" && !isInterruptedTask(search, now)) ? "Search running"
+    : openSearches.length > 0 ? "Search queued" : null;
+
   // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
   // Before the missed search: without a source no scheduled search can start, so this is why it did not.
-  if (input.noSearchSource && !input.searchQueued) {
+  if (input.noSearchSource && !searchPart) {
     return {
       state: "ready",
       tone: "warn",
@@ -670,9 +677,9 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     const when = elapsedDue.localDate === todayLocalDate
       ? elapsedDue.time
       : `${elapsedDue.weekday} ${elapsedDue.time}`;
-    const meta = input.searchQueued ? "Search queued" : input.lastSuccessfulSearchAt
+    const meta = searchPart ?? (input.lastSuccessfulSearchAt
       ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
-      : "No completed search yet";
+      : "No completed search yet");
     return {
       state: "missed",
       tone: "warn",
@@ -685,9 +692,9 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     };
   }
 
-  const lastPart = input.searchQueued ? "Search queued" : input.lastSuccessfulSearchAt
+  const lastPart = searchPart ?? (input.lastSuccessfulSearchAt
     ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
-    : "No searches yet";
+    : "No searches yet");
   const next = getNextScheduledSearch(input.schedule, tz, now);
   const nextPart = input.noSearchSource ? "No search source" : next ? `Next ${formatRelativeNextSchedule(next, now, tz)}` : "Schedule paused";
   return {

@@ -11,6 +11,7 @@ import { buildTaskContextInstructions, linkedinStageFinished } from "@/lib/agent
 import type { AgentTaskRecord } from "@/lib/agent-tasks";
 import {
   isAllowedSigninLink,
+  linkedinCardShown,
   linkedinCardState,
   linkedinCatchUpLookbackSeconds,
   linkedinLookbackDays,
@@ -82,6 +83,21 @@ describe("LinkedIn card state", () => {
   it("shows a closed window, not opening, while the worker closes it", () => {
     const passed = row({ signinTaskId: TASK, signinReadyAt: minutes(-31), signinExpiresAt: minutes(-1) });
     expect(state(passed, running)).toEqual({ kind: "window_closed", closedAt: minutes(-1), settling: true });
+  });
+
+  it("stays in Settings until an open sign-in ends when LinkedIn is switched off as a source", () => {
+    const shown = (state: ReturnType<typeof linkedinCardState>) => [linkedinCardShown(state, true), linkedinCardShown(state, false)];
+    const opened = { signinTaskId: TASK, signinLiveUrl: LINK, signinReadyAt: minutes(-1) };
+    const card = (connection: LinkedinConnectionRow | null, task: SigninTaskRef | null) => linkedinCardState({ row: connection, task, lastReadAt: null, now });
+    expect(shown(card(row({ signinTaskId: TASK }), { ...running, status: "queued" }))).toEqual([true, true]);
+    expect(shown(card(row({ ...opened, signinExpiresAt: minutes(20) }), running))).toEqual([true, true]);
+    // The window closed and the worker is still stopping its browser.
+    expect(shown(card(row({ ...opened, signinExpiresAt: minutes(-1) }), running))).toEqual([true, true]);
+    // Ended: cancelled, timed out, connected, or never started.
+    expect(shown(card(row({ signinTaskId: TASK, signinOutcome: "cancelled" }), { ...running, status: "cancelled" }))).toEqual([true, false]);
+    expect(shown(card(row({ signinOutcome: "expired", signinExpiresAt: minutes(-5) }), null))).toEqual([true, false]);
+    expect(shown(card(row({ status: "connected", accountName: "Alex Morgan" }), null))).toEqual([true, false]);
+    expect(shown(card(null, null))).toEqual([true, false]);
   });
 
   it("keeps a connected account when a switch attempt timed out", () => {
