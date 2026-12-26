@@ -98,6 +98,7 @@
             "addressStable": null,
             "addressTag": null,
             "country": null,
+            "held": null,
             "mode": "local"
           },
           "finalCheck": "clear",

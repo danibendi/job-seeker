@@ -128,18 +128,35 @@ class AddressTest(unittest.TestCase):
 
 class RecheckTest(unittest.TestCase):
     def test_the_second_report_says_whether_the_connection_held(self):
+        # Three answers are told apart: the same connection; a home-type
+        # connection in the same country with another address (which a
+        # home-type connection may change by itself); and a report that says
+        # outright it is not the connection required. A report that names no
+        # type or no country says nothing either way.
         cases = {
-            'same connection': (MANAGED, True),
-            'another exit address': ({**MANAGED, 'exitIp': '203.0.113.9'}, False),
-            'another country': ({**MANAGED, 'country': 'yy'}, False),
-            'another mode': ({**MANAGED, 'mode': 'direct'}, False),
+            'same connection': (MANAGED, True, True),
+            'another exit address': ({**MANAGED, 'exitIp': '203.0.113.9'}, False, True),
+            'no exit address': ({'mode': 'managed', 'country': 'zz'}, False, True),
+            'another country': ({**MANAGED, 'country': 'yy'}, False, False),
+            'another country and address': ({**MANAGED, 'country': 'yy', 'exitIp': '203.0.113.9'}, False, False),
+            'another mode': ({**MANAGED, 'mode': 'direct'}, False, False),
+            'another mode, no country': ({'mode': 'direct', 'exitIp': ADDRESS}, False, False),
+            'another country, no mode': ({'country': 'yy', 'exitIp': ADDRESS}, False, False),
+            'no mode': ({'country': 'zz', 'exitIp': ADDRESS}, False, None),
+            'no country': ({'mode': 'managed', 'exitIp': ADDRESS}, False, None),
+            'a country that cannot be read': ({**MANAGED, 'country': 'zzz'}, False, None),
+            'an empty report': ({}, False, None),
         }
-        for name, (second, stable) in cases.items():
+        for name, (second, stable, held) in cases.items():
             with self.subTest(second=name):
                 cloud = started([MANAGED, second])
+                self.assertIsNone(cloud.connection['held'])
                 self.assertIs(cloud.recheck_connection()['addressStable'], stable)
                 self.assertIs(cloud.connection['addressStable'], stable)
+                self.assertIs(cloud.connection['held'], held)
+                # The record keeps the connection the session was started on.
                 self.assertEqual(cloud.connection['country'], 'zz')
+                self.assertEqual(cloud.connection['mode'], 'managed')
                 self.assertNotIn('203.0.113', json.dumps(cloud.connection))
 
     def test_a_failed_second_report_leaves_the_record_as_it_was(self):
@@ -151,6 +168,8 @@ class RecheckTest(unittest.TestCase):
                 self.assertEqual(cloud.recheck_connection(), before)
                 self.assertEqual(cloud.connection, before)
                 self.assertIsNone(cloud.connection['addressStable'])
+                # Nothing could be read: neither held nor not held.
+                self.assertIsNone(cloud.connection['held'])
 
 
 class ConfiguredBrowserTest(unittest.TestCase):

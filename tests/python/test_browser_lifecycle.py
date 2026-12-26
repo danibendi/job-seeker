@@ -25,13 +25,17 @@ def provider(mode, proxy=MANAGED, log=None, session=None, usage=None):
     """A local stand-in for the provider.
 
     ``proxy`` is the connection report: a dict sent as JSON, an int sent as that
-    HTTP status, or bytes sent as the raw body. ``log`` collects every request
+    HTTP status, or bytes sent as the raw body. A list gives one report for
+    each time it is asked for, in order, and the last one from then on: the
+    first is read when the browser starts and the next before it stops.
+    ``log`` collects every request
     as (method, path); ``events`` keeps only allocations and stop requests.
     ``session`` adds to what an allocation answers, for a test that points the
     worker's reader at a local stand-in for the browser itself. ``usage`` is
     what the provider reports the browser used, with its state.
     """
     events = []
+    reports = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -72,10 +76,14 @@ def provider(mode, proxy=MANAGED, log=None, session=None, usage=None):
 
         def do_GET(self):
             if self.path.endswith('/proxy'):
-                if isinstance(proxy, int):
-                    self.reply({}, proxy)
+                report = proxy
+                if isinstance(proxy, list):
+                    report = proxy[min(len(reports), len(proxy) - 1)]
+                    reports.append(report)
+                if isinstance(report, int):
+                    self.reply({}, report)
                 else:
-                    self.reply(proxy)
+                    self.reply(report)
                 return
             if self.path.split('?')[0].endswith('/browsers'):
                 # The list of running browsers: none besides the one a test starts.

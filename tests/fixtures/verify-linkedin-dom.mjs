@@ -52,7 +52,7 @@ const template = (pattern, name) => {
   return match[1];
 };
 const authTemplate = template(
-  /const AUTH = (String\.raw`[\s\S]*?`);\n\nfunction shouldRetryMissingAuth/,
+  /\nconst AUTH = (`[\s\S]*?`);\n\nfunction shouldRetryMissingAuth/,
   'auth',
 );
 const retryFunctionMatch = source.match(
@@ -102,24 +102,31 @@ const explicitZeroResult = vm.runInNewContext(`(${explicitZeroMatch[0]})`);
 const generate = (taggedTemplate, context = {}) =>
   vm.runInNewContext(taggedTemplate, { ...shared, ...context });
 const authExpression = generate(authTemplate);
-// The quick look, and the one place it and the full look take their answer from.
-const quickLookExpression = generate(template(/\nconst CHECK = (`[\s\S]*?`);\n/, 'quick-look'));
-if (authExpression.split(PAGE_CHECK).length !== 2 || quickLookExpression.split(PAGE_CHECK).length !== 2) {
-  throw new Error('page_check_not_shared');
+// The look before every event and every page, where the account button is,
+// and the one place they and the full look take their answer from.
+const quickLookExpression = generate(template(/\nconst LOOK = (`[\s\S]*?`);\n/, 'quick-look'));
+const accountButtonExpression = generate(
+  template(/\nconst meButton = \(point = null\) => (`[\s\S]*?`);\n/, 'account-button'), { point: null });
+for (const expression of [authExpression, quickLookExpression, accountButtonExpression]) {
+  if (expression.split(PAGE_CHECK).length !== 2) throw new Error('page_check_not_shared');
 }
 // The fixture page is served from this machine over plain http. For the checks
 // of who is signed in, the expression's own-site test is pointed at it, the
 // way the reader points it at a test host; everything else is as written.
 const ownSiteTest = "location.protocol === 'https:' && location.hostname === 'www.linkedin.com'";
 if (authExpression.split(ownSiteTest).length !== 2) throw new Error('auth_own_site_test_changed');
-const authOnOwnSite = authExpression
+const onOwnSite = expression => expression
   .replace(ownSiteTest, "location.protocol === 'http:' && location.hostname === '127.0.0.1'")
   .replaceAll('https://www.linkedin.com', 'https://own-site-fixture.test');
+const authOnOwnSite = onOwnSite(authExpression);
+const quickLookOnOwnSite = onOwnSite(quickLookExpression);
+const accountButtonOnOwnSite = onOwnSite(accountButtonExpression);
 const expansionExpression = generate(expansionTemplate, jobScope);
 const detailExpression = expansion => generate(detailTemplate, { ...jobScope, expansion });
 const zeroExpression = generate(zeroTemplate);
 const footerExpression = generate(footerTemplate);
-for (const expression of [authExpression, quickLookExpression, expansionExpression, detailExpression({boundaryKnown: true})]) {
+for (const expression of [authExpression, quickLookExpression, accountButtonExpression, expansionExpression,
+  detailExpression({boundaryKnown: true})]) {
   new vm.Script(expression);
 }
 
@@ -350,40 +357,55 @@ try {
   const english = ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications'];
   const translated = ['Startseite', 'Ihr Netzwerk', 'Jobs', 'Nachrichten', 'Mitteilungen'];
   const links = labels => labels.map(label => `<a href="#">${label}</a>`).join('');
-  const photo = name => `<img class="global-nav__me-photo" alt="${name}" width="24" height="24">`;
+  const photo = (name, style = '') =>
+    `<img class="global-nav__me-photo" alt="${name}" width="24" height="24" style="display:inline-block;${style}">`;
   const legacy = (labels, me, names) =>
-    `<nav class="global-nav">${links(labels)}<button class="global-nav__me">${me}${names.map(photo).join('')}</button></nav>`;
+    `<nav class="global-nav">${links(labels)}<button class="global-nav__me">${me}${names.map(name => photo(name)).join('')}</button></nav>`;
   const modern = (labels, me) => `<header><nav>${links(labels)}<button>${me}</button></nav></header>`;
   const profileLink = (name, site = 'https://own-site-fixture.test') =>
     `<a href="${site}/in/${name.toLowerCase().replace(/\W+/g, '-')}/">${name}<br>View profile</a>`;
   const menu = entries =>
     `<div role="menu">${entries.map(entry => `<div>${entry}</div>`).join('')}<div><a href="#">Sign out</a></div></div>`;
-  const authCase = async (code, html, expected, expression = authOnOwnSite) => {
+  // `shell` is what the look before every event asks for: the one navigation
+  // bar a person can see, its one account button and, in the older layout,
+  // the one photo in it. `button` says whether the reader would find an
+  // account button to press.
+  const authCase = async (code, html, expected, ownSite = true) => {
     await showNavigation(html);
-    const auth = await evaluate(expression);
-    if ((await evaluate(quickLookExpression)).signInCheck !== auth.challenge) throw new Error(`quick_look_disagrees:${code}`);
-    const seen = { authenticated: auth.authenticated, challenge: auth.challenge,
-      identities: auth.identities.join('|'), needsAccountMenu: auth.needsAccountMenu };
+    const auth = await evaluate(ownSite ? authOnOwnSite : authExpression);
+    const quick = await evaluate(ownSite ? quickLookOnOwnSite : quickLookExpression);
+    // The look before an event says the same as the full look.
+    if (quick.signInCheck !== auth.challenge || quick.shell !== auth.shell || quick.pathname !== auth.pathname ||
+        JSON.stringify(quick.names) !== JSON.stringify(auth.identities) || JSON.stringify(auth.names) !== JSON.stringify(auth.identities)) {
+      throw new Error(`quick_look_disagrees:${code}:${JSON.stringify({ quick, auth })}`);
+    }
+    // A page that names one account shows whose session it is, never the other way round.
+    if (auth.authenticated && !auth.shell) throw new Error(`signed_in_without_the_evidence:${code}`);
+    const button = await evaluate(ownSite ? accountButtonOnOwnSite : accountButtonExpression);
+    const seen = { authenticated: auth.authenticated, challenge: auth.challenge, shell: auth.shell,
+      identities: auth.identities.join('|'), needsAccountMenu: auth.needsAccountMenu, button: button !== null };
     for (const [key, value] of Object.entries(expected)) {
       if (seen[key] !== value) throw new Error(`auth_evidence_wrong:${code}:${key}:${JSON.stringify(seen)}`);
     }
   };
   const signedOut = { authenticated: false, challenge: false };
+  const noEvidence = { ...signedOut, shell: false, needsAccountMenu: false };
   await authCase('legacy_english', legacy(english, 'Me', ['Avery Example']),
-    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false });
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false, shell: true, button: true });
   // The same page anywhere but on LinkedIn's own site is not a signed-in page.
-  await authCase('other_site', legacy(english, 'Me', ['Avery Example']), signedOut, authExpression);
+  await authCase('other_site', legacy(english, 'Me', ['Avery Example']), { ...signedOut, shell: false }, false);
   await authCase('legacy_translated', legacy(translated, 'Sie', ['Avery Example']),
-    { ...signedOut, identities: '', needsAccountMenu: false });
-  await authCase('legacy_nameless', legacy(english, 'Me', []), { ...signedOut, identities: '', needsAccountMenu: false });
+    { ...noEvidence, identities: '', button: false });
+  await authCase('legacy_nameless', legacy(english, 'Me', []), { ...noEvidence, identities: '' });
   await authCase('legacy_two_names', legacy(english, 'Me', ['Avery Example', 'Robin Sample']),
-    { ...signedOut, identities: 'Avery Example|Robin Sample' });
+    { ...noEvidence, identities: 'Avery Example|Robin Sample' });
   // The newer navigation names the account only inside its account menu.
-  await authCase('modern_menu_closed', modern(english, 'Me'), { ...signedOut, identities: '', needsAccountMenu: true });
+  await authCase('modern_menu_closed', modern(english, 'Me'),
+    { ...signedOut, identities: '', needsAccountMenu: true, shell: true, button: true });
   await authCase('modern_menu_open', modern(english, 'Me') + menu([profileLink('Avery Example')]),
-    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false });
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false, shell: true, button: true });
   await authCase('modern_translated', modern(translated, 'Sie') + menu([profileLink('Avery Example')]),
-    { ...signedOut, needsAccountMenu: false });
+    { ...noEvidence, button: false });
   await authCase('modern_two_names', modern(english, 'Me') + menu([profileLink('Avery Example'), profileLink('Robin Sample')]),
     { ...signedOut, identities: 'Avery Example|Robin Sample', needsAccountMenu: false });
   await authCase('modern_name_from_elsewhere',
@@ -392,12 +414,64 @@ try {
   // Exactly one account button, also when a name is already on the page: with
   // two, nobody can say whose name it is.
   const twoButtons = `<header><nav>${links(english)}<button>Me</button><button>Me</button></nav></header>`;
-  await authCase('modern_two_buttons_menu_closed', twoButtons, { ...signedOut, identities: '', needsAccountMenu: false });
+  await authCase('modern_two_buttons_menu_closed', twoButtons, { ...noEvidence, identities: '', button: false });
   await authCase('modern_two_buttons_menu_open', twoButtons + menu([profileLink('Avery Example')]),
-    { ...signedOut, identities: 'Avery Example', needsAccountMenu: false });
+    { ...noEvidence, identities: 'Avery Example', button: false });
   await authCase('legacy_two_buttons_one_name',
     `<nav class="global-nav">${links(english)}${`<button class="global-nav__me">Me${photo('Avery Example')}</button>`.repeat(2)}</nav>`,
-    { ...signedOut, identities: 'Avery Example', needsAccountMenu: false });
+    { ...noEvidence, identities: 'Avery Example', button: false });
+
+  // What a person cannot see is no evidence, and two of anything are not
+  // "one". These are the pages that were taken for signed-in pages before.
+  const meButton = (inside = '', style = '') => `<button class="global-nav__me" style="${style}">Me${inside}</button>`;
+  const legacyBar = (buttons, style = '') => `<nav class="global-nav" style="${style}">${links(english)}${buttons}</nav>`;
+  // Two account buttons a person can see, and one photo between them.
+  await authCase('legacy_two_buttons_one_photo', legacyBar(meButton(photo('Avery Example')) + meButton()),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('legacy_two_buttons_one_photo_reversed', legacyBar(meButton() + meButton(photo('Avery Example'))),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  // The account's photo is in the page and nobody can see it: it names nobody.
+  for (const [how, style] of Object.entries({ not_displayed: 'display:none', invisible: 'visibility:hidden',
+    transparent: 'opacity:0', no_size: 'width:0;height:0' })) {
+    await authCase(`legacy_hidden_photo:${how}`, legacyBar(meButton(photo('Avery Example', style))), { ...noEvidence, identities: '' });
+  }
+  for (const [how, style] of Object.entries({ not_displayed: 'display:none', invisible: 'visibility:hidden', transparent: 'opacity:0' })) {
+    // The photo's own style is fine; something around it hides it.
+    await authCase(`legacy_photo_in_a_hidden_wrapper:${how}`,
+      legacyBar(meButton(`<span style="${style}">${photo('Avery Example')}</span>`)), { ...noEvidence, identities: '' });
+    // The account button, or the whole bar, is hidden.
+    await authCase(`legacy_hidden_button:${how}`, legacyBar(meButton(photo('Avery Example'), style)),
+      { ...noEvidence, identities: '', button: false });
+    await authCase(`legacy_hidden_bar:${how}`, legacyBar(meButton(photo('Avery Example')), style),
+      { ...noEvidence, identities: '', button: false });
+    await authCase(`modern_hidden_button:${how}`,
+      `<header><nav>${links(english)}<button style="${style}">Me</button></nav></header>`, { ...noEvidence, button: false });
+    // A name in a menu nobody can see is not a name on the page.
+    await authCase(`modern_hidden_menu:${how}`,
+      modern(english, 'Me') + `<div style="${style}">${menu([profileLink('Avery Example')])}</div>`,
+      { ...signedOut, identities: '', needsAccountMenu: true, shell: true });
+  }
+  // A photo that is not inside the one account button is not that account's.
+  await authCase('legacy_photo_outside_the_button', legacyBar(meButton() + photo('Avery Example')), { ...noEvidence });
+  // Two navigation bars a person can see, in the newer and in the older layout.
+  await authCase('modern_two_bars', modern(english, 'Me') + modern(english, 'Me'), { ...noEvidence, identities: '', button: false });
+  await authCase('modern_two_bars_menu_open', modern(english, 'Me') + modern(english, 'Me') + menu([profileLink('Avery Example')]),
+    { ...noEvidence, button: false });
+  await authCase('legacy_two_bars', legacy(english, 'Me', ['Avery Example']) + legacy(english, 'Me', ['Avery Example']),
+    { ...noEvidence, button: false });
+  await authCase('one_bar_of_each_layout', legacy(english, 'Me', ['Avery Example']) + modern(english, 'Me'),
+    { ...noEvidence, button: false });
+  // A second bar that nobody can see does not count against the one they can.
+  await authCase('modern_second_bar_hidden',
+    modern(english, 'Me') + `<div style="display:none">${modern(english, 'Me')}</div>`,
+    { ...signedOut, needsAccountMenu: true, shell: true, button: true });
+  await authCase('legacy_second_bar_hidden',
+    legacy(english, 'Me', ['Avery Example']) + `<div style="display:none">${legacy(english, 'Me', ['Robin Sample'])}</div>`,
+    { authenticated: true, identities: 'Avery Example', shell: true, button: true });
+  // The older layout nests one bar in another: that is one bar.
+  await authCase('legacy_nested_bar',
+    `<header><nav class="global-nav">${links(english)}${meButton(photo('Avery Example'))}</nav></header>`,
+    { authenticated: true, identities: 'Avery Example', shell: true, button: true });
   await showNavigation('<nav class="global-nav"></nav>');
 
   await evaluate(`document.querySelector('#more').textContent = 'Expand hidden text';

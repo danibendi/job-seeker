@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import select
 import subprocess
+import threading
 from unittest.mock import patch
 
 from scripts.compass_worker import browser as browser_module
@@ -33,6 +34,8 @@ RESULT_IDS = [str(4455000000 + index) for index in range(25)]
 JOB_ID = "4455000003"
 REFUSED_ADDRESS = "https://www.linkedin.com/voyager/api/fixture"
 CHECK_ADDRESS = "https://www.linkedin.com/checkpoint/challenge/fixture"
+# Fixture text in place of a session cookie. It is nobody's.
+NEW_SESSION = "fixture-session-cookie-B-55e08b146a"
 
 
 class ScriptedChrome:
@@ -42,6 +45,8 @@ class ScriptedChrome:
         self.site = site
         self.process = None
         self.endpoint = None
+        # One instruction at a time: a test may give them from more than one thread.
+        self.turn = threading.Lock()
 
     def __enter__(self):
         self.process = subprocess.Popen(
@@ -66,9 +71,10 @@ class ScriptedChrome:
 
     def do(self, what, **arguments):
         """One instruction; returns once it has taken effect."""
-        self.process.stdin.write(json.dumps({"do": what, **arguments}) + "\n")
-        self.process.stdin.flush()
-        answer = self._answer(15)
+        with self.turn:
+            self.process.stdin.write(json.dumps({"do": what, **arguments}) + "\n")
+            self.process.stdin.flush()
+            answer = self._answer(15)
         if "error" in answer:
             raise AssertionError("The scripted browser refused: " + str(answer["error"]))
         return answer.get("state", answer)
@@ -84,6 +90,30 @@ class ScriptedChrome:
     def show_check(self) -> None:
         """The page that is open turns into a check, with no new page loaded."""
         self.do("set", values={"shown": "check"})
+
+    def go_to_check(self) -> None:
+        """The browser reports that the page went to a check's address."""
+        self.do("address", url=CHECK_ADDRESS)
+
+    def server_error(self, status=500, url=REFUSED_ADDRESS) -> None:
+        """LinkedIn answers a request of the page with a server error."""
+        self.do("refuse", url=url, status=status)
+
+    def when(self, method, *then, nth=1) -> None:
+        """Carries out instructions at the moment the reader's nth request of that kind arrives."""
+        self.do("when", method=method, nth=nth, then=list(then))
+
+    def looks_answered(self, answered: bool) -> None:
+        """Whether the page answers a look at it from now on; everything else is answered either way."""
+        self.do("blind", off=answered)
+
+    def remove_cookie(self) -> None:
+        """The browser no longer holds LinkedIn's session cookie."""
+        self.do("set", values={"cookie": None})
+
+    def sign_in(self, account=ACCOUNT) -> None:
+        """Somebody signs in at the browser: it holds a new session, and the page shows that account."""
+        self.do("set", values={"cookie": NEW_SESSION, "account": account, "shown": "signed-in", "kind": "signed-in"})
 
     def _end(self):
         process, self.process = self.process, None
@@ -125,3 +155,21 @@ def test_reader(**environment):
 
     with patch.object(browser_module.subprocess, "Popen", new=started):
         yield
+
+
+# Instructions for ``ScriptedChrome.when``: what happens at that moment.
+def refusal(status=429, url=REFUSED_ADDRESS) -> dict:
+    return {"do": "refuse", "url": url, "status": status}
+
+
+def check_address() -> dict:
+    return {"do": "address", "url": CHECK_ADDRESS}
+
+
+def page_becomes(**values) -> dict:
+    return {"do": "set", "values": values}
+
+
+def no_look_answered() -> dict:
+    """From that moment the page no longer answers a look at it; everything else is answered."""
+    return {"do": "blind"}

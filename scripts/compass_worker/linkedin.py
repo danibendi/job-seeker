@@ -8,15 +8,19 @@ One run is one sitting: a small, paced read of one person's own account (see
 ``linkedin_pace``). While the first pass is unfinished it takes an early look
 for new roles, in at most half its time, then opens one result page of the
 first pass, then reads what earlier sittings left over, newest first, and then
-goes on with the first pass. It stops at once when LinkedIn asks for a check,
-signs the account out, refuses a page or answers slowly, and it never tries
-another way to the same page. The app is told about such trouble the moment it
-is seen, and nothing that goes wrong afterwards replaces it. Before the browser
-closes, the reader is asked once more whether it saw any such trouble after its
-last answer. The sitting's time is a deadline, counted from when the worker
-received the task and never later than the moment the app named: no command is
-waited for past it. Every record says whether a browser was started and whether
-its stop was confirmed.
+goes on with the first pass. When the time left could not hold both for
+certain, the first pass's page is opened before the early look. It stops at
+once when LinkedIn asks for a check, signs the account out, refuses a page or
+answers slowly, and it never tries another way to the same page. The app is
+told about such trouble the moment it is seen. The worst trouble a reading
+meets is how it ended: a check that follows a refusal is told to the app as
+well, at once, and nothing else that goes wrong afterwards replaces it. Before
+the browser closes, the reader is asked once more whether it saw any such
+trouble after its last answer, and its answer to closing its tab says what it
+saw up to then. The sitting's time is a deadline, counted from when the worker
+received the task and never later than the moment the app named: no browser
+command is waited for past it. Every record says whether a browser was started
+and whether its stop was confirmed.
 """
 from __future__ import annotations
 
@@ -36,8 +40,8 @@ from .browser import BrowserDeadline, BrowserError, CloudLifecycleUncertain, Con
 from .client import ApiError, without_reading_record
 from .mcp import TaskMcp
 from .linkedin_pace import (
-    MAX_GAP_SECONDS, Pacer, ResponseGuard, SittingAllowance, SourceBackoff, fitting_trouble, refused_outright,
-    run_record, trouble_from_auth,
+    MAX_GAP_SECONDS, SIGN_IN_TROUBLES, Pacer, ResponseGuard, SittingAllowance, SourceBackoff, fitting_trouble,
+    run_record, trouble_from_auth, trouble_rank,
 )
 from .linkedin_signin import LinkedInSignin, browser_stopped
 from .runner import AdapterResult
@@ -62,12 +66,25 @@ READ_BUDGET_BELOW_SECONDS = 200
 # Every browser command ends this long before the sitting's time is up. What
 # follows fits in it even when the reader has stopped answering: the last
 # question to the reader (6 seconds at most), closing its tab (7) and ending
-# its process (4).
+# its process (4), which is browser.ENDING_SECONDS.
 CLOSING_SECONDS = 20
 # A search lane with one of these stops is not read again: the gap stays.
 TERMINAL_LANE_STOPS = frozenset({"source_cap", "pagination_unverified"})
 # The share of a reading's remaining time its early look for new roles may use.
 EARLY_LOOK_TIME_SHARE = 0.5
+# The early look comes before the first pass's result page only when that page
+# still fits after it. What the page needs (the time to start one and the wait
+# before it) is held back from the look, and so is time for the worker's own
+# calls to the app in between. Recording the look's last page takes up to six
+# of them (which roles are known, the roles, the page, a search that reached
+# the source's limit, the progress note, and the first pass's state), and each
+# is waited for as long as the worker waits for the app: 30 seconds unless the
+# operator set longer. When the time left cannot hold all of that and a page
+# of the look, the first pass's page is opened first and the look takes half
+# of what is left afterwards.
+APP_CALL_SECONDS = 30
+APP_CALLS_BEFORE_FIRST_PASS = 6
+FIRST_PASS_HOLD_SECONDS = RESULT_PAGE_SECONDS + MAX_GAP_SECONDS + APP_CALLS_BEFORE_FIRST_PASS * APP_CALL_SECONDS
 
 
 def actionable(state) -> bool:
@@ -88,10 +105,18 @@ def actionable(state) -> bool:
     return bool(state.get("pending_detail_count") or waiting)
 
 
+SIGNED_OUT_MESSAGE = ("LinkedIn signed you out or asked for a check. Searches skip LinkedIn until you sign in again "
+                      "in Settings → Search.")
+OTHER_ACCOUNT_MESSAGE = "LinkedIn shows a different account from the one connected in Settings"
+
+
 class AuthenticationRequired(BrowserError):
-    def __init__(self, message, evidence):
+    """A sign-in stop. ``kind`` is the trouble's word when the reader named it itself."""
+
+    def __init__(self, message, evidence, kind=None):
         super().__init__(message)
         self.evidence = evidence
+        self.kind = kind if kind in SIGN_IN_TROUBLES else None
 
 
 def utc_now():
@@ -210,20 +235,14 @@ def expected_account_name(task) -> str:
 def assert_account(auth, expected, **context):
     evidence = sanitized_auth_evidence(auth, expected, **context)
     if not auth.get("authenticated") or auth.get("challenge"):
-        raise AuthenticationRequired(
-            "LinkedIn signed you out or asked for a check. Searches skip LinkedIn until you sign in again in Settings → Search.",
-            evidence,
-        )
+        raise AuthenticationRequired(SIGNED_OUT_MESSAGE, evidence)
     identities = {
         " ".join(value.casefold().split())
         for value in auth.get("identities", [])
         if isinstance(value, str) and value.strip()
     }
     if identities != {" ".join(expected.casefold().split())}:
-        raise AuthenticationRequired(
-            "LinkedIn shows a different account from the one connected in Settings",
-            evidence,
-        )
+        raise AuthenticationRequired(OTHER_ACCOUNT_MESSAGE, evidence)
 
 
 class LinkedInCollector:
@@ -259,9 +278,11 @@ class LinkedInCollector:
         track_counts = {track: {"pages": 0, "details": 0} for track in ("fresh", "backfill")}
         states, stops, browser = {}, [], None
         cleanup_confirmed = True
-        # The first trouble this sitting saw: a check, a sign-out, another
-        # account, a refusal, or slow or failing answers. It is kept whatever
-        # happens afterwards.
+        # The worst trouble this sitting saw: a check, another account, a
+        # sign-out, a refusal, or slow or failing answers, in that order. The
+        # first one seen stands until a worse one is seen, which the app is
+        # told about as well; ``earlier`` then names the milder one. Nothing
+        # else that happens afterwards replaces it.
         first_trouble = {}
         # A browser that did not confirm it closed after trouble. It is
         # reported beside the trouble, never in its place.
@@ -272,6 +293,19 @@ class LinkedInCollector:
         page_attempts = {track: {} for track in ("fresh", "backfill")}
         active_track = None
         active_phase = None
+
+        def first_pass_hold():
+            """The time the early look leaves the first pass's result page, in seconds.
+
+            What the page needs, and the longest the worker's calls to the app
+            in between can take: each is waited for as long as this worker
+            waits for the app, which the operator may have set above the
+            usual 30 seconds.
+            """
+            waits = (getattr(mcp, "timeout", None), getattr(getattr(control, "client", None), "timeout_seconds", None))
+            longest = max([APP_CALL_SECONDS, *(float(wait) for wait in waits
+                                              if type(wait) in (int, float) and math.isfinite(wait))])
+            return RESULT_PAGE_SECONDS + MAX_GAP_SECONDS + APP_CALLS_BEFORE_FIRST_PASS * longest
 
         def refresh(track):
             states[track] = mcp.call("get_linkedin_scan_state", track=track, **plan)
@@ -323,23 +357,41 @@ class LinkedInCollector:
                 first_trouble["untold"].remove(track)
             return not first_trouble["untold"]
 
-        def note_trouble(error):
-            """Keeps the first trouble seen and tells the app at once, before the browser is closed."""
-            if first_trouble:
-                return
+        def trouble_word(error):
+            """The stop a trouble makes and its word, as the app takes them."""
             if isinstance(error, AuthenticationRequired):
-                reason, kind = "authentication_required", trouble_from_auth(error.evidence)
+                return "authentication_required", fitting_trouble(
+                    "authentication_required", error.kind or trouble_from_auth(error.evidence))
+            return "source_backoff", fitting_trouble("source_backoff", error.kind)
+
+        def note_trouble(error):
+            """Keeps the worst trouble seen and tells the app at once, before the browser is closed.
+
+            The first trouble stands until a worse one is seen: a check after
+            a refusal is told to the app as well, with another stop call, and
+            becomes how the reading ended. Trouble that is no worse than what
+            the reading already has changes nothing and sends nothing. True
+            when this trouble is now the reading's.
+            """
+            reason, kind = trouble_word(error)
+            if first_trouble and trouble_rank(kind) <= trouble_rank(first_trouble["kind"]):
+                return False
+            if isinstance(error, AuthenticationRequired):
                 evidence = {key: value for key, value in error.evidence.items() if key != "track"}
                 # The track being read first, then any other this sitting has open.
                 tracks = [active_track, *(track for track in states if track != active_track)]
             else:
-                reason, kind = "source_backoff", error.kind
                 evidence, tracks = {"detail": kind}, [active_track]
-            kind = fitting_trouble(reason, kind)
+            # The milder trouble it replaces stays on the record: a refusal if
+            # the reading met one (it has a rest of its own), else the first.
+            before = [word for word in (first_trouble.get("earlier"), first_trouble.get("kind")) if word]
+            earlier = "refused" if "refused" in before else before[0] if before else None
+            first_trouble.clear()
             first_trouble.update(reason=reason, kind=kind, message=str(error), evidence=evidence,
-                                 track=active_track, untold=tracks)
+                                 track=active_track, untold=tracks, earlier=earlier)
             sitting["stop"], sitting["trouble"] = reason, kind
             record_trouble()
+            return True
 
         def browser_opened():
             """Whether this reading started a browser: a hosted one was asked for, or the local reader was started."""
@@ -405,7 +457,7 @@ class LinkedInCollector:
                         browser=browser, stop_reason=first_trouble.get("reason") or sitting["stop"] or "finished",
                         trouble=first_trouble.get("kind") or sitting["trouble"], left=sitting["left"],
                         browser_opened=browser_opened(), browser_closed=browser_closed(),
-                        final_check=sitting["final_check"]),
+                        final_check=sitting["final_check"], earlier_trouble=first_trouble.get("earlier")),
                     **extra}
 
         def cleanup_note():
@@ -561,30 +613,64 @@ class LinkedInCollector:
                     arguments["readBudgetMs"] = int(max(3.2, spare - JOB_PAGE_SECONDS) * 1000)
                 return browser.command(op, **arguments)
 
+            def troubles_in(page, response, *, ending=False, **where):
+                """Every trouble one answer of the reader's names, the mildest first.
+
+                A refusal, a page the reader could not make out, or slow or
+                failing answers; and a sign-in stop. The reader's own word for
+                a sign-in stop (``signInStop``) always counts, whatever else
+                the answer says: a check that came with a refusal, or after
+                one, is both. Otherwise the page's account is compared with
+                the one expected here, as a second line behind the reader's
+                own comparison. After a bare refusal the reader does nothing
+                more on the page, so what it could read of the account does
+                not count against it.
+                """
+                named = page if isinstance(page, dict) else {}
+                auth = named.get("auth") if isinstance(named.get("auth"), dict) else {}
+                reason = sitting["guard"].observe(response, ending=ending)
+                refused = reason == "refused" or named.get("refused") is True
+                unknown = named.get("stateUnknown") is True
+                found = []
+                if refused:
+                    found.append(SourceBackoff("refused"))
+                elif unknown:
+                    # The reader could not establish what the page showed, or
+                    # whose session it was, and sent it nothing more.
+                    found.append(SourceBackoff("errors"))
+                elif reason:
+                    found.append(SourceBackoff(reason))
+                if named.get("signInStop") is True:
+                    evidence = sanitized_auth_evidence({**auth, "authenticated": bool(auth.get("authenticated"))},
+                                                       expected, **where)
+                    kind = named.get("kind") if named.get("kind") in SIGN_IN_TROUBLES else None
+                    if kind is None and not (evidence["authenticated"] and not evidence["identityMatched"]):
+                        # The reader stopped for the page, not for the name on it.
+                        evidence = {**evidence, "authenticated": False, "challenge": True}
+                    found.append(AuthenticationRequired(
+                        OTHER_ACCOUNT_MESSAGE if (kind or trouble_from_auth(evidence)) == "different_account"
+                        else SIGNED_OUT_MESSAGE, evidence, kind))
+                elif isinstance(page, dict) and not unknown and (not refused or auth.get("challenge")):
+                    try:
+                        assert_account(auth, expected, **where)
+                    except AuthenticationRequired as error:
+                        found.append(error)
+                return found
+
             def checked(page, **where):
                 """Stops the sitting on sign-in trouble, a refusal, or slow or failing answers.
 
                 The app is told the moment the trouble is seen, while the
                 browser is still open, so nothing that goes wrong while it
-                closes can lose it.
+                closes can lose it. An answer that names two troubles (a
+                refusal and a check) has both told, and the worse one ends
+                the sitting.
                 """
-                response = getattr(browser, "last_response", None)
-                auth = page.get("auth", {})
-                if refused_outright(response, auth):
-                    sitting["guard"].observe(response)
-                    refusal = SourceBackoff("refused")
-                    note_trouble(refusal)
-                    raise refusal
-                try:
-                    assert_account(auth, expected, **where)
-                except AuthenticationRequired as error:
-                    note_trouble(error)
-                    raise
-                reason = sitting["guard"].observe(response)
-                if reason:
-                    backing_off = SourceBackoff(reason)
-                    note_trouble(backing_off)
-                    raise backing_off
+                found = troubles_in(page, getattr(browser, "last_response", None), **where)
+                for trouble in found:
+                    note_trouble(trouble)
+                if found:
+                    raise max(found, key=lambda trouble: trouble_rank(trouble_word(trouble)[1]))
 
             def ingest(items, label):
                 if not items:
@@ -805,15 +891,40 @@ class LinkedInCollector:
             backoff = None
             early_pages, early_jobs = max_pages // 2, max_details // 2
 
+            def heard(page, response):
+                """What an answer of the reader's at the end of the session adds.
+
+                Its answer to the last question, and its answer to closing its
+                tab. Trouble in it is treated exactly as trouble seen while
+                reading: told to the app at once when it is the reading's
+                first or worse than what the reading had, and counted. Server
+                errors that arrived since the answer before count too.
+                Returns the trouble the reading now ends on when that changed,
+                else None.
+                """
+                found = troubles_in(page, response, ending=True)
+                if not found and isinstance(page, dict):
+                    # The reader reported trouble that names neither a refusal
+                    # nor an account problem. It is taken for a check, which
+                    # needs the owner.
+                    found = [AuthenticationRequired(
+                        SIGNED_OUT_MESSAGE,
+                        sanitized_auth_evidence({"authenticated": False, "challenge": True}, expected))]
+                if found and sitting["final_check"] == "clear":
+                    # Trouble that only the counting shows (a second server
+                    # error that arrived at the very end) is trouble seen at
+                    # the end like any other.
+                    sitting["final_check"] = "trouble"
+                changed = [trouble for trouble in found if note_trouble(trouble)]
+                return changed[-1] if changed else None
+
             def last_look():
                 """Asks the reader, before the browser closes, what it saw after its last answer.
 
                 A refusal, or a page that turned into a sign-in page or a
-                check, can arrive after the last page was read. It is treated
-                exactly as trouble seen while reading: kept as the reading's
-                first trouble if there was none, told to the app at once, and
-                counted. Returns that trouble, or None. A reader that was gone
-                or did not answer has nothing to add, and the record says so.
+                check, can arrive after the last page was read. A reader that
+                was gone or did not answer has nothing to add, and the record
+                says so. Returns what ``heard`` makes of the answer.
                 """
                 ask = getattr(browser, "acknowledge", None)
                 if not callable(ask):
@@ -821,24 +932,22 @@ class LinkedInCollector:
                 try:
                     page = ask()
                 except Exception:
-                    page = None
                     sitting["final_check"] = "unanswered"
-                else:
-                    sitting["final_check"] = getattr(browser, "final_check", None)
-                if not isinstance(page, dict) or first_trouble:
-                    # Nothing new: the reading's first trouble stays what it was.
                     return None
-                try:
-                    checked(page)
-                except (SourceBackoff, AuthenticationRequired) as error:
-                    return error
-                # The reader reported trouble that names neither a refusal nor
-                # an account problem. It is taken for a check, which needs the owner.
-                unnamed = AuthenticationRequired(
-                    "LinkedIn signed you out or asked for a check. Searches skip LinkedIn until you sign in again in Settings → Search.",
-                    sanitized_auth_evidence({"authenticated": False, "challenge": True}, expected))
-                note_trouble(unnamed)
-                return unnamed
+                sitting["final_check"] = getattr(browser, "final_check", None)
+                return heard(page, getattr(browser, "last_response", None))
+
+            def closing_look():
+                """What the reader saw up to the moment its tab closed, from its answer to closing.
+
+                The reader goes on noticing trouble after the last question,
+                and its answer to closing carries it: the app is told, and the
+                record says how the last question stands after it.
+                """
+                told = getattr(browser, "final_check", None)
+                if isinstance(told, str) and sitting["final_check"] is not None:
+                    sitting["final_check"] = told
+                return heard(getattr(browser, "closing_report", None), getattr(browser, "closing_response", None))
 
             # No browser is opened without the time to read at least one page.
             if (max_pages > 0 or max_details > 0) and room(JOB_PAGE_SECONDS):
@@ -855,6 +964,9 @@ class LinkedInCollector:
                 # ends early enough to close the browser by then. During the
                 # early look the look's own share is the limit as well.
                 browser.time_left = lambda: min(reading_left() - CLOSING_SECONDS, seconds_left())
+                # The reader is told whose account to expect before it reads
+                # anything, and compares the name on the page with it itself.
+                browser.expected_account = expected
 
                 @contextmanager
                 def owned_browser():
@@ -867,21 +979,40 @@ class LinkedInCollector:
                         failure = sys.exc_info()[1]
                         # In every ending, before the browser closes.
                         late = last_look()
+                        left_open = None
                         try:
                             browser.__exit__(*sys.exc_info())
+                        except Exception as error:
+                            left_open = error
+                        # The reader went on noticing trouble until its tab
+                        # closed: what its answer to closing says is taken
+                        # before anything else is decided.
+                        late = closing_look() or late
+                        if left_open is None:
                             sitting["exit_clean"] = True
                             cleanup_confirmed = browser_closed()
-                        except Exception as error:
+                        else:
                             sitting["exit_clean"] = False
                             if not first_trouble:
-                                raise
-                            # The sitting already ended on trouble, and that
-                            # stays its result. The browser that did not
-                            # confirm it closed is reported beside it.
-                            cleanup_error = error
+                                raise left_open
+                            # The sitting ended on trouble, and that stays
+                            # its result. The browser that did not confirm it
+                            # closed is reported beside it.
+                            cleanup_error = left_open
                         if late is not None and (failure is None or isinstance(failure, Exception)):
-                            # Trouble is why the reading ended, whatever else ended it.
+                            # Trouble is why the reading ended, whatever else
+                            # ended it; a worse one replaces a milder one.
                             raise late
+
+                def first_pass_page():
+                    """The first pass's one result page of this sitting, before anything left over is read.
+
+                    Its unread roles join the ones left over and are read
+                    newest first with them. Opened once a sitting.
+                    """
+                    if track_counts["backfill"]["pages"] == 0:
+                        scan_pages("backfill", page_limit=min(max_pages, counters["pages"] + 1),
+                                   job_limit=counters["details"], shared=False)
 
                 try:
                     with owned_browser():
@@ -904,9 +1035,22 @@ class LinkedInCollector:
                                 # An app that still wants the first pass finished first.
                                 states.pop("fresh", None)
                             else:
-                                look_until = self.clock() + max(0.0, reading_left()) * EARLY_LOOK_TIME_SHARE
+                                # The look's share also leaves what the first
+                                # pass's page needs and the time the worker's
+                                # own app calls in between can take. When that
+                                # leaves the look no room for a page of its
+                                # own, both may not fit: the first pass's page
+                                # is opened first, and the look takes half of
+                                # what is left after it.
+                                left = max(0.0, reading_left())
+                                share = min(left * EARLY_LOOK_TIME_SHARE, left - first_pass_hold())
+                                if share <= RESULT_PAGE_SECONDS:
+                                    first_pass_page()
+                                    share = max(0.0, reading_left()) * EARLY_LOOK_TIME_SHARE
+                                look_until = self.clock() + max(0.0, share)
                                 try:
-                                    scan_pages("fresh", page_limit=early_pages, job_limit=early_jobs, shared=True)
+                                    scan_pages("fresh", page_limit=counters["pages"] + early_pages,
+                                               job_limit=counters["details"] + early_jobs, shared=True)
                                 except BrowserDeadline:
                                     if getattr(browser, "unanswered", False):
                                         # The reader did not answer by the end
@@ -934,8 +1078,7 @@ class LinkedInCollector:
                                 # never use up the reading and hold it up; that
                                 # page's own unread roles join them and are
                                 # read newest first with the rest.
-                                scan_pages("backfill", page_limit=min(max_pages, counters["pages"] + 1),
-                                           job_limit=counters["details"], shared=False)
+                                first_pass_page()
                                 drain_details("backfill", limit=max_details, include_backlog=True)
                             # The first pass, page by page, each read before the next.
                             scan_pages("backfill", page_limit=max_pages, job_limit=max_details, shared=False)

@@ -15,6 +15,7 @@ import {
   linkedinCatchUpLookbackSeconds,
   linkedinLookbackDays,
   linkedinSearchAdmission,
+  linkedinSigninMode,
   linkedinSigninWindowSeconds,
   staleSigninOutcome,
   visibleSigninLink,
@@ -110,6 +111,18 @@ describe("LinkedIn card state", () => {
 });
 
 describe("searches and the LinkedIn connection", () => {
+  it("asks for a sign-in that is seen to happen whenever a connection existed and is not read now", () => {
+    // Connected and read: the owner wants another account.
+    expect(linkedinSigninMode(row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" }))).toBe("switch");
+    // LinkedIn signed her out or asked for a check: an account the browser still holds must not reconnect by itself.
+    expect(linkedinSigninMode(row({ status: "signed_out", accountName: "Alex Morgan", signinConnection: "zz" }))).toBe("fresh");
+    // A sign-in from before readings were paced.
+    expect(linkedinSigninMode(row({ status: "connected", accountName: "Alex Morgan", signinConnection: null }))).toBe("fresh");
+    // Never connected.
+    expect(linkedinSigninMode(row({ status: "not_connected" }))).toBe("connect");
+    expect(linkedinSigninMode(null)).toBe("connect");
+  });
+
   it("reads LinkedIn only while connected, and names the account to expect", () => {
     expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" })))
       .toEqual({ sources: ["linkedin", "public"], skipped: null, expectedName: "Alex Morgan", connectedAt: null });

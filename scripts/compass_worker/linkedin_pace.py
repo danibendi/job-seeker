@@ -213,14 +213,26 @@ class ResponseGuard:
 
     A refusal ends the sitting at once. A second slow page or a second server
     error ends it too. The reader never retries a page that was refused.
+
+    Every answer of the reader says how many server errors LinkedIn's own
+    hosts gave since the answer before it, over the whole session: while a
+    command ran, between two commands, and up to the moment the tab closed.
+    Each one is counted, so two errors end the reading whether they came in
+    one command, in two, or between commands.
     """
 
     def __init__(self, *, slow_page_seconds: float = SLOW_PAGE_SECONDS):
         self.slow_page_seconds = slow_page_seconds
         self.pages = self.slow = self.refused = self.errors = 0
 
-    def observe(self, response) -> str | None:
-        """Takes one page's response; returns why to stop, or None to go on."""
+    def observe(self, response, *, ending: bool = False) -> str | None:
+        """Takes one answer's response; returns why to stop, or None to go on.
+
+        ``ending`` marks the reader's answers to the last question and to
+        closing its tab. They are no page: only what LinkedIn answered since
+        the answer before counts, and a refusal the reader has already named
+        (it names a known refusal in every answer) is not counted twice.
+        """
         if not isinstance(response, dict):
             return None
         status = response.get("status")
@@ -228,12 +240,16 @@ class ResponseGuard:
         self.pages += 1 if status is not None else 0
         refused_requests = response.get("refused") if type(response.get("refused")) is int else 0
         server_errors = response.get("serverErrors") if type(response.get("serverErrors")) is int else 0
+        # The page's own answer is among the errors the reader counted. A
+        # reader that counted none still has that one.
+        own_error = type(status) is int and status >= 500 and status not in REFUSAL_STATUSES
+        self.errors += max(server_errors, 1 if own_error else 0, 0)
         if status in REFUSAL_STATUSES or refused_requests > 0:
-            self.refused += 1
+            if not ending or self.refused == 0:
+                self.refused += 1
             return "refused"
-        if (type(status) is int and status >= 500) or server_errors > 0:
-            self.errors += 1
-        if (isinstance(commit, (int, float)) and commit > self.slow_page_seconds * 1000) or response.get("complete") is False:
+        if not ending and ((isinstance(commit, (int, float)) and commit > self.slow_page_seconds * 1000)
+                           or response.get("complete") is False):
             self.slow += 1
         if self.errors >= SERVER_ERROR_LIMIT:
             return "errors"
@@ -259,6 +275,22 @@ class SourceBackoff(Exception):
 
 SIGN_IN_TROUBLES = ("challenge", "different_account", "signed_out")
 BACK_OFF_TROUBLES = ("refused", "slow", "errors")
+
+
+def trouble_rank(trouble) -> int:
+    """How bad a trouble is, from 0 (none). The worst trouble a reading met decides how it ended.
+
+    Slow answers or errors end the reading; a refusal also starts a rest; a
+    sign-out means the owner has to sign in again; a check or another account
+    is the worst. The app ranks them the same way (``troubleRank``).
+    """
+    if trouble in ("challenge", "different_account"):
+        return 4
+    if trouble == "signed_out":
+        return 3
+    if trouble == "refused":
+        return 2
+    return 1 if trouble in ("slow", "errors") else 0
 
 
 def fitting_trouble(stop_reason, trouble) -> str | None:
@@ -329,18 +361,25 @@ FINAL_CHECKS = ("not_needed", "clear", "trouble", "reader_gone", "unanswered")
 def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: int, jobs_by_address: int,
                seconds: float, pacer: Pacer | None, guard: ResponseGuard | None, browser, stop_reason: str,
                trouble: str | None, left: dict | None = None, browser_opened: bool = False,
-               browser_closed: bool = True, final_check: str | None = None) -> dict:
+               browser_closed: bool = True, final_check: str | None = None,
+               earlier_trouble: str | None = None) -> dict:
     """What one sitting did, in numbers only: no page content, no address, no account name.
 
     ``browser_opened`` says whether the reading started a browser at all, and
     ``browser_closed`` whether its stop was confirmed (the provider said the
     hosted browser stopped; the local reader's tab was confirmed gone and the
     reader ended normally). A reading that started none has nothing left open.
-    ``final_check`` is the answer to the worker's last question to the reader
-    before the browser closed: nothing more seen (``clear``), trouble seen
-    after the last page (``trouble``), a reader that had already ended and so
-    had nothing to add (``reader_gone``), or no answer in time, so nothing can
-    be said (``unanswered``); ``not_needed`` when no reader was started.
+    ``final_check`` is how the worker's last question to the reader ended,
+    kept up to the moment the reader closed its tab: the page was looked at,
+    the look was answered and showed no trouble, and nothing was seen while
+    the tab closed (``clear``); trouble was named (``trouble``); the reader
+    had ended and so had nothing to add (``reader_gone``); or the reader, or
+    the page it looked at, did not answer, so nothing can be said
+    (``unanswered``); ``not_needed`` when no reader was started.
+    ``stop_reason`` and ``trouble`` are the worst trouble the reading met.
+    ``earlier_trouble`` is a milder one it met before that (a refusal before a
+    check): the record names it as ``earlierTrouble``, and leaves the field
+    out when there was none.
     """
     opened = browser_opened is True
     pace = getattr(browser, "pace", None) if browser is not None else None
@@ -358,6 +397,9 @@ def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: i
         "stopReason": stop_reason,
         # Only a kind of trouble that fits the stop, and only as a word.
         "trouble": fitting_trouble(stop_reason, trouble),
+        **({"earlierTrouble": earlier_trouble}
+           if earlier_trouble in (*SIGN_IN_TROUBLES, *BACK_OFF_TROUBLES)
+           and earlier_trouble != fitting_trouble(stop_reason, trouble) else {}),
         "browserOpened": opened,
         "browserClosed": True if not opened else browser_closed is True,
         "finalCheck": final_check if final_check in FINAL_CHECKS else "not_needed",

@@ -126,6 +126,24 @@ export function linkedinSignedOut(row: Pick<LinkedinConnectionRow, "status" | "a
   return row?.status === "signed_out" || (row?.status === "connected" && !linkedinReadable(row));
 }
 
+export type LinkedinSigninMode = "connect" | "switch" | "fresh";
+
+/**
+ * What a sign-in session does about an account its browser already holds when
+ * it opens. `switch`: the owner is connected and wants another account, so the
+ * session waits for a different account or a new sign-in. `fresh`: a
+ * connection existed and is not read now (LinkedIn signed her out, asked for a
+ * check or showed another account, or the sign-in is from before readings
+ * were paced). Only a sign-in the worker sees happen in that session connects,
+ * so its worker first makes sure the browser holds no LinkedIn session; a
+ * session that survived in the browser never reconnects by itself. `connect`:
+ * there has never been a connection.
+ */
+export function linkedinSigninMode(row: Pick<LinkedinConnectionRow, "status" | "accountName" | "signinConnection"> | null): LinkedinSigninMode {
+  if (linkedinReadable(row)) return "switch";
+  return linkedinSignedOut(row) ? "fresh" : "connect";
+}
+
 export function linkedinCardState(input: { row: LinkedinConnectionRow | null; task: SigninTaskRef | null; lastReadAt: Date | null; now: Date }): LinkedinCardState {
   const { row, task, now } = input;
   const link = visibleSigninLink(row, task, now);

@@ -105,6 +105,7 @@
               "addressStable": true,
               "addressTag": "79fd95b7cb40",
               "country": "zz",
+              "held": true,
               "mode": "managed"
             },
             "finalCheck": "clear",

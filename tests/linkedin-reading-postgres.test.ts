@@ -25,6 +25,7 @@ type LinkedinStore = typeof import("../src/lib/linkedin-store");
 type Labels = typeof import("../src/lib/linkedin-search-labels");
 type PacingStore = typeof import("../src/lib/linkedin-pacing-store");
 type Contract = typeof import("../src/lib/linkedin-scan-contract");
+type Signin = typeof import("../src/lib/linkedin-connection");
 type Db = typeof import("../src/db");
 type Schema = typeof import("../src/db/schema");
 type Claim = NonNullable<Awaited<ReturnType<Tasks["claimAgentTask"]>>>;
@@ -51,12 +52,16 @@ function allowance(claim: { task: { payload: Record<string, unknown> } } | Recor
   return numbers;
 }
 
-/** A worker's own record of one reading: it opened a hosted browser and confirmed that it stopped. */
+/**
+ * A worker's own record of one reading: it opened a hosted browser, its last
+ * question to the reader was answered with nothing more seen, the connection
+ * stayed the one required, and the browser's stop was confirmed.
+ */
 function pace(over: Record<string, unknown> = {}) {
   return {
     schemaVersion: 1, resultPages: 4, jobPages: 12, seconds: 900, stopReason: "finished", trouble: null,
-    left: { jobPages: 0, searches: 0 }, connection: { mode: "managed", country: "zz", addressStable: true },
-    browserOpened: true, browserClosed: true,
+    left: { jobPages: 0, searches: 0 }, connection: { mode: "managed", country: "zz", addressStable: true, held: true },
+    browserOpened: true, browserClosed: true, finalCheck: "clear",
     ...over,
   };
 }
@@ -87,6 +92,7 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   let labels: Labels;
   let pacingStore: PacingStore;
   let contract: Contract;
+  let signin: Signin;
   let db: Db;
   let schema: Schema;
   const saved: Record<string, string | undefined> = {};
@@ -105,6 +111,7 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     labels = await import("../src/lib/linkedin-search-labels");
     pacingStore = await import("../src/lib/linkedin-pacing-store");
     contract = await import("../src/lib/linkedin-scan-contract");
+    signin = await import("../src/lib/linkedin-connection");
   });
 
   afterAll(async () => {
@@ -130,7 +137,7 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     await sql`insert into linkedin_connection (id, status, account_name, signin_connection, connected_at) values ('owner', 'connected', 'Synthetic Account', 'zz', '2030-01-01T00:00:00Z')
       on conflict (id) do update set status = 'connected', account_name = 'Synthetic Account', signin_connection = 'zz', connected_at = '2030-01-01T00:00:00Z', signed_out_at = null,
         signin_task_id = null, signin_live_url = null, signin_ready_at = null, signin_expires_at = null, signin_outcome = null, signin_ended_at = null,
-        signin_cleanup_until = null, signin_browser_until = null, rest_until = null, rest_cause = null, next_read_at = null`;
+        signin_cleanup_until = null, signin_browser_until = null, signin_earlier_browser_until = null, rest_until = null, rest_cause = null, next_read_at = null`;
   });
 
   afterEach(() => { vi.useRealTimers(); });
@@ -223,10 +230,14 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     return task;
   }
 
-  /** The owner signs in again: the worker reports one signed-in account, and the home connection it used. */
+  /**
+   * The owner signs in again: the worker reports one signed-in account and the
+   * home connection it used, having swept the profile and confirmed its own
+   * hosted browser stopped.
+   */
   async function signInAgain(now: Date) {
     const task = await openSignin(now);
-    const result = await db.getDb().transaction((tx) => connectionStore.finishLinkedinSignin(task, { outcome: "connected", account_name: "Synthetic Account", connection: "zz" }, tx));
+    const result = await db.getDb().transaction((tx) => connectionStore.finishLinkedinSignin(task, { outcome: "connected", account_name: "Synthetic Account", connection: "zz", browser_closed: true, swept: true }, tx));
     expect(result).toEqual({ status: "connected" });
     await sql`update agent_tasks set status = 'succeeded', lease_expires_at = null where id = ${task.id}`;
   }
@@ -956,10 +967,10 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     const signin = await queueSignin(at("09:00"));
     const opened = await signinWorker(at("09:01"));
     expect(opened?.task.id).toBe(signin.id);
-    // Nobody signed in; the worker stops the browser and says so.
+    // Nobody signed in; the worker stops the browser and says so, having swept the profile when it started.
     vi.setSystemTime(at("09:08"));
     const row = await taskRow(signin.id);
-    await db.getDb().transaction((tx) => connectionStore.finishLinkedinSignin(row, { outcome: "failed" }, tx));
+    await db.getDb().transaction((tx) => connectionStore.finishLinkedinSignin(row, { outcome: "failed", browser_closed: true, swept: true }, tx));
     await sql`update agent_tasks set status = 'failed', lease_expires_at = null where id = ${signin.id}`;
     expect(await connection()).toMatchObject({ signin_cleanup_until: null, signin_browser_until: null });
     const next = await searchNow(at("09:09"));
@@ -1361,12 +1372,15 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     expect((await sessions())[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused", ended_at: null });
     expect((await connection()).rest_until).toEqual(at("09:05", 5));
     await stop(unnamed, at("09:06", 3), "source_backoff", "slow");
-    expect((await sessions())[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused" });
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused", earlier_trouble: "slow" });
     expect((await connection()).rest_until).toEqual(at("09:05", 5));
-    // A check after a refusal still signs her out, and the reading keeps its first trouble.
+    // A check after a refusal is worse: it signs her out and is what the reading ended with. The rest stays where it started.
     await stop(unnamed, at("09:07", 3), "authentication_required", "challenge");
-    expect((await sessions())[0]).toMatchObject({ stop_reason: "source_backoff", trouble: "refused" });
-    expect((await connection()).status).toBe("signed_out");
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused" });
+    expect(await connection()).toMatchObject({ status: "signed_out", rest_until: at("09:05", 5) });
+    // The refusal named once more starts no second rest.
+    await stop(unnamed, at("09:08", 3), "source_backoff", "refused");
+    expect((await connection()).rest_until).toEqual(at("09:05", 5));
   });
 
   it("adds a month's readings up exactly, so the ceiling holds at its last cent", async () => {
@@ -1578,6 +1592,266 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     ]);
   });
 
+  const signedOutNotices = (taskId: string) => sql`select 1 from events_outbox where type = 'linkedin_signed_out' and payload->>'task_id' = ${taskId}`;
+  const lastReport = (record: Record<string, unknown>) => ({ linkedin_collection_result: { pace: pace({ resultPages: 1, jobPages: 2, seconds: 300, ...record }), browser_usage: RECEIPT } });
+  const CHECK_AFTER_REFUSAL = { stopReason: "authentication_required", trouble: "challenge", earlierTrouble: "refused", finalCheck: "trouble" };
+
+  it("signs the owner out when a check follows a refusal in the same reading, and keeps both", async () => {
+    const reading = await plannedReading(at("10:00")) as Claim;
+    // LinkedIn refuses a page: the rest for a refusal starts at that word.
+    await stop(reading, at("10:05"), "source_backoff", "refused");
+    expect(await connection()).toMatchObject({ status: "connected", rest_cause: "refused", rest_until: at("10:05", 2) });
+    // As the reader stops, LinkedIn asks for a check. The worker says that too, and the worse word decides.
+    await stop(reading, at("10:06"), "authentication_required", "challenge");
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused" });
+    expect(await connection()).toMatchObject({ status: "signed_out", signed_out_at: at("10:06"), rest_cause: "refused", rest_until: at("10:05", 2) });
+    expect(await signedOutNotices(reading.task.id)).toHaveLength(1);
+    // A repeat of either word, and the last report naming both, change nothing more.
+    await stop(reading, at("10:07"), "source_backoff", "refused");
+    await stop(reading, at("10:07"), "authentication_required", "challenge");
+    vi.setSystemTime(at("10:08"));
+    await tasks.waitAgentTaskForUser(reading.task.id, grant(reading), { message: "LinkedIn asked for a check.", ...lastReport(CHECK_AFTER_REFUSAL) }, at("10:08"));
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused", result_pages: 1 });
+    expect(await signedOutNotices(reading.task.id)).toHaveLength(1);
+    expect(await connection()).toMatchObject({ signed_out_at: at("10:06"), rest_until: at("10:05", 2) });
+    // Nothing reads LinkedIn until she signs in again. The rest after that is the one for a check, the longer of the two.
+    const next = await searchNow(at("09:00", 1));
+    expect(next.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "signed_out" });
+    await finish(next, at("09:05", 1), null);
+    await signInAgain(at("12:00", 1));
+    const row = await connection();
+    expect(row).toMatchObject({ status: "connected", rest_cause: "check" });
+    expect(row.rest_until).toEqual(at("12:00", 4));
+  });
+
+  it("signs the owner out on a check after a refusal that only the reading's last report names", async () => {
+    const reset = async () => {
+      await sql`delete from linkedin_read_sessions`;
+      await sql`update linkedin_connection set status = 'connected', signed_out_at = null, connected_at = '2030-01-01T00:00:00Z', rest_until = null, rest_cause = null where id = 'owner'`;
+    };
+    // The refusal reached the app while the worker was reading; the check after it did not.
+    const told = await plannedReading(at("10:00")) as Claim;
+    await stop(told, at("10:05"), "source_backoff", "refused");
+    vi.setSystemTime(at("10:08"));
+    await tasks.waitAgentTaskForUser(told.task.id, grant(told), { message: "LinkedIn asked for a check.", ...lastReport(CHECK_AFTER_REFUSAL) }, at("10:08"));
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused" });
+    expect(await connection()).toMatchObject({ status: "signed_out", signed_out_at: at("10:08"), rest_cause: "refused", rest_until: at("10:05", 2) });
+    expect(await signedOutNotices(told.task.id)).toHaveLength(1);
+
+    // Neither word reached the app before the last report: both count from there, the refusal's rest included.
+    await reset();
+    const silent = await searchNow(at("10:00", 3));
+    vi.setSystemTime(at("10:10", 3));
+    await tasks.completeAgentTask(silent.task.id, grant(silent), { status: "partial", linkedin_collection: { status: "partial", ...lastReport(CHECK_AFTER_REFUSAL).linkedin_collection_result } }, at("10:10", 3));
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused" });
+    expect(await connection()).toMatchObject({ status: "signed_out", signed_out_at: at("10:10", 3), rest_cause: "refused", rest_until: at("10:10", 5) });
+    expect(await signedOutNotices(silent.task.id)).toHaveLength(1);
+
+    // The reading's own record came first and was clean; the search's final result names both.
+    await reset();
+    const mixed = await searchNow(at("10:00", 6));
+    vi.setSystemTime(at("10:20", 6));
+    await tasks.updateAgentTaskProgress(mixed.task.id, grant(mixed), lastReport({}), at("10:20", 6));
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "finished", trouble: null, earlier_trouble: null, ended_at: at("10:20", 6) });
+    vi.setSystemTime(at("10:40", 6));
+    await tasks.completeAgentTask(mixed.task.id, grant(mixed), { status: "partial", linkedin_collection: { status: "partial", ...lastReport(CHECK_AFTER_REFUSAL).linkedin_collection_result } }, at("10:40", 6));
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused", ended_at: at("10:20", 6) });
+    expect(await connection()).toMatchObject({ status: "signed_out", rest_cause: "refused", rest_until: at("10:40", 8) });
+    expect(await signedOutNotices(mixed.task.id)).toHaveLength(1);
+  });
+
+  it("keeps a milder word of trouble beside a worse one, whichever comes first, and never softens the ending", async () => {
+    // A check first; a refusal seen while the browser closed is kept beside it and starts its own rest.
+    const reading = await plannedReading(at("10:00")) as Claim;
+    await stop(reading, at("10:05"), "authentication_required", "signed_out");
+    await stop(reading, at("10:06"), "source_backoff", "refused");
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "signed_out", earlier_trouble: "refused" });
+    expect(await connection()).toMatchObject({ status: "signed_out", rest_cause: "refused", rest_until: at("10:06", 2) });
+    // A check is worse than a plain sign-out: it decides the rest after she signs in again.
+    await stop(reading, at("10:07"), "authentication_required", "challenge");
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused" });
+    // Slow answers reported last change nothing.
+    await stop(reading, at("10:08"), "source_backoff", "slow");
+    vi.setSystemTime(at("10:09"));
+    await tasks.waitAgentTaskForUser(reading.task.id, grant(reading), { message: "LinkedIn answered slowly.", ...lastReport({ stopReason: "source_backoff", trouble: "slow" }) }, at("10:09"));
+    expect((await sessions())[0]).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused" });
+    expect(await signedOutNotices(reading.task.id)).toHaveLength(1);
+    await signInAgain(at("12:00", 1));
+    expect(await connection()).toMatchObject({ rest_cause: "check", rest_until: at("12:00", 4) });
+  });
+
+  it("reads nothing more on a day a reading could not say what its reader last saw, or lost the connection it must use", async () => {
+    const laterThatDay = async (offset: number, record: Record<string, unknown>) => {
+      await sql`delete from linkedin_read_sessions`;
+      const reading = await searchNow(at("09:00", offset));
+      await finish(reading, at("09:20", offset), pace({ resultPages: 1, jobPages: 2, seconds: 600, left: { jobPages: 3, searches: 1 }, ...record }));
+      // Hours later, past the gap between readings.
+      const later = await searchNow(at("13:00", offset));
+      const { payload } = later.task;
+      await finish(later, at("13:10", offset), (payload.sources as string[]).includes("linkedin") ? pace() : null);
+      return payload;
+    };
+    // An untroubled reading leaves the day's second reading to a later Search now.
+    expect((await laterThatDay(0, {})).sources).toEqual(["linkedin", "public"]);
+    // The reader had ended before the worker's last question, or did not answer it.
+    expect(await laterThatDay(1, { finalCheck: "reader_gone" })).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    expect(await laterThatDay(2, { finalCheck: "unanswered" })).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    // The worker did not say how the question ended, or said something that is not one of its words.
+    expect(await laterThatDay(3, { finalCheck: undefined })).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    expect(await laterThatDay(4, { finalCheck: "fine" })).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    // The provider's last report contradicted the connection the reading must use.
+    expect(await laterThatDay(5, { connection: { mode: "managed", country: "zz", addressStable: false, held: false } })).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    // Another address on the same kind of connection in the same country is not that.
+    expect((await laterThatDay(6, { connection: { mode: "managed", country: "zz", addressStable: false, held: true } })).sources).toEqual(["linkedin", "public"]);
+    // A reading that started no browser had no reader to ask.
+    expect((await laterThatDay(7, { browserOpened: false, browserClosed: null, finalCheck: "not_needed" })).sources).toEqual(["linkedin", "public"]);
+  });
+
+  it("keeps a cancelled sign-in's browser out of readings when the sign-in after it never swept the profile", async () => {
+    const cancelled = await queueSignin(at("09:00"));
+    expect((await signinWorker(at("09:01")))?.task.id).toBe(cancelled.id);
+    vi.setSystemTime(at("09:10"));
+    await tasks.cancelAgentTask(cancelled.id, "Cancelled", at("09:10"));
+    expect(await connection()).toMatchObject({ signin_cleanup_until: at("09:13"), signin_browser_until: at("09:35"), signin_earlier_browser_until: null });
+    // She tries again. The new session's own browser may run until 09:49; the cancelled one keeps its 09:35.
+    const second = await queueSignin(at("09:14"));
+    expect((await signinWorker(at("09:15")))?.task.id).toBe(second.id);
+    expect(await connection()).toMatchObject({ signin_browser_until: at("09:49"), signin_earlier_browser_until: at("09:35") });
+    // Its worker fails at once, before it swept the profile (a setting was missing): it started no browser and stopped none.
+    // What a real worker run sent in that case (tests/fixtures/linkedin-contract).
+    const beforeSweep = signinReport("signin-failed-before-sweep");
+    expect(beforeSweep).toEqual({ outcome: "failed", browser_closed: true, swept: false });
+    vi.setSystemTime(at("09:16"));
+    await db.getDb().transaction(async (tx) => connectionStore.finishLinkedinSignin(await taskRow(second.id), beforeSweep, tx));
+    await sql`update agent_tasks set status = 'failed', lease_expires_at = null where id = ${second.id}`;
+    // A new sign-in may start at once: its worker sweeps. A reading stops nobody's browser and waits for 09:35.
+    expect(await connection()).toMatchObject({ signin_cleanup_until: null, signin_browser_until: null, signin_earlier_browser_until: at("09:35") });
+    const soon = await searchNow(at("09:17"));
+    expect(soon.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+    await finish(soon, at("09:20"), null);
+    const free = await searchNow(at("09:34"));
+    expect(free.task.payload.sources).toEqual(["linkedin", "public"]);
+    await finish(free, at("09:50"), pace());
+
+    // The same, when the second worker did sweep the profile before it failed: nothing is left to wait for.
+    await sql`delete from linkedin_read_sessions`;
+    const again = await queueSignin(at("09:00", 1));
+    expect((await signinWorker(at("09:01", 1)))?.task.id).toBe(again.id);
+    vi.setSystemTime(at("09:10", 1));
+    await tasks.cancelAgentTask(again.id, "Cancelled", at("09:10", 1));
+    const sweeper = await queueSignin(at("09:14", 1));
+    expect((await signinWorker(at("09:15", 1)))?.task.id).toBe(sweeper.id);
+    vi.setSystemTime(at("09:16", 1));
+    await db.getDb().transaction(async (tx) => connectionStore.finishLinkedinSignin(await taskRow(sweeper.id), { outcome: "failed", browser_closed: true, swept: true }, tx));
+    await sql`update agent_tasks set status = 'failed', lease_expires_at = null where id = ${sweeper.id}`;
+    expect(await connection()).toMatchObject({ signin_cleanup_until: null, signin_browser_until: null, signin_earlier_browser_until: null });
+    const atOnce = await searchNow(at("09:17", 1));
+    expect(atOnce.task.payload.sources).toEqual(["linkedin", "public"]);
+  });
+
+  it("frees the profile only as far as a finished sign-in's worker confirmed its browsers gone", async () => {
+    // A worker that says nothing about its browsers frees nothing.
+    const silent = await queueSignin(at("09:00"));
+    expect((await signinWorker(at("09:01")))?.task.id).toBe(silent.id);
+    vi.setSystemTime(at("09:05"));
+    await db.getDb().transaction(async (tx) => connectionStore.finishLinkedinSignin(await taskRow(silent.id), { outcome: "failed" }, tx));
+    await sql`update agent_tasks set status = 'failed', lease_expires_at = null where id = ${silent.id}`;
+    expect(await connection()).toMatchObject({ signin_cleanup_until: at("09:35"), signin_browser_until: at("09:35") });
+
+    // A sign-in on a local browser whose tab was not confirmed closed: the account is saved, and the profile stays held.
+    await sql`update linkedin_connection set signin_cleanup_until = null, signin_browser_until = null where id = 'owner'`;
+    const local = await queueSignin(at("10:00"));
+    expect((await signinWorker(at("10:01")))?.task.id).toBe(local.id);
+    // As a real worker run sent it (tests/fixtures/linkedin-contract).
+    const tabOpen = signinReport("signin-local-tab-open");
+    expect(tabOpen).toMatchObject({ outcome: "connected", connection: "local", browser_closed: false, swept: false });
+    vi.setSystemTime(at("10:03"));
+    expect(await db.getDb().transaction(async (tx) => connectionStore.finishLinkedinSignin(await taskRow(local.id), tabOpen, tx)))
+      .toEqual({ status: "connected" });
+    await sql`update agent_tasks set status = 'succeeded', lease_expires_at = null where id = ${local.id}`;
+    expect(await connection()).toMatchObject({ status: "connected", account_name: tabOpen.account_name, signin_connection: "local", signin_browser_until: at("10:35") });
+    const during = await searchNow(at("10:10"));
+    expect(during.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
+    await finish(during, at("10:12"), null);
+    const after = await searchNow(at("10:34"));
+    expect(after.task.payload.sources).toEqual(["linkedin", "public"]);
+  });
+
+  it("asks for a sign-in that is seen to happen once a connection has been stopped", async () => {
+    const queuedMode = async (now: Date) => {
+      vi.setSystemTime(now);
+      const started = await signin.startLinkedinSignin(now);
+      const { payload } = await taskRow(started.taskId);
+      expect(await signin.cancelLinkedinSignin(started.taskId, now)).toBe(true);
+      return payload;
+    };
+    // A worker has asked for work a moment ago, so the assistant counts as online.
+    await claimAt(at("08:00"));
+    // Connected and read: a sign-in now is for another account.
+    expect(await queuedMode(at("08:01"))).toMatchObject({ mode: "switch", windowSeconds: 1_800, requestExpiresAt: at("08:31").toISOString() });
+    // LinkedIn asks for a check during a reading. The account the browser still holds must not reconnect by itself.
+    const reading = await searchNow(at("08:02"));
+    await meetCheck(reading, at("08:10"));
+    expect((await connection()).status).toBe("signed_out");
+    expect(await queuedMode(at("08:11"))).toMatchObject({ mode: "fresh" });
+    // The same for a sign-in from before readings were paced, which is treated as signed out.
+    await sql`update linkedin_connection set status = 'connected', signed_out_at = null, signin_connection = null where id = 'owner'`;
+    expect(await queuedMode(at("08:12"))).toMatchObject({ mode: "fresh" });
+    // Only an installation that never had a connection takes the account its browser shows.
+    await sql`update linkedin_connection set status = 'not_connected', account_name = null, connected_at = null where id = 'owner'`;
+    expect(await queuedMode(at("08:13"))).toMatchObject({ mode: "connect" });
+  });
+
+  /** A daily read, a day after a finished first pass, that listed the first of several result pages. */
+  async function unfinishedDailyListing() {
+    const reading = await dailyReading();
+    const row = await taskRow(reading.task.id);
+    await observe(reading.task.payload.candidateId as string, ["100000021"]);
+    await db.getDb().transaction(async (tx) => {
+      const { policyHash } = await linkedinStore.linkedinPolicy(tx);
+      await scan.getOrCreateLinkedinScanState(row, plan(policyHash), tx);
+      const fresh = await scan.getOrCreateLinkedinScanState(row, plan(policyHash, "fresh"), tx);
+      expect(fresh.mode).toBe("daily_1d");
+      await scan.recordLinkedinScanPage(row, { track: "fresh", plan_hash: fresh.plan_hash, lane_key: "lane-a", page: 1, page_complete: true, next_cursor: "25", job_ids: ["100000021"], pending_detail_job_ids: ["100000021"], exhausted: false }, tx);
+    });
+    return reading;
+  }
+
+  /** Where the next reading's daily listing starts. */
+  async function nextDailyListing(claim: Claim) {
+    const row = await taskRow(claim.task.id);
+    return db.getDb().transaction(async (tx) => {
+      const { policyHash } = await linkedinStore.linkedinPolicy(tx);
+      await scan.getOrCreateLinkedinScanState(row, plan(policyHash), tx);
+      return (await scan.getOrCreateLinkedinScanState(row, plan(policyHash, "fresh"), tx)).lanes[0];
+    });
+  }
+
+  it("goes on with a daily listing that a reading's allowance broke off", async () => {
+    const reading = await unfinishedDailyListing();
+    await finish(reading, at("10:20", 1), pace({ resultPages: 1, jobPages: 0, seconds: 600, stopReason: "time_allowance", left: { jobPages: 1, searches: 1 } }));
+    const next = await plannedReading(at("10:00", 2)) as Claim;
+    expect(await nextDailyListing(next)).toMatchObject({ next_page: 2, next_cursor: "25", exhausted: false });
+  });
+
+  it("starts the daily listing again from its first page after a check that only the reading's last report named", async () => {
+    const reading = await unfinishedDailyListing();
+    // No word of the check reached the app while the worker was reading: the scan run itself carries no stop.
+    vi.setSystemTime(at("10:20", 1));
+    await tasks.waitAgentTaskForUser(reading.task.id, grant(reading), { message: "LinkedIn asked for a check.", ...lastReport({ stopReason: "authentication_required", trouble: "challenge", finalCheck: "trouble" }) }, at("10:20", 1));
+    expect(await sql`select stop_reason from linkedin_search_runs where task_id = ${reading.task.id} and stop_reason is not null`).toHaveLength(0);
+    expect((await connection()).status).toBe("signed_out");
+    // She signs in again; the rest after a check passes.
+    await signInAgain(at("12:00", 1));
+    expect((await connection()).rest_until).toEqual(at("12:00", 4));
+    const next = await plannedReading(at("10:00", 5)) as Claim;
+    expect(next.task.payload.sources).toEqual(["linkedin"]);
+    // Every lane starts again and looks back over the days signed out, instead of resuming on page two.
+    const lane = await nextDailyListing(next);
+    expect(lane).toMatchObject({ next_page: 1, next_cursor: null, exhausted: false });
+    expect(lane.lookback_seconds_at_start).toBeGreaterThan(4 * 86_400);
+  });
+
   // What the worker really sends. Each test below gives the app the calls of
   // one real worker run (tests/fixtures/linkedin-contract), through the code
   // its routes run for them, and checks what the app decides.
@@ -1620,6 +1894,16 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   /** The app is given a run's calls a minute apart, from `from`. */
   async function receiveAll(claim: Claim, calls: SentCall[], from: Date) {
     for (const [index, call] of calls.entries()) await receive(claim, call, new Date(from.getTime() + index * 60_000));
+  }
+
+  /** One `finish_linkedin_signin` a real worker run sent, as the tool takes it: exactly its arguments, through the tool's own check. */
+  function signinReport(name: string, index = 0) {
+    const { call, arguments: body } = sent(name)[index];
+    expect(call).toBe("finish_linkedin_signin");
+    const { task_id: _task, attempt, ...asSent } = body;
+    void _task;
+    expect(attempt).toBe(1);
+    return contract.linkedinSigninFinishSchema.strict().parse(asSent);
   }
 
   /**
@@ -1819,6 +2103,8 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   it("connects on the worker's own sign-in report, from a hosted browser and from a local one", async () => {
     const calls = sent("signin-connected");
     expect(calls.map(({ call }) => call)).toEqual(["finish_linkedin_signin", "finish_linkedin_signin"]);
+    // Both confirmed their own browser gone; only the hosted one has a profile at the provider to sweep.
+    expect(calls.map(({ arguments: body }) => [body.connection, body.browser_closed, body.swept])).toEqual([["zz", true, true], ["local", true, false]]);
     const connections: string[] = [];
     for (const [index, { arguments: body }] of calls.entries()) {
       // A connection that was signed out, so only this report can connect it.
@@ -1841,5 +2127,148 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
       await finish(next, at("09:40", index), pace({ resultPages: 1, jobPages: 1, seconds: 300 }));
     }
     expect(connections).toEqual(["zz", "local"]);
+  });
+
+  it("takes a refusal and then a check as the worker really tells them: signed out, and the refusal's rest started once", async () => {
+    const reading = await dailyReading();
+    const calls = sent("refusal-then-check");
+    expect(calls.map(({ call }) => call)).toEqual(["record_linkedin_scan_stop", "record_linkedin_scan_stop", "record_linkedin_scan_stop", "complete"]);
+    expect(calls.slice(0, 3).map(({ arguments: body }) => [body.track, body.reason, body.trouble])).toEqual([
+      ["fresh", "source_backoff", "refused"], ["fresh", "authentication_required", "challenge"], ["backfill", "authentication_required", "challenge"],
+    ]);
+    // The refusal is told first: its rest starts there, and she is still connected.
+    await receive(reading, calls[0], at("10:06", 1));
+    expect(await lastSession()).toMatchObject({ stop_reason: "source_backoff", trouble: "refused", earlier_trouble: null, ended_at: null });
+    expect(await connection()).toMatchObject({ status: "connected", rest_cause: "refused" });
+    expect((await connection()).rest_until).toEqual(at("10:06", 3));
+    // The check that came after it is worse: it is how the reading ended, and it signs her out at once.
+    await receive(reading, calls[1], at("10:07", 1));
+    expect(await lastSession()).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused", ended_at: null });
+    expect(await connection()).toMatchObject({ status: "signed_out", signed_out_at: at("10:07", 1) });
+    // The same check told for the other track, and the result that names both, change nothing.
+    await receive(reading, calls[2], at("10:08", 1));
+    await receive(reading, calls[3], at("10:09", 1));
+    const session = await lastSession();
+    expect(session).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused", result_pages: 1, job_pages: 0, browser_closed: true });
+    expect(session.ended_at).toEqual(at("10:09", 1));
+    expect(session.record).toMatchObject({ stopReason: "authentication_required", trouble: "challenge", earlierTrouble: "refused", finalCheck: "trouble", responses: { refused: 1 } });
+    expect(await connection()).toMatchObject({ status: "signed_out", signed_out_at: at("10:07", 1), rest_cause: "refused" });
+    expect((await connection()).rest_until).toEqual(at("10:06", 3));
+    expect(await sql`select 1 from events_outbox where type = 'linkedin_signed_out' and payload->>'task_id' = ${reading.task.id}`).toHaveLength(1);
+    // Nothing reads LinkedIn until she signs in again; her sign-in then starts the longer rest, for the check.
+    expect(await tasks.runLinkedinReadTick(at("12:00", 1), () => 0.5)).toEqual({ state: "not_connected", created: false });
+    const next = await searchNow(at("09:00", 2));
+    expect(next.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "signed_out" });
+    await finish(next, at("09:05", 2), null);
+    await signInAgain(at("12:00", 2));
+    expect(await connection()).toMatchObject({ status: "connected", rest_cause: "check" });
+    expect((await connection()).rest_until).toEqual(at("12:00", 5));
+  });
+
+  it("signs the owner out and starts the refusal's rest from the worker's last call alone, when it met a refusal and then a check", async () => {
+    const reading = await dailyReading();
+    const calls = sent("refusal-then-check-final-only");
+    // None of its stop calls got through: this one call is all the app hears.
+    expect(calls.map(({ call }) => call)).toEqual(["fail"]);
+    expect(calls[0].arguments).toMatchObject({ waiting_for_user: true, retryable: false });
+    await receive(reading, calls[0], at("10:04", 1));
+    const session = await lastSession();
+    expect(session).toMatchObject({ stop_reason: "authentication_required", trouble: "challenge", earlier_trouble: "refused", result_pages: 1, job_pages: 0, browser_closed: true });
+    expect(session.record).toMatchObject({ earlierTrouble: "refused", finalCheck: "trouble" });
+    // Both consequences: she is signed out and told, and the refusal's two days start now.
+    expect(await connection()).toMatchObject({ status: "signed_out", signed_out_at: at("10:04", 1), rest_cause: "refused" });
+    expect((await connection()).rest_until).toEqual(at("10:04", 3));
+    expect(await sql`select 1 from events_outbox where type = 'linkedin_signed_out' and payload->>'task_id' = ${reading.task.id}`).toHaveLength(1);
+    expect(await readingTask(reading)).toMatchObject({ status: "waiting_for_user", attempt_count: 1 });
+    const next = await searchNow(at("09:00", 2));
+    expect(next.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "signed_out" });
+  });
+
+  it("starts the refusal rest once when LinkedIn refused while the reader's tab was closing", async () => {
+    const reading = await dailyReading();
+    const calls = sent("trouble-while-closing");
+    expect(calls.map(({ call }) => call)).toEqual(["record_linkedin_scan_stop", "complete"]);
+    expect(calls[0].arguments).toMatchObject({ track: "fresh", reason: "source_backoff", trouble: "refused" });
+    await receive(reading, calls[0], at("10:06", 1));
+    expect(await connection()).toMatchObject({ status: "connected", rest_cause: "refused" });
+    expect((await connection()).rest_until).toEqual(at("10:06", 3));
+    await receive(reading, calls[1], at("10:09", 1));
+    const session = await lastSession();
+    // The reading had read its pages before; the refusal still decides how it ended.
+    expect(session).toMatchObject({ stop_reason: "source_backoff", trouble: "refused", earlier_trouble: null, result_pages: 1, job_pages: 1, browser_closed: true });
+    expect(session.record).toMatchObject({ finalCheck: "trouble", earlierTrouble: null, responses: { refused: 1 } });
+    expect((await connection()).rest_until).toEqual(at("10:06", 3));
+    expect((await connection()).status).toBe("connected");
+    const resting = await searchNow(at("09:00", 2));
+    expect(resting.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "resting" });
+  });
+
+  it("reads nothing more that day after a reading whose reader had gone before the worker's last question", async () => {
+    const reading = await dailyReading();
+    const calls = sent("reader-gone");
+    expect(calls.map(({ call }) => call)).toEqual(["complete"]);
+    await receive(reading, calls[0], at("10:07", 1));
+    const session = await lastSession();
+    // It reports its pages and no trouble, and cannot say what the reader last saw or that its tab closed.
+    expect(session).toMatchObject({ stop_reason: "finished", trouble: null, earlier_trouble: null, result_pages: 1, job_pages: 1, browser_closed: false });
+    expect(session.record).toMatchObject({ finalCheck: "reader_gone", browserOpened: true, browserClosed: false });
+    expect(await connection()).toMatchObject({ status: "connected", rest_until: null });
+    // The browser may still be open: nobody gets the profile before the reading's time and six minutes more (10:36).
+    const signin = await queueSignin(at("10:09", 1));
+    expect(await signinWorker(at("10:35", 1))).toBeNull();
+    expect((await signinWorker(at("10:37", 1)))?.task.id).toBe(signin.id);
+    vi.setSystemTime(at("10:40", 1));
+    await tasks.cancelAgentTask(signin.id, "Cancelled", at("10:40", 1));
+    // Hours later and past the gap, with most of the day's allowance unused: still nothing more today.
+    const later = await searchNow(at("15:30", 1));
+    expect(later.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    await finish(later, at("15:35", 1), null);
+    // The next day is read as usual.
+    const next = await plannedReading(at("10:00", 2)) as Claim;
+    expect(next.task.payload.sources).toEqual(["linkedin"]);
+  });
+
+  it("reads nothing more that day after a reading whose connection was not the required one at its end", async () => {
+    const reading = await dailyReading();
+    const calls = sent("connection-not-held");
+    expect(calls.map(({ call }) => call)).toEqual(["complete"]);
+    await receive(reading, calls[0], at("10:07", 1));
+    const session = await lastSession();
+    expect(session).toMatchObject({ stop_reason: "finished", trouble: null, result_pages: 1, job_pages: 1, browser_closed: true, connection_country: "zz" });
+    // The reader answered its last question; it is the provider's last report of the connection that does not fit.
+    expect(session.record).toMatchObject({ finalCheck: "clear", connection: { mode: "managed", country: "zz", addressStable: false, held: false } });
+    expect(await connection()).toMatchObject({ status: "connected", rest_until: null });
+    const later = await searchNow(at("15:30", 1));
+    expect(later.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    await finish(later, at("15:35", 1), null);
+    const next = await plannedReading(at("10:00", 2)) as Claim;
+    expect(next.task.payload.sources).toEqual(["linkedin"]);
+  });
+
+  it("connects again after a check on the worker's report of a sign-in in a session that was asked to start signed out", async () => {
+    // A worker asked for work a moment ago, so the assistant counts as online.
+    await claimAt(at("08:00"));
+    const reading = await searchNow(at("08:02"));
+    await meetCheck(reading, at("08:10"));
+    expect((await connection()).status).toBe("signed_out");
+    // She presses Sign in again: the session is asked to start signed out, whatever the browser still holds.
+    vi.setSystemTime(at("08:20"));
+    const started = await signin.startLinkedinSignin(at("08:20"));
+    const claimed = await signinWorker(at("08:21"));
+    expect(claimed?.task.id).toBe(started.taskId);
+    expect(claimed?.task.payload).toMatchObject({ mode: "fresh", windowSeconds: 1_800, requestExpiresAt: at("08:50").toISOString() });
+    // The worker opened its window, saw her sign in, stopped its browser and swept the profile.
+    await sql`update linkedin_connection set signin_ready_at = ${at("08:22")}, signin_expires_at = ${at("08:52")} where id = 'owner'`;
+    const report = signinReport("signin-fresh-connected");
+    expect(report).toMatchObject({ outcome: "connected", connection: "zz", browser_closed: true, swept: true });
+    vi.setSystemTime(at("08:30"));
+    expect(await db.getDb().transaction(async (tx) => connectionStore.finishLinkedinSignin(await taskRow(started.taskId), report, tx))).toEqual({ status: "connected" });
+    const row = await connection();
+    expect(row).toMatchObject({
+      status: "connected", account_name: report.account_name, signin_connection: "zz", signed_out_at: null, rest_cause: "check",
+      signin_cleanup_until: null, signin_browser_until: null, signin_earlier_browser_until: null,
+    });
+    // The rest after a check starts at her sign-in.
+    expect(row.rest_until).toEqual(at("08:30", 3));
   });
 });

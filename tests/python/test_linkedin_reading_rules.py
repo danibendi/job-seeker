@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import inspect
 import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from scripts.compass_worker import browser as browser_module
 from scripts.compass_worker import client as client_module
 from scripts.compass_worker import linkedin as linkedin_module
 from scripts.compass_worker.browser import (
@@ -22,7 +24,7 @@ from scripts.compass_worker.browser import (
 )
 from scripts.compass_worker.client import ApiError, TaskClaim, without_reading_record
 from scripts.compass_worker.linkedin import SearchRoutingAdapter
-from scripts.compass_worker.linkedin_pace import SittingAllowance, fitting_trouble, run_record
+from scripts.compass_worker.linkedin_pace import SittingAllowance, fitting_trouble, run_record, trouble_rank
 from scripts.compass_worker.runner import AdapterResult, WorkerRunner
 from tests.python.test_browser_lifecycle import provider
 from tests.python.test_linkedin_collector import (
@@ -60,6 +62,14 @@ class Asked:
     late_response = NOTHING_SEEN
     answer = "clear"
     ask_fails = False
+    # What the reader's answer to closing its tab says it saw after the last
+    # question, and how the last question stands once the browser has closed
+    # (None: as the question itself left it).
+    closing = None
+    closing_response = NOTHING_SEEN
+    closing_check = None
+    final_check = None
+    closing_report = None
 
     def acknowledge(self):
         self.asked = getattr(self, "asked", 0) + 1
@@ -68,10 +78,18 @@ class Asked:
         if self.ask_fails:
             raise RuntimeError("Synthetic failure while asking")
         self.final_check = "trouble" if self.late else self.answer
-        if self.late:
-            self.last_response = self.late_response
-            return self.late
-        return None
+        # What LinkedIn's hosts answered since the reader's answer before this one.
+        self.last_response = self.late_response
+        return self.late
+
+    def __exit__(self, *args):
+        # As the real browser does: what the reader's answer to closing held
+        # is kept for the reading before the browser's own ending is decided.
+        if self.closing is not None:
+            self.closing_report, self.final_check = self.closing, "trouble"
+        if self.closing_check is not None:
+            self.final_check = self.closing_check
+        return super().__exit__(*args)
 
 
 class AskedBrowser(Asked, ScriptedBrowser):
@@ -83,26 +101,60 @@ class AskedSlowBrowser(Asked, SlowBrowser):
 
 
 class TimedBrowser(SlowBrowser):
-    """A slow browser that notes when each command ended, and which search it was."""
+    """A slow browser that notes when each command ended, and which search it was.
 
-    def __init__(self, **kwargs) -> None:
+    ``first_searches`` holds the first page of each search by what the search
+    asks for (new roles, or the first pass), so a test does not depend on
+    which of the two is opened first. ``timeline`` is a list the browser adds
+    each page to, for tests that note what else happened in between.
+    """
+
+    def __init__(self, *, first_searches=None, timeline=None, **kwargs) -> None:
         super().__init__(**kwargs)
         self.ended: list[tuple[str, str | None, float]] = []
+        self.first_searches = dict(first_searches or {})
+        self.timeline = timeline
+
+    @staticmethod
+    def track_of(op: str, arguments) -> str | None:
+        if op != "search":
+            return None
+        # Each search asks for its own window plus the time since the scan
+        # began: a day for new roles, the first pass's length for the first pass.
+        asked = int(parse_qs(urlsplit(arguments["url"]).query)["f_TPR"][0][1:])
+        began = datetime(2026, 9, 13, 8, tzinfo=timezone.utc)  # The synthetic app's scan_started_at.
+        window = asked - (datetime.now(timezone.utc) - began).total_seconds()
+        halfway = (FIRST_PASS_LOOKBACK_SECONDS + linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS) / 2
+        return "backfill" if window > halfway else "fresh"
 
     def command(self, op: str, **arguments):
-        track = None
-        if op == "search":
-            # Each search asks for its own window plus the time since the scan
-            # began: a day for new roles, the first pass's length for the first pass.
-            asked = int(parse_qs(urlsplit(arguments["url"]).query)["f_TPR"][0][1:])
-            began = datetime(2026, 9, 13, 8, tzinfo=timezone.utc)  # The synthetic app's scan_started_at.
-            window = asked - (datetime.now(timezone.utc) - began).total_seconds()
-            halfway = (FIRST_PASS_LOOKBACK_SECONDS + linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS) / 2
-            track = "backfill" if window > halfway else "fresh"
+        track = self.track_of(op, arguments)
+        page = self.first_searches.pop(track, None)
+        if page is not None:
+            self.searches.insert(0, page)
+        if self.timeline is not None:
+            self.timeline.append(("page", track))
         try:
             return super().command(op, **arguments)
+        except BaseException:
+            if page is not None and self.searches and self.searches[0] is page:
+                # The page did not arrive: it is still that search's first.
+                self.first_searches[track] = self.searches.pop(0)
+            raise
         finally:
             self.ended.append((op, track, self.ticker.now))
+
+
+class PagesByKind(TimedBrowser):
+    """A slow browser whose pages take as long as their kind says: new roles, the first pass, or a job."""
+
+    def __init__(self, *, fresh, backfill, job, **kwargs) -> None:
+        super().__init__(page_seconds=[], **kwargs)
+        self.seconds = {"fresh": fresh, "backfill": backfill, None: job}
+
+    def command(self, op: str, **arguments):
+        self.page_seconds = [self.seconds[self.track_of(op, arguments)]]
+        return super().command(op, **arguments)
 
 
 class ReadingClockTest(Sitting):
@@ -290,15 +342,23 @@ class ReadingClockTest(Sitting):
 
 
 class EarlyLookShareTest(Sitting):
-    """The early look has at most half the reading's time, and the first pass's page comes next."""
+    """The early look never costs the first pass its result page.
+
+    It has at most half the reading's time, and no more than leaves the first
+    pass's page its time after the worker's own calls to the app in between.
+    When that leaves the look no room for a page, the first pass's page is
+    opened first.
+    """
 
     def reading(self, seconds, page_seconds, *, pages=4, jobs=10, new_count=8):
         ticker = Ticker()
         backend = self.backend = self.started_first_pass()
         new, old = ids(100006000, new_count), ids(100006100, 2)
+        # The searches are told apart by what they ask for, so each gets its
+        # own page whichever is opened first.
         browser = TimedBrowser(
-            searches=[search_page(new, exhausted=False), search_page(old, exhausted=False),
-                      *[search_page(ids(100006200 + index * 10, 2), exhausted=False) for index in range(6)]],
+            searches=[*[search_page(ids(100006200 + index * 10, 2), exhausted=False) for index in range(6)]],
+            first_searches={"fresh": search_page(new, exhausted=False), "backfill": search_page(old, exhausted=False)},
             details={job_id: detail(job_id) for job_id in [*new, *old, *ids(100006200, 70)]},
             page_seconds=page_seconds, ticker=ticker)
         result = self.run_collector(backend, browser, claim(max_pages=pages, max_details=jobs, max_seconds=seconds),
@@ -306,36 +366,210 @@ class EarlyLookShareTest(Sitting):
         return ticker, browser, result
 
     def test_a_slow_early_look_still_leaves_the_first_pass_its_page(self) -> None:
-        # Five minutes; the early look's page takes 100 seconds and every later page a minute.
-        ticker, browser, result = self.reading(300, [100, 60, 60, 60])
+        # 400 seconds; the early look's page takes 100 seconds and every later page a minute.
+        ticker, browser, result = self.reading(400, [100, 60, 60, 60])
 
         self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
         # The first pass's page is the second command: nothing left over was read before it.
         self.assertEqual([(op, track) for op, track, _ in browser.ended][:2], [("search", "fresh"), ("search", "backfill")])
+        self.assertLessEqual(ticker.now, 400)
+
+    def test_when_both_may_not_fit_the_first_pass_page_comes_first(self) -> None:
+        # Five minutes do not hold the early look, the worker's calls to the
+        # app after it and the first pass's page for certain: the first pass's
+        # page is opened first, and the look takes half of what is left.
+        ticker, browser, result = self.reading(300, [100, 60, 60, 60])
+
+        self.assertEqual([(op, track) for op, track, _ in browser.ended][:2], [("search", "backfill"), ("search", "fresh")])
+        self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
+        self.assertEqual(result.result["tracks"]["fresh"]["pages"], 1)
+        # The look's page ended within its half of the 200 seconds left after the first pass's page.
+        self.assertLessEqual(browser.ended[1][2], 100 + 200 * linkedin_module.EARLY_LOOK_TIME_SHARE + 0.001)
         self.assertLessEqual(ticker.now, 300)
 
+    def test_a_look_left_exactly_the_time_to_start_a_page_does_not_go_first(self) -> None:
+        # What is held back leaves the look exactly the time a result page
+        # needs to start. The wait before a page then leaves it less, so a
+        # look that went first would open nothing: the first pass's page
+        # comes first, and the look still gets its page after it.
+        seconds = int(linkedin_module.FIRST_PASS_HOLD_SECONDS + RESULT_PAGE)
+        for first in (20, 60, 100):
+            with self.subTest(first_page=first):
+                _ticker, browser, result = self.reading(seconds, [first, *[20] * 40])
+                self.assertEqual((self.pacers[0].start_wait or 0.0), 0.0)
+                self.assertEqual([(op, track) for op, track, _ in browser.ended][:2],
+                                 [("search", "backfill"), ("search", "fresh")])
+                self.assertEqual(result.result["tracks"]["fresh"]["pages"], 1)
+                self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
+
+    def test_the_first_pass_page_is_opened_once_whichever_comes_first(self) -> None:
+        for seconds in (300, 400):
+            with self.subTest(seconds=seconds):
+                _ticker, browser, result = self.reading(seconds, [20] * 40, pages=4, jobs=4)
+                # One page of the first pass while roles are left over, however the reading is ordered.
+                self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
+                self.assertEqual(result.result["tracks"]["fresh"]["pages"], 1)
+                self.assertEqual(result.result["collection"]["details"], 4)
+
     def test_whenever_time_for_a_result_page_is_left_after_the_early_look_the_first_pass_opens_one(self) -> None:
-        cases = [(seconds, first, later) for seconds in (120, 150, 200, 300, 420, 600, 900)
+        cases = [(seconds, first, later) for seconds in (120, 150, 200, 300, 338, 339, 340, 420, 600, 900)
                  for first in (20, 60, 100, 140, 190, 400) for later in (20, 60, 100)]
+        regimes = set()
         for seconds, first, later in cases:
             with self.subTest(seconds=seconds, first_page=first, later_pages=later):
                 ticker, browser, result = self.reading(seconds, [first, *[later] * 40])
 
                 first_pass = [index for index, (op, track, _) in enumerate(browser.ended) if track == "backfill"]
-                look = browser.ended[:first_pass[0]] if first_pass else browser.ended
-                # The early look's commands all end within its share: half the
-                # time the reading had left when the look began, which is after
+                # The reading's time when the look was planned, which is after
                 # the wait a longer reading takes before it opens anything.
                 began = self.pacers[0].start_wait or 0.0
-                share_ends = began + (seconds - began) * linkedin_module.EARLY_LOOK_TIME_SHARE
-                for op, _track, ended in look:
-                    self.assertLessEqual(ended, share_ends + 0.001, (op, ended))
-                look_ended = look[-1][2] if look else 0.0
-                if seconds - look_ended > RESULT_PAGE + GAP:
+                left = seconds - began
+                share = min(left * linkedin_module.EARLY_LOOK_TIME_SHARE, left - linkedin_module.FIRST_PASS_HOLD_SECONDS)
+                if share > RESULT_PAGE:
+                    regimes.add("the look first")
+                    look = browser.ended[:first_pass[0]] if first_pass else browser.ended
+                    # The early look came first, and its commands all ended within its share.
+                    self.assertEqual(browser.ended[0][:2], ("search", "fresh"))
+                    for op, _track, ended in look:
+                        self.assertLessEqual(ended, began + share + 0.001, (op, ended))
+                    # The time held back was there: the first pass opened its
+                    # page, straight after the early look.
                     self.assertGreaterEqual(result.result["tracks"]["backfill"]["pages"], 1)
-                    # And it comes straight after the early look.
                     self.assertTrue(all(track == "fresh" or op == "details" for op, track, _ in look))
+                elif left > RESULT_PAGE:
+                    regimes.add("the first pass first")
+                    # Both may not fit: the first pass's page is the first thing opened.
+                    self.assertEqual(browser.ended[0][:2], ("search", "backfill"))
+                    self.assertGreaterEqual(result.result["tracks"]["backfill"]["pages"], 1)
+                    opened = browser.ended[0][2]
+                    for op, track, ended in browser.ended[1:]:
+                        if track == "fresh":
+                            # The look then has half of what was left after it.
+                            self.assertLessEqual(ended, opened + (seconds - opened) * linkedin_module.EARLY_LOOK_TIME_SHARE
+                                                 + 0.001, (op, ended))
                 self.assertLessEqual(ticker.now, seconds)
+        self.assertEqual(regimes, {"the look first", "the first pass first"})
+
+    def slowed(self, backend, control, ticker, seconds, browser):
+        """Every answer of the app now takes this long on the reading's clock, once a page has been opened.
+
+        Each call is noted in the browser's timeline, between the pages.
+        """
+        answer, progress = backend.call, control.report_progress
+
+        def call(name, **arguments):
+            if browser.commands:
+                ticker.now += seconds
+            browser.timeline.append(("app", name))
+            return answer(name, **arguments)
+
+        def report_progress(**value):
+            if browser.commands:
+                ticker.now += seconds
+            browser.timeline.append(("app", "progress"))
+            return progress(**value)
+
+        backend.call, control.report_progress = call, report_progress
+
+    def tight(self, *, grant, used, look_page, app_call, first_pass_page=53, job_page=45, waits=None):
+        """A reading with part of its time already used, whose app takes its time over every call.
+
+        The first pass's page takes 53 seconds by default: the longest a page
+        may take and still be read whole when it starts with only the time a
+        result page needs.
+        """
+        ticker = Ticker()
+        ticker.now = float(used)
+        backend, control = self.started_first_pass(), Control()
+        if waits is not None:
+            # As the worker's own client carries it: how long it waits for the app.
+            control.client = type("Client", (), {"timeout_seconds": waits})()
+        self.backend_calls, self.timeline = backend.calls, []
+        new, old = ids(100006500, 4), ids(100006600, 2)
+        more = [ids(100006900 + index * 10, 2) for index in range(6)]
+        browser = PagesByKind(
+            fresh=look_page, backfill=first_pass_page, job=job_page, ticker=ticker, timeline=self.timeline,
+            first_searches={"fresh": search_page(new, exhausted=False), "backfill": search_page(old, exhausted=False)},
+            searches=[search_page(batch, exhausted=False) for batch in more],
+            details={job_id: detail(job_id) for job_id in [*new, *old, *(job_id for batch in more for job_id in batch)]})
+        self.slowed(backend, control, ticker, app_call, browser)
+        result = self.run_collector(backend, browser, received(claim(max_pages=4, max_details=10, max_seconds=grant), 0.0),
+                                    ticker=ticker, control=control)
+        return ticker, browser, result
+
+    def test_the_apps_own_calls_do_not_cost_the_first_pass_its_page(self) -> None:
+        # The reviewer's numbers: a grant of 300 seconds with 180 left, an
+        # early-look page of 84 seconds and app calls of 4 seconds each. Then
+        # the same with calls that take as long as a call to the app may.
+        for app_call in (0, 4, 12, 30):
+            with self.subTest(app_call_seconds=app_call):
+                ticker, browser, result = self.tight(grant=300, used=120, look_page=84, app_call=app_call)
+
+                self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
+                self.assertEqual(browser.ended[0][:2], ("search", "backfill"))
+                # The first pass's page was read whole, not cut off at the reading's end.
+                receipts = [arguments["track"] for name, arguments in self.backend_calls
+                            if name == "record_linkedin_scan_page"]
+                self.assertEqual(receipts[:1], ["backfill"])
+                self.assertLessEqual(browser.ended[-1][2], 300)
+
+    def test_time_is_held_back_for_the_first_pass_across_the_apps_calls(self) -> None:
+        # Readings long enough for the look to come first. Its page ends just
+        # inside its share, and every call to the app after it takes as long
+        # as a call may: the first pass's page is still opened, and read whole.
+        hold = linkedin_module.FIRST_PASS_HOLD_SECONDS
+        for grant in (340, 400, 527, 529, 560):
+            share = min(grant * linkedin_module.EARLY_LOOK_TIME_SHARE, grant - hold)
+            # The longest page that still arrives whole within the look's share.
+            longest = min(share, browser_module.COMMAND_SECONDS) - browser_module.DRIVER_HEADROOM_SECONDS - 0.5
+            for app_call in (4, 30):
+                with self.subTest(grant=grant, app_call_seconds=app_call):
+                    ticker, browser, result = self.tight(grant=grant, used=0, look_page=longest, app_call=app_call)
+
+                    searches = [(op, track) for op, track, _ in browser.ended if op == "search"]
+                    self.assertEqual(searches[:2], [("search", "fresh"), ("search", "backfill")])
+                    self.assertGreaterEqual(result.result["tracks"]["backfill"]["pages"], 1)
+                    # Both pages arrived whole and were recorded.
+                    receipts = [arguments["track"] for name, arguments in self.backend_calls
+                                if name == "record_linkedin_scan_page"]
+                    self.assertEqual(receipts[:2], ["fresh", "backfill"])
+                    # No page was being read after the reading's time.
+                    self.assertLessEqual(browser.ended[-1][2], grant)
+
+    def test_the_time_held_back_covers_every_call_between_the_look_and_the_first_pass(self) -> None:
+        # What the worker may send the app between the look's last page and
+        # the first pass's page, counted on a real reading: never more calls
+        # than the time held back allows for.
+        ticker, browser, _result = self.tight(grant=400, used=0, look_page=100, app_call=0)
+        look_page = next(index for index, entry in enumerate(self.timeline) if entry == ("page", "fresh"))
+        first_pass = next(index for index, entry in enumerate(self.timeline) if entry == ("page", "backfill"))
+        between = [entry for entry in self.timeline[look_page + 1:first_pass] if entry[0] == "app"]
+        self.assertGreaterEqual(len(between), 4)
+        self.assertLessEqual(len(between), linkedin_module.APP_CALLS_BEFORE_FIRST_PASS)
+        self.assertEqual(linkedin_module.FIRST_PASS_HOLD_SECONDS,
+                         RESULT_PAGE + GAP
+                         + linkedin_module.APP_CALLS_BEFORE_FIRST_PASS * linkedin_module.APP_CALL_SECONDS)
+        # A call to the app is not waited for longer than that, unless the operator says so.
+        waits = inspect.signature(linkedin_module.TaskMcp.__init__).parameters["timeout"].default
+        self.assertLessEqual(waits, linkedin_module.APP_CALL_SECONDS)
+        self.assertLessEqual(inspect.signature(client_module.CompassClient.__init__).parameters["timeout_seconds"].default,
+                             linkedin_module.APP_CALL_SECONDS)
+
+    def test_a_worker_that_waits_longer_for_the_app_holds_more_time_back(self) -> None:
+        # The operator let the worker wait two minutes for the app. A reading
+        # that would otherwise look for new roles first now opens the first
+        # pass's page first: its page would not be certain after the look.
+        for waits, first in ((None, "fresh"), (30, "fresh"), (120, "backfill")):
+            with self.subTest(waits=waits):
+                _ticker, browser, result = self.tight(grant=500, used=0, look_page=20, app_call=0, waits=waits)
+                self.assertEqual(browser.ended[0][:2], ("search", first))
+                self.assertGreaterEqual(result.result["tracks"]["backfill"]["pages"], 1)
+        # With two-minute calls the same reading keeps its first pass's page,
+        # which the usual amount held back would not have been enough for.
+        _ticker, browser, result = self.tight(grant=500, used=0, look_page=20, app_call=120, waits=120)
+        self.assertEqual(browser.ended[0][:2], ("search", "backfill"))
+        receipts = [arguments["track"] for name, arguments in self.backend_calls if name == "record_linkedin_scan_page"]
+        self.assertEqual(receipts[:1], ["backfill"])
 
     def test_the_early_look_takes_no_long_break_out_of_the_first_passs_time(self) -> None:
         # A long reading, so the pacer plans long breaks. None may carry the
@@ -499,7 +733,8 @@ class WhatIsLeftTest(Sitting):
         # The early look's search has more pages; the first pass's last page has no role left to read.
         browser = ScriptedBrowser(searches=[search_page(new, exhausted=False), search_page([], exhausted=True)],
                                   details={job_id: detail(job_id) for job_id in new})
-        result = self.run_collector(backend, browser, claim(max_pages=2, max_details=jobs))
+        # Eight minutes: long enough for the early look to come first.
+        result = self.run_collector(backend, browser, claim(max_pages=2, max_details=jobs, max_seconds=480))
         return backend, browser, result
 
     def test_a_finished_first_pass_does_not_hide_an_unfinished_early_look(self) -> None:
@@ -648,20 +883,30 @@ class LastQuestionTest(Sitting):
                 kept = result.checkpoint["linkedin_collection_result"]["pace"]
                 self.assertEqual((kept["stopReason"], kept["trouble"]), ("authentication_required", "challenge"))
 
-    def test_trouble_seen_while_reading_stays_the_first(self) -> None:
+    def test_a_check_after_a_refusal_is_told_as_well_and_decides(self) -> None:
         backend = SyntheticScanBackend()
         browser = self.page(responses=[{**OK, "status": 429}])
-        # The reader then reports a check as well. The refusal was first.
+        # The reader then reports a check as well. The check is the worse of
+        # the two: the app is told about it too, and the reading ends on it.
         browser.late = LATE_CHECK
         result = self.run_collector(backend, browser)
 
-        self.assertEqual([(stop["reason"], stop.get("trouble")) for stop in self.stop_calls(backend)],
-                         [("source_backoff", "refused")])
+        self.assertEqual([(stop["track"], stop["reason"], stop.get("trouble")) for stop in self.stop_calls(backend)],
+                         [("fresh", "source_backoff", "refused"),
+                          ("fresh", "authentication_required", "challenge"),
+                          ("backfill", "authentication_required", "challenge")])
         record = result.result["pace"]
-        self.assertEqual((record["stopReason"], record["trouble"]), ("source_backoff", "refused"))
+        self.assertEqual((record["stopReason"], record["trouble"], record["earlierTrouble"]),
+                         ("authentication_required", "challenge", "refused"))
         # Counted once: the last answer repeats what the page's own answer said.
         self.assertEqual(record["responses"]["refused"], 1)
         self.assertEqual(record["finalCheck"], "trouble")
+        # The owner is needed, as after any check.
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertEqual(result.result["block_reason"], "authentication_required")
+        kept = result.checkpoint["linkedin_collection_result"]["pace"]
+        self.assertEqual((kept["stopReason"], kept["trouble"], kept["earlierTrouble"]),
+                         ("authentication_required", "challenge", "refused"))
 
     def test_trouble_at_the_end_that_names_nothing_is_taken_for_a_check(self) -> None:
         backend = SyntheticScanBackend()
@@ -732,6 +977,318 @@ class LastQuestionTest(Sitting):
                                         ("backfill", "authentication_required", "challenge")] if holds else [])
                 self.assertEqual(result.result["pace"]["trouble"], "challenge")
                 self.assertEqual(result.result["gap_recorded"], holds)
+
+
+SIGNED_OUT = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/jobs/search/"}
+OTHER_ACCOUNT = {"authenticated": True, "challenge": False, "identities": ["Different Person"]}
+SLOW = {**OK, "commitMs": 12_500}
+# The reader's answer when a refusal and a check came with the same page.
+REFUSED_AND_CHECKED = {**LATE_CHECK, "refused": True}
+LATE_SIGN_OUT = {"signInStop": True, "kind": "signed_out",
+                 "auth": {"authenticated": False, "challenge": False, "identities": [], "linkedin": True,
+                          "pathname": "/jobs/search/"},
+                 "items": [], "exhausted": False, "fullyLoaded": False, "stopReason": "authentication_required"}
+LATE_OTHER_ACCOUNT = {**LATE_SIGN_OUT, "kind": "different_account"}
+
+
+class WorstTroubleTest(Sitting):
+    """The worst trouble a reading meets decides how it ends, whenever each one is seen.
+
+    Worst first: a check or another account, a sign-out, a refusal, slow or
+    failing answers. The app is told at once of the first trouble and of each
+    worse one after it; a milder or equal one later changes and sends nothing.
+    """
+
+    def told(self, backend):
+        return [(stop["track"], stop["reason"], stop.get("trouble")) for name, stop in backend.calls
+                if name == "record_linkedin_scan_stop"]
+
+    def reading(self, *, responses=(), auth=AUTHENTICATED, late=None, late_response=NOTHING_SEEN, closing=None,
+                closing_response=NOTHING_SEEN, backend=None, browser_class=AskedBrowser, **kwargs):
+        backend = backend or SyntheticScanBackend()
+        new = ids(100009500, 6)
+        browser = browser_class(searches=[search_page(new, auth=auth)],
+                                details={job_id: detail(job_id) for job_id in new}, responses=list(responses), **kwargs)
+        browser.late, browser.late_response = late, late_response
+        browser.closing, browser.closing_response = closing, closing_response
+        return backend, browser, self.run_collector(backend, browser)
+
+    def ending(self, result):
+        record = result.result["pace"]
+        return record["stopReason"], record["trouble"], record.get("earlierTrouble")
+
+    CHECK_TOLD = [("fresh", "authentication_required", "challenge"), ("backfill", "authentication_required", "challenge")]
+    REFUSAL_TOLD = [("fresh", "source_backoff", "refused")]
+
+    def test_a_refusal_and_a_check_in_one_answer_are_both_told_and_the_check_decides(self) -> None:
+        # While reading: the page's own answer names both.
+        backend = SyntheticScanBackend()
+        browser = AskedBrowser(searches=[{**REFUSED_AND_CHECKED}], responses=[{**OK, "status": 999}])
+        result = self.run_collector(backend, browser)
+        self.assertEqual(self.told(backend), [*self.REFUSAL_TOLD, *self.CHECK_TOLD])
+        self.assertEqual(self.ending(result), ("authentication_required", "challenge", "refused"))
+        self.assertEqual(result.status, "waiting_for_user")
+        self.assertEqual(len(browser.commands), 1)
+        # At the last question, and in the answer to closing the tab.
+        for moment in ("late", "closing"):
+            with self.subTest(moment=moment):
+                backend, _browser, result = self.reading(**{moment: REFUSED_AND_CHECKED,
+                                                            f"{moment}_response": LATE_REFUSAL_RESPONSE})
+                self.assertEqual(self.told(backend), [*self.REFUSAL_TOLD, *self.CHECK_TOLD])
+                self.assertEqual(self.ending(result), ("authentication_required", "challenge", "refused"))
+                self.assertEqual(result.result["pace"]["responses"]["refused"], 1)
+                self.assertEqual(result.result["pace"]["finalCheck"], "trouble")
+                self.assertEqual(result.status, "waiting_for_user")
+
+    def test_a_sign_out_or_another_account_named_with_a_refusal_is_never_dropped(self) -> None:
+        # The reader's own word for a sign-in stop counts whatever the page's
+        # account evidence says: a refusal in the same answer does not hide a
+        # sign-out or another account, which show no check.
+        stops = {"a sign-out": ({**LATE_SIGN_OUT, "refused": True}, "signed_out"),
+                 "another account": ({**LATE_OTHER_ACCOUNT, "refused": True,
+                                      "auth": {**OTHER_ACCOUNT, "linkedin": True}}, "different_account")}
+        for name, (answer, word) in stops.items():
+            told = [*self.REFUSAL_TOLD, ("fresh", "authentication_required", word),
+                    ("backfill", "authentication_required", word)]
+            with self.subTest(moment="while reading", stop=name):
+                backend = SyntheticScanBackend()
+                browser = AskedBrowser(searches=[{**answer}], responses=[{**OK, "status": 429}])
+                result = self.run_collector(backend, browser)
+                self.assertEqual(self.told(backend), told)
+                self.assertEqual(self.ending(result), ("authentication_required", word, "refused"))
+                self.assertEqual(result.status, "waiting_for_user")
+                self.assertEqual(len(browser.commands), 1)
+            for moment in ("late", "closing"):
+                with self.subTest(moment=moment, stop=name):
+                    backend, _browser, result = self.reading(**{moment: answer,
+                                                                f"{moment}_response": LATE_REFUSAL_RESPONSE})
+                    self.assertEqual(self.told(backend), told)
+                    self.assertEqual(self.ending(result), ("authentication_required", word, "refused"))
+                    self.assertEqual(result.result["pace"]["finalCheck"], "trouble")
+                    self.assertEqual(result.status, "waiting_for_user")
+
+    def test_an_ending_answer_that_names_no_trouble_the_worker_knows_is_taken_for_a_check(self) -> None:
+        # The reader answers the last question, or closing, with a page only
+        # when it saw trouble. One that names neither a refusal nor an account
+        # problem still needs the owner: it is never read as "nothing seen".
+        unnamed = {"auth": AUTHENTICATED, "items": [], "exhausted": False, "fullyLoaded": False}
+        for moment in ("late", "closing"):
+            with self.subTest(moment=moment):
+                backend, _browser, result = self.reading(**{moment: unnamed})
+                self.assertEqual(self.told(backend), self.CHECK_TOLD)
+                self.assertEqual(self.ending(result), ("authentication_required", "challenge", None))
+                self.assertEqual(result.result["pace"]["finalCheck"], "trouble")
+                self.assertEqual(result.status, "waiting_for_user")
+
+    def test_the_readers_own_stop_is_never_dropped_for_a_refusal_that_came_first(self) -> None:
+        # A refusal while reading; the sign-in stop comes at each later moment in turn.
+        stops = {"a check": (LATE_CHECK, "challenge"), "a sign-out": (LATE_SIGN_OUT, "signed_out"),
+                 "another account": (LATE_OTHER_ACCOUNT, "different_account")}
+        for moment in ("late", "closing"):
+            for name, (answer, word) in stops.items():
+                with self.subTest(moment=moment, stop=name):
+                    backend, _browser, result = self.reading(responses=[{**OK, "status": 429}], **{moment: answer})
+                    self.assertEqual(self.told(backend), [
+                        *self.REFUSAL_TOLD, ("fresh", "authentication_required", word),
+                        ("backfill", "authentication_required", word)])
+                    self.assertEqual(self.ending(result), ("authentication_required", word, "refused"))
+                    self.assertEqual(result.status, "waiting_for_user")
+                    self.assertEqual(result.result["block_reason"], "authentication_required")
+                    self.assertEqual(result.result["pace"]["finalCheck"], "trouble")
+
+    def test_milder_or_equal_trouble_later_changes_nothing_and_sends_nothing(self) -> None:
+        cases = {
+            "a refusal after a check": (dict(auth=CHECK, late=LATE_REFUSAL, late_response=LATE_REFUSAL_RESPONSE),
+                                        self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+            "a refusal while closing after a check": (
+                dict(auth=CHECK, closing=LATE_REFUSAL, closing_response=LATE_REFUSAL_RESPONSE),
+                self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+            "a second check after a check": (dict(auth=CHECK, late=LATE_CHECK, closing=LATE_CHECK),
+                                             self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+            "another account after a check": (dict(auth=CHECK, late=LATE_OTHER_ACCOUNT),
+                                              self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+            "a sign-out after a check": (dict(auth=CHECK, late=LATE_SIGN_OUT),
+                                         self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+            "a second refusal after a refusal": (
+                dict(responses=[{**OK, "status": 429}], late=LATE_REFUSAL, late_response=LATE_REFUSAL_RESPONSE,
+                     closing=LATE_REFUSAL, closing_response=LATE_REFUSAL_RESPONSE),
+                self.REFUSAL_TOLD, ("source_backoff", "refused", None)),
+            "a refusal after a sign-out": (dict(auth=SIGNED_OUT, late=LATE_REFUSAL, late_response=LATE_REFUSAL_RESPONSE),
+                                           [("fresh", "authentication_required", "signed_out"),
+                                            ("backfill", "authentication_required", "signed_out")],
+                                           ("authentication_required", "signed_out", None)),
+        }
+        for name, (arguments, told, ending) in cases.items():
+            with self.subTest(case=name):
+                backend, _browser, result = self.reading(**arguments)
+                self.assertEqual(self.told(backend), told)
+                self.assertEqual(self.ending(result), ending)
+                self.assertNotIn("earlierTrouble", result.result["pace"])
+
+    def test_each_worse_trouble_is_told_once_as_it_is_seen(self) -> None:
+        # Slow answers end the reading; then the reader reports a refusal at
+        # the last question, and a check while its tab closes.
+        backend, _browser, result = self.reading(
+            responses=[SLOW, SLOW], late=LATE_REFUSAL, late_response=LATE_REFUSAL_RESPONSE, closing=LATE_CHECK)
+        self.assertEqual(self.told(backend), [
+            ("fresh", "source_backoff", "slow"), *self.REFUSAL_TOLD, *self.CHECK_TOLD])
+        # The refusal is the word kept beside the check: it has a consequence of its own.
+        self.assertEqual(self.ending(result), ("authentication_required", "challenge", "refused"))
+        self.assertEqual(result.result["pace"]["responses"]["slow"], 2)
+        self.assertEqual(result.result["pace"]["responses"]["refused"], 1)
+
+        # Without a refusal among them the first word is kept.
+        backend, _browser, result = self.reading(responses=[SLOW, SLOW], closing=LATE_SIGN_OUT)
+        self.assertEqual(self.ending(result), ("authentication_required", "signed_out", "slow"))
+        backend, _browser, result = self.reading(responses=[SLOW, SLOW], late=LATE_REFUSAL,
+                                                 late_response=LATE_REFUSAL_RESPONSE)
+        self.assertEqual(self.ending(result), ("source_backoff", "refused", "slow"))
+        self.assertEqual(self.told(backend), [("fresh", "source_backoff", "slow"), *self.REFUSAL_TOLD])
+        self.assertEqual(result.status, "succeeded")
+
+    def test_a_check_after_a_sign_out_is_told_as_the_app_ranks_it(self) -> None:
+        # The app takes a check for worse than a sign-out (a longer rest), so it is told.
+        backend, _browser, result = self.reading(auth=SIGNED_OUT, late=LATE_CHECK)
+        self.assertEqual(self.told(backend), [
+            ("fresh", "authentication_required", "signed_out"), ("backfill", "authentication_required", "signed_out"),
+            *self.CHECK_TOLD])
+        self.assertEqual(self.ending(result), ("authentication_required", "challenge", "signed_out"))
+
+    def test_the_final_record_carries_both_when_no_stop_call_got_through(self) -> None:
+        backend = SyntheticScanBackend()
+        original = backend.call
+
+        def call(tool, **sent):
+            if tool == "record_linkedin_scan_stop":
+                raise ApiError("Synthetic outage", retryable=True)
+            return original(tool, **sent)
+
+        backend.call = call
+        _backend, _browser, result = self.reading(backend=backend, responses=[{**OK, "status": 429}], late=LATE_CHECK)
+        self.assertEqual(self.told(backend), [])
+        self.assertEqual(self.ending(result), ("authentication_required", "challenge", "refused"))
+        self.assertFalse(result.result["gap_recorded"])
+        kept = result.checkpoint["linkedin_collection_result"]["pace"]
+        self.assertEqual((kept["stopReason"], kept["trouble"], kept["earlierTrouble"]),
+                         ("authentication_required", "challenge", "refused"))
+
+    def test_the_rank_is_the_apps(self) -> None:
+        ranks = {word: trouble_rank(word) for word in
+                 ("challenge", "different_account", "signed_out", "refused", "slow", "errors", None, "other")}
+        self.assertEqual(ranks, {"challenge": 4, "different_account": 4, "signed_out": 3, "refused": 2,
+                                 "slow": 1, "errors": 1, None: 0, "other": 0})
+
+    def test_the_earlier_word_is_one_of_the_six_and_never_the_ending_itself(self) -> None:
+        def record(trouble, earlier):
+            stop = "authentication_required" if trouble in ("challenge", "different_account", "signed_out") else (
+                "source_backoff" if trouble else "finished")
+            return run_record(allowance=SittingAllowance(), counters={}, jobs_from_list=0, jobs_by_address=0,
+                              seconds=1.0, pacer=None, guard=None, browser=None, stop_reason=stop, trouble=trouble,
+                              browser_opened=True, browser_closed=True, final_check="trouble",
+                              earlier_trouble=earlier)
+
+        self.assertEqual(record("challenge", "refused")["earlierTrouble"], "refused")
+        self.assertEqual(record("refused", "slow")["earlierTrouble"], "slow")
+        for trouble, earlier in (("challenge", "challenge"), ("challenge", None), ("challenge", "nonsense"),
+                                 ("challenge", 3), ("challenge", ["refused"]), (None, None)):
+            with self.subTest(trouble=trouble, earlier=earlier):
+                self.assertNotIn("earlierTrouble", record(trouble, earlier))
+        # A word is never dropped: the app takes the worse of the two for the ending.
+        self.assertEqual(record(None, "refused")["earlierTrouble"], "refused")
+
+
+class TroubleWhileClosingTest(Sitting):
+    """The reader goes on noticing trouble until its tab is confirmed closed, and the record says how that ended."""
+
+    def reading(self, **attributes):
+        backend = SyntheticScanBackend()
+        new = ids(100009600, 2)
+        browser = AskedBrowser(searches=[search_page(new)], details={job_id: detail(job_id) for job_id in new})
+        for name, value in attributes.items():
+            setattr(browser, name, value)
+        return backend, browser, self.run_collector(backend, browser)
+
+    def stops(self, backend):
+        return [(stop["track"], stop["reason"], stop.get("trouble")) for name, stop in backend.calls
+                if name == "record_linkedin_scan_stop"]
+
+    def test_a_refusal_first_seen_while_the_tab_closed_is_told_and_recorded(self) -> None:
+        backend, browser, result = self.reading(closing=LATE_REFUSAL, closing_response=LATE_REFUSAL_RESPONSE)
+        # The last question itself was answered and showed nothing.
+        self.assertEqual(browser.asked, 1)
+        self.assertEqual(self.stops(backend), [("fresh", "source_backoff", "refused")])
+        record = result.result["pace"]
+        self.assertEqual((record["stopReason"], record["trouble"]), ("source_backoff", "refused"))
+        self.assertEqual(record["finalCheck"], "trouble")
+        self.assertEqual(record["responses"]["refused"], 1)
+        self.assertEqual((record["browserOpened"], record["browserClosed"]), (True, True))
+        self.assertTrue(result.result["provider_blocked"])
+        self.assertEqual(result.result["block_reason"], "source_backoff")
+        # What was read before it is kept.
+        self.assertEqual(result.result["collection"]["details"], 2)
+
+    def test_a_check_first_seen_while_the_tab_closed_needs_the_owner(self) -> None:
+        backend, _browser, result = self.reading(closing=LATE_CHECK)
+        self.assertEqual(self.stops(backend), [("fresh", "authentication_required", "challenge"),
+                                               ("backfill", "authentication_required", "challenge")])
+        record = result.result["pace"]
+        self.assertEqual((record["stopReason"], record["trouble"], record["finalCheck"]),
+                         ("authentication_required", "challenge", "trouble"))
+        self.assertEqual(result.status, "waiting_for_user")
+
+    def test_a_last_question_that_was_clear_does_not_stay_clear_when_the_closing_look_got_no_answer(self) -> None:
+        for after in ("unanswered", "reader_gone"):
+            with self.subTest(after=after):
+                _backend, _browser, result = self.reading(closing_check=after)
+                record = result.result["pace"]
+                self.assertEqual(record["stopReason"], "finished")
+                self.assertIsNone(record["trouble"])
+                self.assertEqual(record["finalCheck"], after)
+
+    def test_server_errors_that_arrived_at_the_very_end_are_counted(self) -> None:
+        # One alone is counted and changes nothing, as during the reading.
+        for moment in ("late_response", "closing_response"):
+            with self.subTest(one_error=moment):
+                backend, _browser, result = self.reading(**{moment: {**NOTHING_SEEN, "serverErrors": 1}})
+                record = result.result["pace"]
+                self.assertEqual(record["responses"]["errors"], 1)
+                self.assertEqual((record["stopReason"], record["trouble"], record["finalCheck"]),
+                                 ("finished", None, "clear"))
+                self.assertEqual(self.stops(backend), [])
+        # Two end the reading on them whenever they came: at the last
+        # question, while the tab closed, or one at each.
+        cases = {"while closing": dict(closing_response={**NOTHING_SEEN, "serverErrors": 2}),
+                 "at the last question": dict(late_response={**NOTHING_SEEN, "serverErrors": 2}),
+                 "one at each": dict(late_response={**NOTHING_SEEN, "serverErrors": 1},
+                                     closing_response={**NOTHING_SEEN, "serverErrors": 1})}
+        for name, attributes in cases.items():
+            with self.subTest(moment=name):
+                backend, _browser, result = self.reading(**attributes)
+                record = result.result["pace"]
+                self.assertEqual(record["responses"]["errors"], 2)
+                self.assertEqual(self.stops(backend), [("fresh", "source_backoff", "errors")])
+                self.assertEqual((record["stopReason"], record["trouble"], record["finalCheck"]),
+                                 ("source_backoff", "errors", "trouble"))
+                # Nothing is asked of the owner, and nothing is retried.
+                self.assertEqual(result.status, "succeeded")
+                self.assertFalse(result.result["resume_required"])
+
+    def test_trouble_while_closing_followed_by_a_browser_that_did_not_close_stays_the_trouble(self) -> None:
+        class Unclosed(Asked, UnclosedBrowser):
+            pass
+
+        backend = SyntheticScanBackend()
+        new = ids(100009700, 1)
+        browser = Unclosed(CloudLifecycleUncertain(UNCONFIRMED, "browser-synthetic-10"),
+                           searches=[search_page(new)], details={new[0]: detail(new[0])})
+        browser.closing = LATE_CHECK
+        result = self.run_collector(backend, browser)
+
+        record = result.result["pace"]
+        self.assertEqual((record["stopReason"], record["trouble"]), ("authentication_required", "challenge"))
+        self.assertEqual((record["browserOpened"], record["browserClosed"]), (True, False))
+        self.assertEqual(record["finalCheck"], "trouble")
+        self.assertFalse(result.cleanup_confirmed)
 
 
 class BrowserInTheRecordTest(Sitting):

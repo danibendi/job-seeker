@@ -115,11 +115,18 @@ export const linkedinScanStopSchema = z.object({
  * `finish_linkedin_signin`. A connected sign-in names the one account LinkedIn
  * showed and the connection it was made on: the two-letter country of the
  * home-type connection the provider confirmed, or `local` for a local browser.
+ * Every report says what the worker confirmed about the profile's browsers:
+ * `browser_closed` when its own is gone (or it started none), `swept` when it
+ * completed its sweep of browsers earlier sessions may have left.
  */
 export const linkedinSigninFinishSchema = z.object({
   outcome: z.enum(["connected", "expired", "failed"]),
   account_name: z.string().min(1).max(200).optional(),
   connection: z.string().regex(/^([A-Za-z]{2}|local)$/).optional(),
+  // What the worker confirmed about the browsers on the profile. Without a
+  // confirmation the app keeps its hold on the profile until it runs out.
+  browser_closed: z.boolean().optional(),
+  swept: z.boolean().optional(),
 });
 
 export type LinkedinScanPlan = z.infer<typeof linkedinScanPlanSchema>;

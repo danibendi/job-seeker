@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import unittest
 
+from scripts.compass_worker import browser as browser_module, linkedin as linkedin_module
 from scripts.compass_worker.browser import BROWSER_METHODS
 
 
@@ -88,13 +89,30 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
     def test_a_page_counts_as_signed_in_only_in_english_and_with_evidence_of_whose_account_it_is(self) -> None:
         # The evidence is the name on the page itself or, in a reading, the
         # name read on an earlier page while the session cookie is unchanged.
-        # Also here: a list that will not scroll by wheel is left, a covered
-        # control is not pressed, and a command stops at its time limit.
-        # Each case is a session of its own, so none can lean on what an
-        # earlier one left in the browser: a page in another language, a page
-        # with no name, a browser with no session cookie, and another account.
+        # A covered control is not pressed. Each case is a session of its own,
+        # so none can lean on what an earlier one left in the browser: a page
+        # in another language, a page with no name, a browser with no session
+        # cookie (nobody is signed in, whatever the page shows), and a page
+        # that names another account than the one the worker expects.
         self.pace_check("evidence", "evidence-translated", "evidence-nameless", "evidence-no-cookie",
                         "evidence-other-account", timeout=150)
+
+    def test_a_reading_goes_on_only_in_the_session_and_for_the_account_it_began_with(self) -> None:
+        # The session cookie goes between two commands, or while a list is
+        # being scrolled: the reading ends as signed out, with at most the one
+        # event that was already on its way. The account the worker expects is
+        # compared whatever its letter case and spacing; a reading the worker
+        # named no account for asks the browser for nothing.
+        self.pace_check("evidence-cookie-removed", "evidence-cookie-removed-mid-scroll",
+                        "evidence-expected-other-account", "evidence-no-expected-account", timeout=150)
+
+    def test_a_list_the_wheel_does_not_reach_is_left_and_a_command_stops_at_its_time_limit(self) -> None:
+        self.pace_check("stuck-list-and-time", timeout=90)
+
+    def test_forgetting_the_session_removes_the_session_cookie_and_no_other(self) -> None:
+        # Before a sign-in that has to be seen to happen: done through the
+        # browser alone, with no page asked for, and never in a reading.
+        self.pace_check("forget-session", timeout=60)
 
     def test_a_check_that_appears_while_the_reader_works_ends_the_reading_there(self) -> None:
         # The page turns into a check under a click, part-way down a list,
@@ -158,10 +176,11 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
     def test_the_account_name_is_kept_between_pages_only_while_the_session_cookie_is_unchanged(self) -> None:
         # The account menu is opened once in a reading, not on every page. The
         # name read there is given to a later page only while the browser's
-        # session cookie is the same; with another cookie, none, an unreadable
-        # one, after a check or a page in another language, and always in a
-        # sign-in session, the menu is opened again. Neither the cookie nor
-        # its hash appears in anything the reader writes.
+        # session cookie is the same. In a reading, another cookie or none
+        # ends the reading, as does another account's name, and a cookie the
+        # browser will not name is never taken for "unchanged". In a sign-in
+        # session, which the owner drives, the menu is opened again instead.
+        # Neither the cookie nor its hash appears in anything the reader writes.
         self.scripted_browser_check("account")
 
     def test_a_sign_in_page_or_a_check_stops_the_reading_for_good(self) -> None:
@@ -182,6 +201,11 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # it is, still answers both, and closes its own tab when nobody asks.
         self.scripted_browser_check("ending")
 
+    def test_a_fresh_sign_in_starts_from_a_browser_nobody_is_signed_in_to(self) -> None:
+        # The session cookie is removed through the browser, and the reader
+        # says it is gone only when the browser then says so.
+        self.scripted_browser_check("fresh")
+
     def test_the_worker_accepts_every_browser_method_the_reader_may_name(self) -> None:
         # The reader names the browser method that failed, from a fixed list.
         # The worker keeps that name only when its own list has it too.
@@ -191,6 +215,35 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         methods = set(re.findall(r"'([A-Za-z.]+)'", listed.group(1)))
         self.assertIn("Network.getCookies", methods)
         self.assertEqual(methods - BROWSER_METHODS, set())
+
+    def test_the_reader_never_takes_longer_to_end_than_the_worker_waits_for_it(self) -> None:
+        # The reader's own times for its last answer and for closing its tab
+        # are read from its source. Each is within what the worker gives it,
+        # the worker waits longer than it gave, a reader left alone does not
+        # close its tab in the middle of the worker's ending, and a reading
+        # keeps enough of its time for all of it.
+        source = (ROOT / "scripts/compass_worker/linkedin_browser.mjs").read_text(encoding="utf-8")
+
+        def own(name: str) -> int:
+            found = re.search(rf"\nconst {name} = testMode \? [^:\n]+ : ([\d_]+);", source)
+            self.assertIsNotNone(found, name)
+            return int(found.group(1).replace("_", ""))
+
+        last_question, closing, alone = own("lastQuestionMs"), own("closeMs"), own("aloneMs")
+        # Closing may take a last look at the page first: a quarter more.
+        self.assertIn("closeMs * 1.25", source)
+        self.assertLessEqual(last_question, browser_module.ACKNOWLEDGE_BUDGET_MS)
+        self.assertLess(browser_module.ACKNOWLEDGE_BUDGET_MS, browser_module.ACKNOWLEDGE_SECONDS * 1000)
+        self.assertLessEqual(closing * 1.25, browser_module.CLOSE_BUDGET_MS)
+        self.assertLess(browser_module.CLOSE_BUDGET_MS, browser_module.CLOSE_SECONDS * 1000)
+        self.assertEqual(browser_module.ENDING_SECONDS, browser_module.ACKNOWLEDGE_SECONDS
+                         + browser_module.CLOSE_SECONDS + browser_module.EXIT_SECONDS)
+        self.assertGreater(alone, browser_module.ENDING_SECONDS * 1000)
+        self.assertGreaterEqual(linkedin_module.CLOSING_SECONDS, browser_module.ENDING_SECONDS)
+        # One look is never longer than the last question, and looking again
+        # ends: a page that stops answering costs a bounded time with nothing sent.
+        self.assertLessEqual(own("lookMs"), last_question)
+        self.assertLessEqual(own("lookAgainMs") + own("lookMs"), 15_000)
 
 
 if __name__ == "__main__":

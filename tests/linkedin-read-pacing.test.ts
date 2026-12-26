@@ -10,10 +10,13 @@ import {
   paceFromTask,
   readingCost,
   readingEnding,
+  readingInDoubt,
   restAfterRefusal,
   restAfterSignIn,
   sittingRecord,
   storedPace,
+  troubleKeptBeside,
+  troubleRank,
   wakingHoursEnd,
   withStoredPace,
   withoutStoredPace,
@@ -228,6 +231,18 @@ describe("whether LinkedIn may be read now", () => {
     // The next day starts afresh.
     expect(decide(settings, input("2026-12-11T07:00:00Z", { lastBeforeToday: silent[0] }), "planned"))
       .toEqual({ allowed: true, pace: { maxResultPages: 10, maxJobPages: 20, maxSeconds: 1_800 } });
+  });
+
+  it("reads nothing more on a day a reading left doubt about what it met", () => {
+    // It reported its numbers and no trouble, with work left for a second reading.
+    const reported = sitting("2026-12-10T07:00:00Z", 30, { resultPages: 2, jobPages: 3, seconds: 900, leftJobPages: 4, leftSearches: 1 });
+    expect(decide(settings, input("2026-12-10T11:00:00Z", { today: [reported] }), "planned").allowed).toBe(true);
+    const doubtful = [{ ...reported, inDoubt: true }];
+    for (const purpose of ["planned", "search_now"] as const) {
+      expect(decide(settings, input("2026-12-10T11:00:00Z", { today: doubtful }), purpose)).toEqual({ allowed: false, reason: "daily_done" });
+    }
+    expect(helsinki(nextLinkedinReadTime(settings, input("2026-12-10T11:00:00Z", { today: doubtful }), draws(0)))).toBe("11/12/2026, 08:00");
+    expect(decide(settings, input("2026-12-11T07:00:00Z", { lastBeforeToday: doubtful[0] }), "planned").allowed).toBe(true);
   });
 
   it("keeps the first days after a sign-in inside the day's own ceilings, and never under five minutes", () => {
@@ -526,7 +541,7 @@ describe("the record kept for each sitting", () => {
     // The reading ended at a back-off, and the trouble it names is no known word:
     // the text is dropped and the back-off counts as the worst of its kind.
     expect(odd).toMatchObject({ connectionCountry: null, stopReason: "source_backoff", trouble: "refused", attempt: null, trafficMb: null, costUsd: null });
-    expect(odd?.record.connection).toEqual({ mode: null, country: null, addressStable: null });
+    expect(odd?.record.connection).toEqual({ mode: null, country: null, addressStable: null, held: null });
     expect(odd?.record.browser).toEqual({ timeZone: null, languages: ["en-GB", "fi"], window: { width: 1_440 } });
     expect(JSON.stringify(odd)).not.toContain("Alex");
   });
@@ -599,6 +614,46 @@ describe("the record kept for each sitting", () => {
     expect(readingEnding(["finished"], { trouble: "challenge" })).toEqual({ stopReason: "not_reported", trouble: null });
     expect(sittingRecord({ ...pace, stopReason: "finished", trouble: ["refused"] })).toMatchObject({ stopReason: "finished", trouble: null });
     expect(sittingRecord({ ...pace, stopReason: "authentication_required", trouble: ["challenge", "signed_out"] })?.record).toMatchObject({ stopReason: "authentication_required", trouble: "challenge" });
+  });
+
+  it("calls a reading doubtful when its last question got no answer or its connection did not hold", () => {
+    const stored = (over: Record<string, unknown>) => sittingRecord({ ...pace, browserOpened: true, browserClosed: true, finalCheck: "clear", ...over })?.record;
+    expect(readingInDoubt(stored({}))).toBe(false);
+    expect(readingInDoubt(stored({ finalCheck: "trouble" }))).toBe(false);
+    // The reader had ended, did not answer, or the worker did not say or said something else.
+    for (const finalCheck of ["reader_gone", "unanswered", undefined, "all good", ["clear"]]) expect(readingInDoubt(stored({ finalCheck }))).toBe(true);
+    // No browser, no reader to ask.
+    expect(readingInDoubt(stored({ browserOpened: false, browserClosed: null, finalCheck: "not_needed" }))).toBe(false);
+    expect(readingInDoubt(stored({ browserOpened: false, finalCheck: undefined }))).toBe(false);
+    // The provider's last report contradicted the connection required; another address alone does not.
+    const connection = { mode: "managed", country: "fi", addressStable: false };
+    expect(stored({ connection: { ...connection, held: false } })?.connection).toEqual({ ...connection, held: false });
+    expect(readingInDoubt(stored({ connection: { ...connection, held: false } }))).toBe(true);
+    expect(readingInDoubt(stored({ connection: { ...connection, held: true } }))).toBe(false);
+    expect(readingInDoubt(stored({ connection }))).toBe(false);
+    expect(stored({ connection: { ...connection, held: "no" } })?.connection).toMatchObject({ held: null });
+    // A reading with no record at all is counted elsewhere, as its whole allowance.
+    expect(readingInDoubt(null)).toBe(false);
+  });
+
+  it("lets the worst trouble a reading met decide how it ended, and keeps a second one beside it", () => {
+    // Worst first: a check or another account, a sign-out, a refusal, then slow answers or errors.
+    expect(["challenge", "different_account", "signed_out", "refused", "slow", "errors", null, "something else"].map(troubleRank)).toEqual([4, 4, 3, 2, 1, 1, 0, 0]);
+    // A check after a refusal is a check; the refusal is kept beside it, whichever of the worker's words holds which.
+    const check = { stopReason: "authentication_required", trouble: "challenge", earlierTrouble: "refused" };
+    expect(sittingRecord({ ...pace, ...check })).toMatchObject(check);
+    expect(sittingRecord({ ...pace, ...check })?.record).toMatchObject(check);
+    expect(sittingRecord({ ...pace, stopReason: "source_backoff", trouble: "refused", earlierTrouble: "challenge" })).toMatchObject(check);
+    expect(sittingRecord({ ...pace, stopReason: "finished", trouble: null, earlierTrouble: "signed_out" })).toMatchObject({ stopReason: "authentication_required", trouble: "signed_out", earlierTrouble: null });
+    // The same word twice, or something that is not a word, is no second trouble.
+    expect(sittingRecord({ ...pace, stopReason: "source_backoff", trouble: "slow", earlierTrouble: "slow" })).toMatchObject({ trouble: "slow", earlierTrouble: null });
+    expect(sittingRecord({ ...pace, stopReason: "source_backoff", trouble: "slow", earlierTrouble: ["refused"] })).toMatchObject({ trouble: "slow", earlierTrouble: null });
+    expect(sittingRecord({ ...pace, stopReason: "finished", trouble: null })).toMatchObject({ trouble: null, earlierTrouble: null });
+    // Beside the ending a refusal is kept before any other word, because its rest is its own.
+    expect(troubleKeptBeside("challenge", ["slow", "refused", "signed_out"])).toBe("refused");
+    expect(troubleKeptBeside("challenge", ["signed_out", null, "slow"])).toBe("signed_out");
+    expect(troubleKeptBeside("refused", ["refused", undefined, "errors"])).toBe("errors");
+    expect(troubleKeptBeside("refused", ["refused", "not a word"])).toBeNull();
   });
 
   it("replaces every copy of the record a worker sends with the stored form", () => {

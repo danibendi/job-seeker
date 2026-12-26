@@ -2250,6 +2250,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "signin_earlier_browser_until": {
+          "name": "signin_earlier_browser_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "signin_connection": {
           "name": "signin_connection",
           "type": "varchar(8)",
@@ -2484,6 +2490,12 @@
         },
         "trouble": {
           "name": "trouble",
+          "type": "varchar(30)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "earlier_trouble": {
+          "name": "earlier_trouble",
           "type": "varchar(30)",
           "primaryKey": false,
           "notNull": false

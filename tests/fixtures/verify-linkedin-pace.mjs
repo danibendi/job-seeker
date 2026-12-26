@@ -30,8 +30,11 @@ const OTHER_SESSION_COOKIE = 'fixture-session-cookie-B-55e08b146a';
 /**
  * Starts the reader against a browser's debugging address and hands `run` the
  * means to drive it. `scale` shrinks the reader's waits (1 is the real pace).
+ * `expectedAccount` is the account the worker tells the reader to expect, as
+ * it does for every reading; `null` leaves it out.
  */
-async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7', commandTimeoutMs = 60_000 }, run) {
+async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7', commandTimeoutMs = 60_000,
+  expectedAccount = ACCOUNT_NAME }, run) {
   let address = endpoint;
   if (/^https?:/.test(address)) {
     const discovery = new URL(address);
@@ -114,6 +117,19 @@ async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7',
     const hash = createHash('sha256').update(value).digest('hex');
     secrets.push(value, value.slice(0, 20), hash, hash.slice(0, 16));
   };
+  // Signs the browser out the way a sign-out does: the session cookie is gone.
+  const removeSessionCookie = async () => {
+    await cdp('Network.deleteCookies', { name: 'li_at', url: TEST_ORIGIN + '/' }, pageSession);
+    const { cookies } = await cdp('Network.getCookies', { urls: [TEST_ORIGIN + '/'] }, pageSession);
+    if (cookies.some(cookie => cookie.name === 'li_at')) fail('session_cookie_not_removed');
+  };
+  // Another cookie of the site, which says nothing about who is signed in.
+  const setOtherCookie = async (name, value) => {
+    const set = await cdp('Network.setCookie', { name, value, url: TEST_ORIGIN + '/', secure: true }, pageSession);
+    if (set.success === false) fail('other_cookie_not_set');
+  };
+  const cookieNames = async () =>
+    (await cdp('Network.getCookies', { urls: [TEST_ORIGIN + '/'] }, pageSession)).cookies.map(cookie => cookie.name).sort();
 
   // The reader gets exactly what the worker gives it, plus the test settings.
   const transport = spawn(process.execPath, [transportPath], {
@@ -189,13 +205,16 @@ async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7',
    * question) answers that trouble with nothing read, asks for no page and
    * sends the page no pointer move, click or wheel turn.
    */
-  const expectStopped = async code => {
+  const expectStopped = async (code, { kind = undefined, otherAccount = false } = {}) => {
     const documentsBefore = served.documents;
     const seen = await tally();
     for (const next of [{ op: 'search', url: searchUrl }, { op: 'details', jobId: idAt(3) },
       { op: 'details', jobId: idAt(4), byAddress: true }, { op: 'open_job', jobId: idAt(4) }, { op: 'acknowledge' }]) {
       const after = await command(next);
-      if (after.signInStop !== true || after.stopReason !== 'authentication_required' || after.auth?.authenticated !== false ||
+      // A page that named another account says so (and names it); every other
+      // sign-in trouble says nobody is signed in.
+      if (after.signInStop !== true || after.stopReason !== 'authentication_required' || after.auth?.authenticated !== otherAccount ||
+          (kind !== undefined && after.kind !== kind) ||
           after.items?.length !== 0 || 'description' in after || 'via' in after) fail(code, { op: next.op, after });
       expectUntouched(after, documentsBefore, code);
     }
@@ -205,9 +224,11 @@ async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7',
   };
 
   try {
-    const connected = await command({ op: 'connect', endpoint, dedicatedProfile: true });
+    const connected = await command({ op: 'connect', endpoint, dedicatedProfile: true,
+      ...(expectedAccount === null ? {} : { expectedAccount }) });
     if (!connected.reusedStartupTarget || connected.mediaBlocking !== false) fail('connect_wrong', connected);
     const result = await run({ command, attempt, expectJob, expectUntouched, expectStopped, inPage, tally, served, record, setSessionCookie,
+      removeSessionCookie, setOtherCookie, cookieNames,
       // Sends the reader's process a signal, as the worker or the system does.
       signal: name => transport.kill(name) });
     // Every request of the test pages was answered by this check, not left hanging.
@@ -382,6 +403,7 @@ async function reading(reader) {
 /** A job's own page is refused. The reader says so and does nothing more, whatever it is asked next. */
 async function refusedPageScenario(reader) {
   const { command, expectUntouched, tally, served } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
   await searchWholeList(reader);
   const before = served.documents;
   // A refusal is reported as one: the status, what the page shows, and no job evidence.
@@ -407,6 +429,7 @@ async function refusedPageScenario(reader) {
 /** The request made by a click on a job is refused. The job's own address is not tried instead. */
 async function refusedPaneScenario(reader) {
   const { command, expectUntouched, tally, served } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
   await searchWholeList(reader);
   const before = served.documents;
   const id = idAt(REFUSED_PANE_INDEX);
@@ -426,6 +449,7 @@ async function refusedPaneScenario(reader) {
 /** A refusal from a name under the site, while the reader is idle between commands. */
 async function refusedBetweenCommandsScenario(reader) {
   const { command, expectUntouched, inPage, served } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
   await searchWholeList(reader);
   const before = served.documents;
   // The page asks for something by itself, as pages do, and is refused.
@@ -491,19 +515,25 @@ async function evidenceScenario(reader) {
     fail('title_leading_elsewhere_clicked', { fromList: decoy.fromList, paths: served.paths.slice(-3), pace: decoy._pace });
   }
 
-  // The cookie changes: the name is not kept. The page whose button cannot be
-  // pressed names nobody again, and the reading ends.
+  // The cookie changes: the name is not kept, and the browser is no longer in
+  // the session the reading began in. The reading ends before another page is
+  // asked for: nothing is opened, pressed or scrolled.
   await reader.setSessionCookie(OTHER_SESSION_COOKIE);
+  const documentsBefore = served.documents;
   const changedSession = await command({ op: 'search', url: searchFor(VARIANTS.coveredMenu) });
   signedOut(changedSession, 'earlier_name_given_to_another_session');
   if (changedSession._pace.clicks !== 0) fail('covered_account_button_pressed', changedSession._pace);
-  await reader.expectStopped('acted_after_a_page_that_named_nobody');
+  if (changedSession.signInStop !== true || changedSession.kind !== 'signed_out') fail('changed_session_not_named', changedSession);
+  reader.expectUntouched(changedSession, documentsBefore, 'page_opened_in_another_session');
+  await reader.expectStopped('acted_after_the_session_changed', { kind: 'signed_out' });
   await realInputOnly(reader);
 }
 
 /** A navigation bar in another language: not read as signed in, nothing pressed, the page opened once, and nothing after it. */
 async function translatedScenario(reader) {
   const { command, served } = reader;
+  // The browser is signed in: it is the page that is not read.
+  await reader.setSessionCookie(SESSION_COOKIE);
   const before = served.documents;
   const translated = await command({ op: 'search', url: searchFor(VARIANTS.translated) });
   signedOut(translated, 'translated_page_read');
@@ -515,6 +545,8 @@ async function translatedScenario(reader) {
 /** English, but the account menu names nobody: not read, opened once, and nothing after it. */
 async function namelessScenario(reader) {
   const { command, served } = reader;
+  // The browser is signed in: it is the page that names nobody.
+  await reader.setSessionCookie(SESSION_COOKIE);
   const before = served.documents;
   signedOut(await command({ op: 'search', url: searchFor(VARIANTS.nameless) }), 'nameless_page_read');
   if (served.documents !== before + 1) fail('nameless_page_opened_again', served.documents - before);
@@ -523,37 +555,155 @@ async function namelessScenario(reader) {
 }
 
 /**
- * The browser holds no session cookie, so nothing says a later page belongs
- * to the same session: the account menu is opened on every new page.
+ * The browser holds no session cookie: nobody is signed in, whatever the page
+ * shows. The page the worker asked for is opened once and says so; its account
+ * button is not pressed, its list is not scrolled, and nothing follows.
  */
 async function noCookieScenario(reader) {
-  const { command } = reader;
-  // searchWholeList checks the two clicks each time.
-  await searchWholeList(reader);
-  await searchWholeList(reader);
-  // The account is named on one page. On the next page its button cannot be
-  // pressed, so that page names nobody: the earlier name is not carried over.
-  const coveredMenu = await command({ op: 'search', url: searchFor(VARIANTS.coveredMenu) });
-  signedOut(coveredMenu, 'earlier_name_carried_over');
-  if (coveredMenu._pace.clicks !== 0) fail('covered_account_button_pressed', coveredMenu._pace);
-  await reader.expectStopped('acted_after_a_page_without_a_name');
+  const { command, served, tally } = reader;
+  const found = await command({ op: 'search', url: searchUrl });
+  signedOut(found, 'page_read_without_a_session_cookie');
+  if (found.signInStop !== true || found.kind !== 'signed_out' || served.documents !== 1 ||
+      found._pace.clicks !== 0 || found._pace.wheelNotches !== 0 || found._pace.pointerMoves !== 0) {
+    fail('acted_without_a_session_cookie', { kind: found.kind, pace: found._pace, documents: served.documents });
+  }
+  const seen = await tally();
+  if (seen.clicks.length !== 0 || seen.wheel !== 0 || seen.moves !== 0) fail('input_without_a_session_cookie', seen);
+  await reader.expectStopped('acted_after_a_page_without_a_session_cookie', { kind: 'signed_out' });
   await realInputOnly(reader);
 }
 
 /**
- * The session changes and the next page names somebody else: its menu is
- * opened and that name is read, never the one kept from before. Also here: a
- * list the wheel does not reach, and commands that run out of time.
+ * The session cookie goes while a reading is under way (the owner signed out
+ * elsewhere, say). The next thing asked of the reader answers "signed out":
+ * no page is opened and no pointer or wheel event is sent, whether the next
+ * command is a job from the list or another page.
+ */
+async function cookieRemovedScenario(reader) {
+  const { command, served, tally } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  await searchWholeList(reader);
+  const opened = await command({ op: 'details', jobId: idAt(3) });
+  reader.expectJob(opened, idAt(3), 'pane');
+  // A reading never removes the session cookie itself: the command that does
+  // so before a fresh sign-in is not known to it, and the reading goes on.
+  const refusedToForget = await reader.attempt({ op: 'forget_session' });
+  if (refusedToForget.reply.ok !== false || refusedToForget.reply.error !== 'unknown_browser_operation' ||
+      !(await reader.cookieNames()).includes('li_at')) {
+    fail('reading_forgot_the_session', { reply: refusedToForget.reply, cookies: await reader.cookieNames() });
+  }
+  reader.expectJob(await command({ op: 'details', jobId: idAt(19) }), idAt(19), 'pane');
+  const seen = await tally();
+  const documentsBefore = served.documents;
+  await reader.removeSessionCookie();
+  const next = await command({ op: 'details', jobId: idAt(8) });
+  signedOut(next, 'read_after_the_session_cookie_went');
+  if (next.signInStop !== true || next.kind !== 'signed_out' || 'description' in next || 'via' in next) {
+    fail('lost_session_not_named', next);
+  }
+  reader.expectUntouched(next, documentsBefore, 'acted_after_the_session_cookie_went');
+  const later = await tally();
+  if (later.clicks.length !== seen.clicks.length || later.wheel !== seen.wheel || later.moves !== seen.moves) {
+    fail('input_after_the_session_cookie_went', { clicks: later.clicks.length - seen.clicks.length, moves: later.moves - seen.moves });
+  }
+  // Signing in again afterwards does not bring the reading back.
+  await reader.setSessionCookie(SESSION_COOKIE);
+  await reader.expectStopped('acted_after_the_session_cookie_went', { kind: 'signed_out' });
+  await realInputOnly(reader);
+}
+
+/**
+ * The session cookie goes while the reader scrolls a result list. It stops
+ * where it is: at most the one event that was already on its way still
+ * reaches the page, the list it had read so far is not handed over, and the
+ * answer says nobody is signed in.
+ */
+async function cookieRemovedMidScrollScenario(reader) {
+  const { attempt, inPage, tally, served } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  const running = attempt({ op: 'search', url: searchUrl });
+  // Until the list is being scrolled. The page cannot answer while it loads.
+  let before = { wheel: 0 };
+  for (let look = 0; look < 600 && before.wheel < 3; look++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    before = await tally().catch(() => before);
+  }
+  if (before.wheel < 3) fail('list_never_scrolled_before_the_cookie_went', before);
+  await reader.removeSessionCookie();
+  // From here the page counts every pointer move, click and wheel turn it still gets.
+  await inPage(`(() => { const value = JSON.parse(sessionStorage.getItem('tally')); value.turned = true;
+    sessionStorage.setItem('tally', JSON.stringify(value)); })()`);
+  const cut = await running;
+  const found = cut.reply.result ?? {};
+  if (cut.reply.ok !== true) fail('lost_session_mid_scroll_not_reported', cut.reply);
+  signedOut(found, 'list_handed_over_after_the_session_cookie_went');
+  if (found.signInStop !== true || found.kind !== 'signed_out' || served.documents !== 1) {
+    fail('lost_session_mid_scroll_not_named', { kind: found.kind, documents: served.documents });
+  }
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const after = await tally();
+  if (after.afterCheck > 1) fail('kept_scrolling_after_the_session_cookie_went', { after: after.afterCheck });
+  await reader.expectStopped('acted_after_the_session_cookie_went_mid_scroll', { kind: 'signed_out' });
+  if ((await tally()).afterCheck !== after.afterCheck) fail('input_later_after_the_session_cookie_went');
+  await realInputOnly(reader);
+}
+
+/**
+ * The page names somebody other than the account the worker expects. Its
+ * account menu is opened and closed to read the name (two clicks), and that
+ * is all: the list is not scrolled, nothing of the page is handed over, and
+ * the answer names the account the page showed. Nothing follows.
  */
 async function otherAccountScenario(reader) {
+  const { command, served, tally } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  const other = await command({ op: 'search', url: searchFor(VARIANTS.otherAccount) });
+  if (other.signInStop !== true || other.kind !== 'different_account' || other.stopReason !== 'authentication_required' ||
+      other.auth?.authenticated !== true || other.auth.identities.join() !== OTHER_ACCOUNT_NAME ||
+      other.items.length !== 0 || other._pace.clicks !== 2 || other._pace.wheelNotches !== 0 || served.documents !== 1) {
+    fail('another_account_read', { kind: other.kind, auth: other.auth, items: other.items?.length, pace: other._pace });
+  }
+  const seen = await tally();
+  if (seen.wheel !== 0 || seen.clicks.some(click => click.on !== 'me') || seen.listScrolls) {
+    fail('another_accounts_page_touched', { wheel: seen.wheel, clicks: seen.clicks.map(click => click.on) });
+  }
+  await reader.expectStopped('acted_after_another_account', { kind: 'different_account', otherAccount: true });
+  await realInputOnly(reader);
+}
+// The same page when the worker expects the account it names: it is read.
+async function expectedOtherAccountScenario(reader) {
+  const { command } = reader;
+  await reader.setSessionCookie(OTHER_SESSION_COOKIE);
+  const found = await command({ op: 'search', url: searchFor(VARIANTS.otherAccount) });
+  if (!found.auth?.authenticated || found.auth.identities.join() !== OTHER_ACCOUNT_NAME || found.signInStop === true ||
+      found.items.length !== RESULT_COUNT || found._pace.clicks !== 2) {
+    fail('expected_account_not_read', { auth: found.auth, items: found.items.length, pace: found._pace });
+  }
+  await realInputOnly(reader);
+}
+expectedOtherAccountScenario.options = { expectedAccount: OTHER_ACCOUNT_NAME.toUpperCase() + '  ' };
+
+/** A reading the worker gave no account name for reads nothing and asks the browser for nothing. */
+async function noExpectedAccountScenario(reader) {
+  const { attempt, served, tally } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  for (const next of [{ op: 'search', url: searchUrl }, { op: 'details', jobId: idAt(3), byAddress: true },
+    { op: 'open_job', jobId: idAt(3) }]) {
+    const refused = await attempt(next);
+    if (refused.reply.ok !== false || refused.reply.error !== 'expected_account_missing') fail('read_without_an_expected_account', refused.reply);
+  }
+  const seen = await tally();
+  if (served.documents !== 0 || seen.clicks.length !== 0 || seen.wheel !== 0 || seen.moves !== 0) {
+    fail('acted_without_an_expected_account', { documents: served.documents, seen });
+  }
+}
+noExpectedAccountScenario.options = { expectedAccount: null };
+
+/** A list the wheel does not reach, and commands that run out of time. */
+async function stuckListAndTimeScenario(reader) {
   const { command, attempt, tally, served } = reader;
   await reader.setSessionCookie(SESSION_COOKIE);
   await searchWholeList(reader);
-  await reader.setSessionCookie(OTHER_SESSION_COOKIE);
-  const other = await command({ op: 'search', url: searchFor(VARIANTS.otherAccount) });
-  if (!other.auth?.authenticated || other.auth.identities.join() !== OTHER_ACCOUNT_NAME || other._pace.clicks !== 2) {
-    fail('changed_account_missed', { auth: other.auth, pace: other._pace });
-  }
 
   // The wheel does not reach the list. The reader tries the pointer somewhere
   // else in the list, then leaves the list where it is and reports the page
@@ -581,6 +731,31 @@ async function otherAccountScenario(reader) {
     fail('deadline_overrun', { reply: cut.reply.error ?? cut.reply.ok, ms: cut.ms });
   }
   await realInputOnly(reader);
+}
+
+/**
+ * Before a sign-in that has to be seen to happen, the reader removes the
+ * site's session cookie and no other cookie, through the browser alone: no
+ * page is asked for. It says the cookie is gone only once the browser says so.
+ * (That a reading never does this is checked where a reading is under way.)
+ */
+async function forgetSessionScenario(reader) {
+  const { command, served } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  await reader.setOtherCookie('lang', 'v=2&lang=en-us');
+  await reader.setOtherCookie('bcookie', 'fixture-browser-cookie');
+  const forgotten = await command({ op: 'forget_session' });
+  if (forgotten.forgotten !== true || forgotten.removed !== 1 || served.documents !== 0) {
+    fail('session_not_forgotten', { forgotten, documents: served.documents });
+  }
+  if ((await reader.cookieNames()).join() !== 'bcookie,lang') fail('wrong_cookies_removed', await reader.cookieNames());
+  // Asked again with nothing to remove: still gone, nothing removed.
+  const again = await command({ op: 'forget_session' });
+  if (again.forgotten !== true || again.removed !== 0) fail('second_forgetting_wrong', again);
+  // With nobody signed in, a reading that follows says so and reads nothing.
+  const found = await command({ op: 'search', url: searchUrl });
+  signedOut(found, 'read_after_the_session_was_forgotten');
+  if (found.kind !== 'signed_out' || found._pace.clicks !== 0) fail('read_after_the_session_was_forgotten', found);
 }
 
 /** A check, as the reader must report it: sign-in trouble, with nothing read. */
@@ -741,7 +916,13 @@ export const scenarios = {
   'evidence-translated': translatedScenario,
   'evidence-nameless': namelessScenario,
   'evidence-no-cookie': noCookieScenario,
+  'evidence-cookie-removed': cookieRemovedScenario,
+  'evidence-cookie-removed-mid-scroll': cookieRemovedMidScrollScenario,
   'evidence-other-account': otherAccountScenario,
+  'evidence-expected-other-account': expectedOtherAccountScenario,
+  'evidence-no-expected-account': noExpectedAccountScenario,
+  'stuck-list-and-time': stuckListAndTimeScenario,
+  'forget-session': forgetSessionScenario,
   'check-click': checkClickScenario,
   'check-mid-scroll': checkMidScrollScenario,
   'check-mid-job': checkMidJobScenario,
@@ -800,7 +981,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (!Object.hasOwn(scenarios, name)) throw new Error(`unknown_scenario:${name}`);
     try {
       const record = await withLocalChrome(chromeBin, endpoint =>
-        withReader({ endpoint, transportPath }, scenarios[name]));
+        withReader({ endpoint, transportPath, ...(scenarios[name].options ?? {}) }, scenarios[name]));
       summary[name] = record?.commands ? { commands: record.commands.length, page: record.page } : 'ok';
     } catch (error) {
       error.message = `${name}:${error.message}`;

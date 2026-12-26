@@ -5,6 +5,7 @@ that tests move by hand. No network, no account and no page content.
 """
 from __future__ import annotations
 
+import itertools
 import json
 from urllib.parse import parse_qs, urlsplit
 import unittest
@@ -59,7 +60,9 @@ class ReadingOrderTest(Sitting):
             searches=[search_page(new), search_page(old, exhausted=False)],
             details={job_id: detail(job_id) for job_id in [*new, *old]})
 
-        result = self.run_collector(backend, browser, claim(max_pages=4, max_details=4))
+        # Eight minutes: long enough for the early look to come first. (A
+        # shorter reading opens the first pass's page first; see below.)
+        result = self.run_collector(backend, browser, claim(max_pages=4, max_details=4, max_seconds=480))
 
         searches = [command for command in browser.commands if command[0] == "search"]
         # The first page is the daily look, the second the first pass: the same
@@ -82,6 +85,38 @@ class ReadingOrderTest(Sitting):
         self.assertEqual([command[0] for command in browser.commands],
                          ["search", "details", "details", "search", "details", "details"])
         # The sitting still belongs to the first pass, which is not finished.
+        self.assertEqual(result.result["active_phase"], "bootstrap_30d")
+        self.assertEqual(result.result["pace"]["stopReason"], "job_allowance")
+        self.assertEqual(result.result["pace"]["left"], {"jobPages": 2, "searches": 1})
+
+    def test_a_short_sitting_opens_the_first_pass_page_before_the_look_for_new_roles(self) -> None:
+        # Five minutes may not hold the look, what the worker tells the app
+        # after it, and the first pass's page. The first pass's page is opened
+        # first; the look still gets its half of the job pages afterwards.
+        backend = self.started_first_pass()
+        new, old = ids(100000300, 3), ids(100000200, 3)
+        browser = ScriptedBrowser(
+            searches=[search_page(old, exhausted=False), search_page(new)],
+            details={job_id: detail(job_id) for job_id in [*new, *old]})
+
+        result = self.run_collector(backend, browser, claim(max_pages=4, max_details=4, max_seconds=300))
+
+        searches = [command for command in browser.commands if command[0] == "search"]
+        self.assertAlmostEqual(
+            lookback(searches[0]) - lookback(searches[1]),
+            FIRST_PASS_LOOKBACK_SECONDS - linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS,
+            delta=5)
+        receipts = [arguments["track"] for name, arguments in backend.calls if name == "record_linkedin_scan_page"]
+        self.assertEqual(receipts, ["backfill", "fresh"])
+        self.assertEqual(result.result["tracks"], {"fresh": {"pages": 1, "details": 2},
+                                                   "backfill": {"pages": 1, "details": 2}})
+        # No role of the first pass's page is read before the look: the two
+        # result pages come first, then the look's half of the job pages (the
+        # newest roles, from the list on screen), then what is left, newest first.
+        self.assertEqual([command[0] for command in browser.commands],
+                         ["search", "search", "details", "details", "details", "details"])
+        reads = [arguments["jobId"] for op, arguments in browser.commands if op == "details"]
+        self.assertEqual(reads, [new[0], new[1], new[2], old[2]])
         self.assertEqual(result.result["active_phase"], "bootstrap_30d")
         self.assertEqual(result.result["pace"]["stopReason"], "job_allowance")
         self.assertEqual(result.result["pace"]["left"], {"jobPages": 2, "searches": 1})
@@ -939,8 +974,10 @@ class FirstPassTurnTest(Sitting):
                 self.assertEqual(result.result["pace"]["resultPages"], 1)
 
     def test_the_early_look_takes_at_most_half_rounded_down(self) -> None:
-        for pages, jobs, early_pages, early_jobs in ((3, 5, 1, 2), (2, 3, 1, 1), (5, 1, 2, 0)):
-            with self.subTest(pages=pages, jobs=jobs):
+        # Whichever comes first: the look in a longer reading, the first pass's page in a short one.
+        for seconds, (pages, jobs, early_pages, early_jobs) in itertools.product(
+                (300, 480), ((3, 5, 1, 2), (2, 3, 1, 1), (5, 1, 2, 0))):
+            with self.subTest(seconds=seconds, pages=pages, jobs=jobs):
                 backend = self.started_first_pass()
                 backend.roles = ["Technical Program Manager", "Program Manager", "Delivery Manager"]
                 backend.states.clear()
@@ -953,7 +990,8 @@ class FirstPassTurnTest(Sitting):
                     searches=[search_page(batch, exhausted=False) for batch in batches],
                     details={job_id: detail(job_id) for batch in batches for job_id in batch})
 
-                result = self.run_collector(backend, browser, claim(max_pages=pages, max_details=jobs))
+                result = self.run_collector(backend, browser,
+                                            claim(max_pages=pages, max_details=jobs, max_seconds=seconds))
 
                 self.assertEqual(result.result["tracks"]["fresh"], {"pages": early_pages, "details": early_jobs})
                 # The rest of the job pages go to what the early look left
@@ -962,31 +1000,35 @@ class FirstPassTurnTest(Sitting):
                 self.assertEqual(result.result["collection"]["details"], jobs)
 
     def test_roles_left_over_never_hold_the_first_pass_up(self) -> None:
-        for jobs in (2, 1):
-            with self.subTest(jobs=jobs):
+        for seconds, jobs in itertools.product((480, 300), (2, 1)):
+            with self.subTest(seconds=seconds, jobs=jobs):
                 backend = self.started_first_pass()
                 # More roles left over from earlier sittings than this sitting may read.
                 backend.older_pending = ids(100003300, 6)
                 new, old = ids(100003400, 2), ids(100003200, 2)
+                look_first = seconds == 480
+                pages = [search_page(new), search_page(old, exhausted=False)]
                 browser = ScriptedBrowser(
-                    searches=[search_page(new), search_page(old, exhausted=False)],
+                    searches=pages if look_first else pages[::-1],
                     details={job_id: detail(job_id) for job_id in [*new, *old, *backend.older_pending]})
                 before = self.lane(backend)["next_page"]
 
-                result = self.run_collector(backend, browser, claim(max_pages=2, max_details=jobs))
+                result = self.run_collector(backend, browser, claim(max_pages=2, max_details=jobs, max_seconds=seconds))
 
                 # The early look has half the job pages, rounded down. The
-                # first pass's result page comes straight after it, before any
-                # role left over is read, so the roles left over cannot use up
-                # the sitting first. The rest of the job pages then go to the
-                # newest role waiting, and no job page is opened above the allowance.
+                # first pass's result page comes straight after it (in a short
+                # reading, before it), before any role left over is read, so
+                # the roles left over cannot use up the sitting first. The rest
+                # of the job pages then go to the newest role waiting, and no
+                # job page is opened above the allowance.
                 early = jobs // 2
                 self.assertEqual([command[0] for command in browser.commands],
-                                 ["search", *["details"] * early, "search", *["details"] * (jobs - early)])
+                                 ["search", *["details"] * early, "search", *["details"] * (jobs - early)] if look_first
+                                 else ["search", "search", *["details"] * jobs])
                 reads = [arguments["jobId"] for op, arguments in browser.commands if op == "details"]
                 self.assertEqual(reads, [new[0], new[1]] if jobs == 2 else [new[1]])
                 receipts = [arguments["track"] for name, arguments in backend.calls if name == "record_linkedin_scan_page"]
-                self.assertEqual(receipts, ["fresh", "backfill"])
+                self.assertEqual(receipts, ["fresh", "backfill"] if look_first else ["backfill", "fresh"])
                 self.assertEqual(self.lane(backend)["next_page"], before + 1)
                 self.assertEqual(result.result["collection"]["details"], jobs)
                 self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
@@ -994,27 +1036,39 @@ class FirstPassTurnTest(Sitting):
                 self.assertTrue(set(old) <= set(backend.states["backfill"]["pending_detail_job_ids"]))
 
     def test_the_early_look_and_the_roles_left_over_leave_time_for_a_first_pass_page(self) -> None:
-        ticker = Ticker()
-        backend = self.started_first_pass()
-        new, old = ids(100003500, 8), ids(100003600, 2)
-        browser = ScriptedBrowser(
-            searches=[search_page(new), search_page(old, exhausted=False)],
-            details={job_id: detail(job_id) for job_id in [*new, *old]}, seconds_per_page=50, ticker=ticker)
-
-        result = self.run_collector(backend, browser, claim(max_pages=4, max_details=10, max_seconds=300),
-                                    ticker=ticker)
-
         # At 50 seconds a page, five minutes hold five pages and the waits
-        # between them. The early look has half the time: a result page and
-        # one job page. The first pass's result page comes next, and what is
-        # left of the time goes to roles left unread.
-        self.assertEqual([command[0] for command in browser.commands],
-                         ["search", "details", "search", "details", "details"])
-        self.assertEqual(result.result["tracks"]["fresh"], {"pages": 1, "details": 1})
-        self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
-        self.assertLess(result.result["tracks"]["fresh"]["details"], 5)
-        self.assertLessEqual(ticker.now, 300)
-        self.assertEqual(result.result["pace"]["stopReason"], "time_allowance")
+        # between them. Five minutes may not hold the early look, what the
+        # worker tells the app after it, and the first pass's page, so the
+        # first pass's result page is opened first. The look then has half of
+        # what is left: a result page and one job page. The rest of the time
+        # goes to roles left unread.
+        # In eight minutes the early look comes first, with the time the first
+        # pass's page and the calls before it need held back from it: a result
+        # page and three job pages. The first pass's result page comes next.
+        cases = {300: (["search", "search", "details", "details", "details"], 1),
+                 480: (["search", *["details"] * 3, "search", *["details"] * 4], 3)}
+        for seconds, (commands, early_jobs) in cases.items():
+            with self.subTest(seconds=seconds):
+                ticker = Ticker()
+                backend = self.started_first_pass()
+                new, old = ids(100003500, 8), ids(100003600, 2)
+                look_first = seconds == 480
+                pages = [search_page(new), search_page(old, exhausted=False)]
+                browser = ScriptedBrowser(
+                    searches=pages if look_first else pages[::-1],
+                    details={job_id: detail(job_id) for job_id in [*new, *old]}, seconds_per_page=50, ticker=ticker)
+
+                result = self.run_collector(backend, browser, claim(max_pages=4, max_details=10, max_seconds=seconds),
+                                            ticker=ticker)
+
+                self.assertEqual([command[0] for command in browser.commands], commands)
+                self.assertEqual(result.result["tracks"]["fresh"], {"pages": 1, "details": early_jobs})
+                self.assertEqual(result.result["tracks"]["backfill"]["pages"], 1)
+                self.assertLess(result.result["tracks"]["fresh"]["details"], 5)
+                self.assertLessEqual(ticker.now, seconds)
+                self.assertEqual(result.result["pace"]["stopReason"], "time_allowance")
+                receipts = [arguments["track"] for name, arguments in backend.calls if name == "record_linkedin_scan_page"]
+                self.assertEqual(receipts, ["fresh", "backfill"] if look_first else ["backfill", "fresh"])
 
 
 class ClickNotShownBrowser(ScriptedBrowser):

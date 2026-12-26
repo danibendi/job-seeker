@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS "linkedin_read_sessions" (
 	"seconds" integer,
 	"stop_reason" varchar(40),
 	"trouble" varchar(30),
+	"earlier_trouble" varchar(30),
 	"left_job_pages" integer,
 	"left_searches" integer,
 	"connection_country" varchar(2),
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS "linkedin_read_sessions" (
 ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "traffic_mb" double precision;--> statement-breakpoint
 ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "cost_usd" double precision;--> statement-breakpoint
 ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "browser_closed" boolean;--> statement-breakpoint
+ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "earlier_trouble" varchar(30);--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "rest_until" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "rest_cause" varchar(20);--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "next_read_at" timestamp with time zone;--> statement-breakpoint
@@ -38,6 +40,7 @@ ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "next_read_at" timest
 -- kept as it is and not read until the owner signs in again.
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "signin_connection" varchar(8);--> statement-breakpoint
 ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "signin_browser_until" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "linkedin_connection" ADD COLUMN IF NOT EXISTS "signin_earlier_browser_until" timestamp with time zone;--> statement-breakpoint
 DO $$ BEGIN
   ALTER TABLE "linkedin_read_sessions" ADD CONSTRAINT "linkedin_read_sessions_task_id_agent_tasks_id_fk" FOREIGN KEY ("task_id") REFERENCES "public"."agent_tasks"("id") ON DELETE set null ON UPDATE no action;
 EXCEPTION WHEN duplicate_object THEN NULL;

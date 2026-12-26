@@ -45,8 +45,9 @@ SAFE_USAGE = ("id", "status", "startedAt", "finishedAt", "timeoutAt", "browserCo
 BLOCKING_FAILURE_CATEGORIES = {"cdp_error", "timeout", "connection_closed", "transport_error"}
 BLOCKING_METHODS = {"Fetch.failRequest", "Fetch.continueRequest"}
 BROWSER_METHODS = {"Target.getTargets", "Target.createTarget", "Target.attachToTarget",
-                   "Target.closeTarget", "Page.enable", "Page.navigate", "Network.enable",
-                   "Network.getCookies", "Network.setExtraHTTPHeaders", "Emulation.setLocaleOverride", "Fetch.enable",
+                   "Target.closeTarget", "Target.setDiscoverTargets", "Page.enable", "Page.navigate", "Network.enable",
+                   "Network.getCookies", "Network.deleteCookies", "Network.setExtraHTTPHeaders",
+                   "Emulation.setLocaleOverride", "Fetch.enable",
                    "Fetch.failRequest", "Fetch.continueRequest", "Runtime.evaluate",
                    "Emulation.setDeviceMetricsOverride", "Emulation.clearDeviceMetricsOverride",
                    "Input.dispatchMouseEvent"}
@@ -60,11 +61,31 @@ COMMAND_SECONDS = 215
 DRIVER_HEADROOM_SECONDS = 1.5
 # A command is not sent with less time than this left.
 MIN_COMMAND_SECONDS = 3.0
-# Ending a session has its own short times, whatever is left of the reading:
-# for the reader's answer to the worker's last question, and for the reader to
-# close its tab and say whether the browser confirmed it.
+# ---- Ending a session, in one place -------------------------------------------
+# Ending has its own short times, whatever is left of the reading. The worker
+# asks the reader its last question, then tells it to close its tab, then waits
+# for the reader's process to end, and kills it if it has not. Each of the two
+# commands carries the time the reader may use for it, and the worker waits a
+# little longer than it gave:
+#
+#   the last question   the reader gets 4 s, the worker waits 6 s
+#   closing the tab     the reader gets 5 s (one more look at the page, then
+#                       the close and its confirmation), the worker waits 7 s
+#   the reader ending   4 s, then it is killed
+#
+# So a reader is gone at most 17 seconds after the ending began
+# (ENDING_SECONDS), whatever it was doing: told to end, it gives up at once
+# everything it was waiting for, a page it had asked for included. The reader's
+# own numbers are at the top of linkedin_browser.mjs and are never above these;
+# left alone after being told to end, it closes its tab by itself after 20
+# seconds, which is longer than this ending, so it never leaves in the middle
+# of one. A reading keeps CLOSING_SECONDS (linkedin.py) of its time for this.
+ACKNOWLEDGE_BUDGET_MS = 4_000
 ACKNOWLEDGE_SECONDS = 6.0
+CLOSE_BUDGET_MS = 5_000
 CLOSE_SECONDS = 7.0
+EXIT_SECONDS = 4.0
+ENDING_SECONDS = ACKNOWLEDGE_SECONDS + CLOSE_SECONDS + EXIT_SECONDS
 WAIT_GROUP_COUNT = 7
 
 
@@ -217,19 +238,32 @@ class CloudBrowser:
             raise ConnectionRefused(
                 "The browser provider did not give a home-type connection in the configured country, "
                 "so LinkedIn was not opened.")
-        self.connection = {**reported, "addressStable": None}
+        # ``held`` is what the provider's last report says, read before the
+        # browser stops: None until then.
+        self.connection = {**reported, "addressStable": None, "held": None}
         return self.connection
 
     def recheck_connection(self):
-        """Before the browser stops: is it still the same connection it started with?"""
+        """Before the browser stops: is it still the connection that was required?
+
+        Three answers are told apart. The same connection: ``addressStable``
+        and ``held`` are True. A home-type connection in the same country with
+        another address: ``addressStable`` False, ``held`` True. A report that
+        says outright the connection is not the one required (not home-type,
+        or another country): ``held`` False. A report that could not be read,
+        or that names no type or no country, says nothing: ``held`` stays None.
+        """
         if not self.browser_id or not self.connection:
             return self.connection
         try:
             reported = self.read_connection()
         except BrowserError:
             return self.connection
-        self.connection = {**self.connection, "addressStable": (
-            reported["mode"] == self.connection["mode"] and reported["country"] == self.connection["country"]
+        mode, country = reported["mode"], reported["country"]
+        contradicted = (mode is not None and mode != "managed") or (country is not None and country != self.country)
+        held = False if contradicted else True if (mode == "managed" and country == self.country) else None
+        self.connection = {**self.connection, "held": held, "addressStable": (
+            mode == self.connection["mode"] and country == self.connection["country"]
             and reported["addressTag"] == self.connection["addressTag"])}
         return self.connection
 
@@ -411,6 +445,14 @@ class LinkedInBrowser:
         self.unanswered = False
         self.connection = None
         self.environment = None
+        # A reading names the account it expects before the session starts.
+        # The reader compares the name the page shows with it itself, before
+        # it reads or presses anything else, and reads nothing without it.
+        self.expected_account = None
+        # Whether this worker completed its sweep of hosted sign-in browsers an
+        # earlier session may have left on the profile. Only a hosted sign-in
+        # session sweeps; a local browser has nothing it could sweep.
+        self.swept = False
         # Whether a browser session was started for this reader: a hosted
         # browser was asked for and may exist, or the reader was started
         # against a local browser.
@@ -421,15 +463,31 @@ class LinkedInBrowser:
         # Local browser: True once the reader said the browser confirmed its
         # tab is gone and the reader itself ended normally.
         self.tab_closed = None
-        # The reader's answer to the worker's last question before the session
-        # ended: None (not asked), "clear", "trouble", "reader_gone" (the
-        # reader had already ended, so it has nothing to add) or "unanswered"
-        # (it did not answer in time, so nothing can be said).
+        # How the worker's last question to the reader ended, kept up to the
+        # moment the reader closed its tab: None (not asked), "clear" (the
+        # page was looked at, the look was answered and showed no trouble, and
+        # nothing was seen while the tab closed either), "trouble",
+        # "reader_gone" (the reader had ended, so it has nothing to add) or
+        # "unanswered" (the reader, or the page it looked at, did not answer,
+        # so nothing can be said).
         self.final_check = None
+        # What the reader's answer to "close" said it had seen, when that was
+        # trouble: in the shape of a page, like an answer of ``acknowledge``.
+        # ``closing_response`` is how LinkedIn answered since the answer before.
+        self.closing_report = None
+        self.closing_response = None
+        # Whether an ending answer named a sign-in stop: the worst there is.
+        self._sign_in_stop_told = False
+        # Refusals and server errors counted in answers nobody was waiting for
+        # any more. They are added to the next answer that is passed on, so
+        # none is lost at the end of a session.
+        self._uncounted = {"refused": 0, "serverErrors": 0}
         # Commands the reader was sent and has not answered. While there is
         # one, the reader may still be acting on the page for it.
         self._owed = 0
         self._told_to_end = False
+        # True once the reader's own process is known to have ended.
+        self._reader_ended = False
         self._replies = None
         self._pump = None
         self.resource_blocking = {
@@ -507,6 +565,24 @@ class LinkedInBrowser:
                 "complete": value.get("complete") if isinstance(value.get("complete"), bool) else None,
                 "refused": self._count(value.get("refused")), "serverErrors": self._count(value.get("serverErrors"))}
 
+    def _counted(self, answered):
+        """An answer's response, with the refusals and server errors of answers nobody passed on added.
+
+        The reader says in each answer how many arrived since the answer
+        before. One that is not passed on to the reading (the browser's own
+        settings, an answer that came after the worker stopped waiting) would
+        take its count with it, so the count is kept here for the next one.
+        """
+        if not answered:
+            return answered
+        counted, self._uncounted = self._uncounted, {"refused": 0, "serverErrors": 0}
+        return {**answered, **{name: answered[name] + counted[name] for name in counted}}
+
+    def _keep_count(self, answered):
+        if answered:
+            for name in self._uncounted:
+                self._uncounted[name] += answered[name]
+
     def __enter__(self):
         try:
             if self.cloud:
@@ -519,6 +595,9 @@ class LinkedInBrowser:
                     self.cloud.require_country()
                 if getattr(self.cloud, "allow_resizing", False):
                     self.cloud.stop_leftover_signins(self.control)
+                    # Every sign-in browser an earlier session left on the
+                    # profile is confirmed stopped, or there was none.
+                    self.swept = True
                 if self.control and self.control.cancelled:
                     raise BrowserError("Compass lease lost")
                 if hasattr(self.cloud, "allocation_open") and not self.cloud.allocation_open():
@@ -541,18 +620,21 @@ class LinkedInBrowser:
                 url = urlparse(self.endpoint or "")
                 if url.hostname not in {"127.0.0.1", "localhost", "::1"} or url.scheme not in {"http", "ws"}:
                     raise BrowserError("Local browser endpoint must be loopback HTTP or WebSocket")
-                self.connection = {"mode": "local", "country": None, "addressTag": None, "addressStable": None}
+                self.connection = {"mode": "local", "country": None, "addressTag": None, "addressStable": None,
+                                   "held": None}
             environment = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR") if key in os.environ}
             self.process = subprocess.Popen([os.environ.get("COMPASS_NODE_BIN", "node"),
                 str(Path(__file__).with_name("linkedin_browser.mjs"))], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=environment)
             # From here the reader may open a tab in the browser.
             self.opened = True
+            expected = self.expected_account
             self.command(
                 "connect",
                 endpoint=self.endpoint,
                 dedicatedProfile=bool(self.cloud),
                 blockMedia=self.block_media,
+                **({"expectedAccount": expected} if isinstance(expected, str) and expected.strip() else {}),
             )
             self.environment = self._read_environment()
             return self
@@ -566,6 +648,9 @@ class LinkedInBrowser:
             value = self.command("environment")
         except BrowserError:
             return None
+        # Nobody reads this answer's response: what it counted goes to the next.
+        self._keep_count(self.last_response)
+        self.last_response = None
         zone, languages, window = value.get("timeZone"), value.get("languages"), value.get("window")
         return {
             "timeZone": zone if isinstance(zone, str) and re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", zone) else None,
@@ -622,7 +707,7 @@ class LinkedInBrowser:
                     if not isinstance(result, dict):
                         raise BrowserError("LinkedIn browser: unreadable reply")
                     self._add_pace(result.pop("_pace", None))
-                    self.last_response = self._response(result.pop("_response", None))
+                    self.last_response = self._counted(self._response(result.pop("_response", None)))
                     blocking = result.pop("_resourceBlocking", None)
                     if self.block_media and isinstance(blocking, dict):
                         by_type = blocking.get("byType")
@@ -681,9 +766,11 @@ class LinkedInBrowser:
     def closed(self) -> bool:
         """Whether the browser session this reader started is confirmed over.
 
-        Hosted: the provider said the browser stopped. Local: the reader said
-        the browser confirmed its tab is gone, and the reader ended normally.
-        True when no session was started.
+        Hosted: the provider said the browser stopped, which ends everything
+        in it whatever the tab said. Local: the reader said the browser
+        confirmed its tab is gone (its list of tabs no longer has it, or it
+        said the tab was destroyed; a lost connection proves nothing), and the
+        reader ended normally. True when no session was started.
         """
         if not self.opened:
             return True
@@ -724,6 +811,7 @@ class LinkedInBrowser:
         only counted (what the reader did for them belongs in the record).
         """
         if not self.process or self.process.poll() is not None:
+            self._reader_ended = True
             return None
         if self._owed:
             # Still busy with a command nobody waits for.
@@ -744,6 +832,7 @@ class LinkedInBrowser:
             if line is None:
                 # The reader ended without answering.
                 replies.put(None)
+                self._reader_ended = True
                 return None
             self._owed -= 1
             try:
@@ -756,53 +845,111 @@ class LinkedInBrowser:
                 answered = self._response(result.pop("_response", None))
                 result.pop("_resourceBlocking", None)
                 if self._owed == 0:
-                    return {"result": result, "response": answered}
+                    return {"result": result, "response": self._counted(
+                        answered or {"status": None, "commitMs": None, "complete": None,
+                                     "refused": 0, "serverErrors": 0})}
+                self._keep_count(answered)
             elif self._owed == 0:
                 return None
         return None
+
+    @staticmethod
+    def _trouble_in(result) -> bool:
+        """Whether an answer of the reader's names trouble: a refusal, a sign-in stop, or a page it could not make out."""
+        return isinstance(result, dict) and any(result.get(key) is True for key in ("refused", "signInStop", "stateUnknown"))
+
+    @staticmethod
+    def _check_after(result) -> str:
+        """What an ending answer that names trouble makes of the last question.
+
+        A sign-in stop is the worst there is, so nothing a look could add is
+        missing. With a refusal or an unreadable page, a last look that was
+        not answered could have hidden a check: that is said (``unanswered``)
+        rather than passed off as the trouble being all there was.
+        """
+        if result.get("signInStop") is True or result.get("lastLook") != "unanswered":
+            return "trouble"
+        return "unanswered"
 
     def acknowledge(self):
         """The worker's last question to the reader, before the session ends.
 
         Did LinkedIn refuse anything, or did the page turn into a sign-in page
-        or a check, since the reader's last answer? Returns the reader's
-        answer in the shape of a page (with ``last_response`` set as for any
-        command) when it reports trouble, and None when there is nothing to
-        report or the reader was gone or silent. ``final_check`` says which:
-        ``clear``, ``trouble``, ``reader_gone`` or ``unanswered``.
+        or a check, or leave the account's session, since the reader's last
+        answer? The reader looks at the page once more for it. Returns the
+        reader's answer in the shape of a page when it reports trouble, and
+        None otherwise. ``last_response`` is set as for any command whenever
+        the reader answered, and None when it did not. ``final_check`` says how
+        the question ended: ``clear`` (the look was answered and showed no
+        trouble), ``trouble``, ``reader_gone`` or ``unanswered`` (the reader
+        did not answer, or the page did not answer its look: never "clear").
         Nothing on the page is touched for this, it has its own short time
-        whatever is left of the reading, and it never raises.
+        whatever is left of the reading, and it never raises. What the reader
+        sees after this, while its tab closes, is in ``closing_report``.
         """
+        self.last_response = None
         if not self.process or self.process.poll() is not None:
             # Nothing to ask: whatever it saw last was in its last answer, or was lost with it.
             self.final_check = "reader_gone"
             return None
         self.final_check = "unanswered"
-        answer = self._ask_at_the_end({"op": "acknowledge", "budgetMs": int((ACKNOWLEDGE_SECONDS - 2) * 1000)},
-                                      ACKNOWLEDGE_SECONDS)
+        answer = self._ask_at_the_end({"op": "acknowledge", "budgetMs": ACKNOWLEDGE_BUDGET_MS}, ACKNOWLEDGE_SECONDS)
         if answer is None:
             return None
         result = answer["result"]
+        self.last_response = answer["response"]
+        if self._trouble_in(result):
+            self._sign_in_stop_told = result.get("signInStop") is True
+            self.final_check = self._check_after(result)
+            return result
         if result.get("clear") is True:
             self.final_check = "clear"
-            return None
-        if result.get("refused") is True or result.get("signInStop") is True:
-            self.final_check = "trouble"
-            self.last_response = answer["response"]
-            return result
         return None
+
+    def _note_closing(self, answer):
+        """Keeps what the reader's answer to "close" said, and what that makes of the last question.
+
+        The reader goes on noticing trouble until its tab is closed, and its
+        answer carries whatever it saw. No answer at all means nothing can be
+        said about that time, so a last question that had ended "clear" no
+        longer is; neither is it when the page did not answer the look the
+        reader takes before closing. Never raises.
+        """
+        if self.final_check is None:
+            # No last question was asked (a sign-in session, or a session that never started).
+            return
+        if answer is None:
+            # With a sign-in stop already told, the worst is known.
+            if not self._sign_in_stop_told:
+                gone = self._reader_ended or (self.process is not None and self.process.poll() is not None)
+                self.final_check = "reader_gone" if gone else "unanswered"
+            return
+        result = answer["result"]
+        self.closing_response = answer["response"]
+        if self._trouble_in(result):
+            self.closing_report = result
+            self._sign_in_stop_told = self._sign_in_stop_told or result.get("signInStop") is True
+            self.final_check = "trouble" if self._sign_in_stop_told else self._check_after(result)
+        elif result.get("lastLook") == "unanswered" and self.final_check == "clear":
+            self.final_check = "unanswered"
 
     def __exit__(self, *_args):
         if self.process:
             tab_closed = False
             try:
                 if self.process.poll() is None:
-                    # The reader closes its tab, in a short time of its own, and
-                    # says whether the browser confirmed the tab is gone.
-                    answer = self._ask_at_the_end({"op": "close"}, CLOSE_SECONDS)
+                    # The reader looks at the page once more, closes its tab in
+                    # a short time of its own, and says whether the browser
+                    # confirmed the tab is gone and what it saw meanwhile.
+                    answer = self._ask_at_the_end({"op": "close", "budgetMs": CLOSE_BUDGET_MS}, CLOSE_SECONDS)
                     tab_closed = answer is not None and answer["result"].get("closed") is True
+                    self._note_closing(answer)
                     self.process.stdin.close()
-                    self.process.wait(timeout=4)
+                    self.process.wait(timeout=EXIT_SECONDS)
+                else:
+                    # It ended by itself: what it saw between its last answer
+                    # and the end of its tab went with it.
+                    self._note_closing(None)
                 # A reader that had to be killed, or ended any other way, confirms nothing.
                 self.tab_closed = tab_closed and self.process.returncode == 0
             except (OSError, subprocess.TimeoutExpired):

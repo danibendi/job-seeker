@@ -5,6 +5,7 @@ import { getDb } from "@/db";
 import {
   agentTasks,
   linkedinIngestReceipts,
+  linkedinReadSessions,
   linkedinSearchDetails,
   linkedinSearchLanes,
   linkedinSearchPages,
@@ -259,7 +260,13 @@ async function stoppedBySignOut(run: Run, tx: Tx) {
   if (run.stopReason === "authentication_required") return true;
   const [lane] = await tx.select({ id: linkedinSearchLanes.id }).from(linkedinSearchLanes)
     .where(and(eq(linkedinSearchLanes.runId, run.id), eq(linkedinSearchLanes.stopReason, "authentication_required"))).limit(1);
-  return Boolean(lane);
+  if (lane) return true;
+  // The worker's own word of the stop may never have arrived. Then the last
+  // report of the reading is where it is written: the reading the run's task
+  // made last ended at a sign-in stop. Read without a lock; the row is settled.
+  const [reading] = await tx.select({ stopReason: linkedinReadSessions.stopReason }).from(linkedinReadSessions)
+    .where(eq(linkedinReadSessions.taskId, run.taskId)).orderBy(desc(linkedinReadSessions.attempt)).limit(1);
+  return reading?.stopReason === "authentication_required";
 }
 
 /**

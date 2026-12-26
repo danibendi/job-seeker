@@ -201,6 +201,8 @@ export type SittingSummary = {
   trouble: string | null;
   leftJobPages: number | null;
   leftSearches: number | null;
+  /** The reading could not say what it last saw, or its connection did not stay the one required (see `readingInDoubt`). */
+  inDoubt?: boolean;
 };
 
 export type RestCause = "check" | "signed_out" | "refused";
@@ -281,11 +283,12 @@ function sittingEnd(sitting: SittingSummary) {
 /**
  * LinkedIn refused, slowed down or asked for a check today: nothing more is
  * read today. The same holds after a reading that ended without its worker's
- * report, because what it met is not known.
+ * report, or whose worker could not say what its reader last saw, or whose
+ * connection did not stay the one required, because what it met is not known.
  */
 function backedOffToday(today: SittingSummary[]) {
   return today.some((sitting) => sitting.stopReason === "source_backoff" || sitting.stopReason === "authentication_required"
-    || (sitting.endedAt !== null && sitting.resultPages === null));
+    || (sitting.endedAt !== null && (sitting.resultPages === null || sitting.inDoubt === true)));
 }
 
 function remaining(settings: LinkedinPacingSettings, input: PacingInput) {
@@ -486,6 +489,44 @@ const SIGN_IN_TROUBLES: readonly string[] = ["challenge", "different_account", "
 const BACK_OFF_TROUBLES: readonly string[] = ["refused", "slow", "errors"];
 
 /**
+ * How bad a trouble is, from 0 (none): slow answers or errors end the reading
+ * and the day; a refusal also starts a rest; a sign-out means the owner has to
+ * sign in again; a check or another account is the worst. The worst trouble a
+ * reading met decides how it ended, whichever came first: a check after a
+ * refusal is a check.
+ */
+export function troubleRank(trouble: string | null | undefined) {
+  if (trouble === "challenge" || trouble === "different_account") return 4;
+  if (trouble === "signed_out") return 3;
+  if (trouble === "refused") return 2;
+  return trouble === "slow" || trouble === "errors" ? 1 : 0;
+}
+
+/**
+ * The second trouble kept beside the one a reading ended with: a refusal if it
+ * met one, because a refusal has a consequence of its own (its rest), and
+ * otherwise the first other word.
+ */
+export function troubleKeptBeside(ending: string | null, words: ReadonlyArray<string | null | undefined>): LinkedinTrouble | null {
+  const others = words.filter((word): word is LinkedinTrouble => typeof word === "string" && (LINKEDIN_TROUBLES as readonly string[]).includes(word) && word !== ending);
+  return others.includes("refused") ? "refused" : others[0] ?? null;
+}
+
+/**
+ * A finished reading that leaves doubt about what it met: its worker's last
+ * question to the reader got no answer (the reader had ended, or did not
+ * reply), or the worker did not say how that question ended although it
+ * started a browser, or the provider's last report of the connection
+ * contradicted the one required. Nothing more is read that day.
+ */
+export function readingInDoubt(record: Record<string, unknown> | null | undefined) {
+  if (!record) return false;
+  if (object(record.connection)?.held === false) return true;
+  if (record.browserOpened === false) return false;
+  return record.finalCheck !== "clear" && record.finalCheck !== "trouble" && record.finalCheck !== "not_needed";
+}
+
+/**
  * How a reading ended and what trouble it met, as a pair that fits. A sign-in
  * stop goes with a check, another account or a sign-out; a back-off with a
  * refusal, slow answers or errors; any other ending with no trouble. Where the
@@ -528,6 +569,8 @@ export type SittingRecord = {
   seconds: number | null;
   stopReason: string;
   trouble: LinkedinTrouble | null;
+  /** A second, milder trouble the reading also met (a refusal before a check); the worst one is `trouble`. */
+  earlierTrouble: LinkedinTrouble | null;
   leftJobPages: number | null;
   leftSearches: number | null;
   connectionCountry: string | null;
@@ -592,7 +635,11 @@ export function readingCost(usage: unknown, reading: { browserOpened: boolean | 
 export function sittingRecord(pace: unknown): SittingRecord | null {
   const source = object(pace);
   if (!source || source.schemaVersion !== 1) return null;
-  const { stopReason, trouble } = readingEnding(source.stopReason, source.trouble);
+  // The worst trouble the worker names decides the ending, whichever of its two words holds it.
+  const named = readingEnding(source.stopReason, source.trouble);
+  const before = typeof source.earlierTrouble === "string" && (LINKEDIN_TROUBLES as readonly string[]).includes(source.earlierTrouble) ? source.earlierTrouble as LinkedinTrouble : null;
+  const { stopReason, trouble } = troubleRank(before) > troubleRank(named.trouble) ? readingEnding(null, before) : named;
+  const earlierTrouble = troubleKeptBeside(trouble, [before, named.trouble]);
   const browserOpened = typeof source.browserOpened === "boolean" ? source.browserOpened : null;
   const browserClosed = typeof source.browserClosed === "boolean" ? source.browserClosed : null;
   const left = object(source.left);
@@ -609,7 +656,7 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
   const attempt = count(source.attempt, 1_000);
   const resultPages = count(source.resultPages, 1_000), jobPages = count(source.jobPages, 1_000), seconds = count(source.seconds, 86_400);
   return {
-    resultPages, jobPages, seconds, stopReason, trouble,
+    resultPages, jobPages, seconds, stopReason, trouble, earlierTrouble,
     leftJobPages: count(left?.jobPages), leftSearches: count(left?.searches, 1_000),
     connectionCountry: country,
     trafficMb: amount(source.trafficMb, 1_000_000), costUsd: amount(source.costUsd, 1_000),
@@ -617,7 +664,7 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
     attempt: attempt && attempt >= 1 ? attempt : null,
     record: {
       schemaVersion: 1,
-      resultPages, jobPages, seconds, stopReason, trouble, browserOpened, browserClosed,
+      resultPages, jobPages, seconds, stopReason, trouble, earlierTrouble, browserOpened, browserClosed,
       finalCheck: typeof source.finalCheck === "string" && FINAL_CHECKS.includes(source.finalCheck) ? source.finalCheck : null,
       jobsFromList: count(source.jobsFromList, 1_000), jobsByAddress: count(source.jobsByAddress, 1_000),
       allowance: numbers(source.allowance, ["resultPages", "jobPages", "seconds"]),
@@ -629,7 +676,12 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
         ...numbers(source.onPage, ["commands", "wheelNotches", "wheelBackNotches", "pointerMoves", "clicks", "scriptClicks", "scriptScrolls", "accountMenus"]),
         waits: numbers(object(source.onPage)?.waits, ["count", "totalMs", "minMs", "maxMs"]),
       },
-      connection: connection ? { mode, country, addressStable: typeof connection.addressStable === "boolean" ? connection.addressStable : null } : null,
+      connection: connection ? {
+        mode, country,
+        addressStable: typeof connection.addressStable === "boolean" ? connection.addressStable : null,
+        // Whether the provider's last report still showed the connection required: false when it contradicted it.
+        held: typeof connection.held === "boolean" ? connection.held : null,
+      } : null,
       browser: browser ? { timeZone, languages, window: numbers(browser.window, ["width", "height"], 100_000) } : null,
       startSeconds: typeof source.startSeconds === "number" && Number.isFinite(source.startSeconds) && source.startSeconds >= 0 && source.startSeconds <= 3_600 ? source.startSeconds : null,
       startWaitSeconds: typeof source.startWaitSeconds === "number" && Number.isFinite(source.startWaitSeconds) && source.startWaitSeconds >= 0 && source.startWaitSeconds <= 600 ? source.startWaitSeconds : null,

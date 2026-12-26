@@ -659,6 +659,10 @@ export const linkedinConnection = pgTable("linkedin_connection", {
   // when it was claimed. An owner Cancel does not shorten it: nothing is read
   // before it unless the worker confirmed the browser stopped.
   signinBrowserUntil: timestamp("signin_browser_until", { withTimezone: true }),
+  // The same for the browser of an earlier sign-in that was still unsettled
+  // when the next one was claimed. Only a worker that swept the profile for
+  // browsers left behind clears it; otherwise it runs out by itself.
+  signinEarlierBrowserUntil: timestamp("signin_earlier_browser_until", { withTimezone: true }),
   // The country of the home-type connection the worker confirmed for the
   // sign-in that made this connection. Null on a connection made before
   // readings were paced: such a connection is not read until the owner signs
@@ -699,6 +703,9 @@ export const linkedinReadSessions = pgTable("linkedin_read_sessions", {
   seconds: integer("seconds"),
   stopReason: varchar("stop_reason", { length: 40 }),
   trouble: varchar("trouble", { length: 30 }),
+  // The worst trouble a reading met decides how it ended. When it met a second
+  // kind (a refusal before a check), the milder one is kept here.
+  earlierTrouble: varchar("earlier_trouble", { length: 30 }),
   leftJobPages: integer("left_job_pages"),
   leftSearches: integer("left_searches"),
   connectionCountry: varchar("connection_country", { length: 2 }),

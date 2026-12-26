@@ -18,6 +18,14 @@ LOGIN_PAGE = {"authenticated": False, "challenge": True, "identities": [], "path
 FEED_PHONE = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/feed/", "linkedin": True}
 # The provider's report for a home-type connection in the fictional country "zz".
 MANAGED = {"mode": "managed", "country": "zz", "exitIp": "203.0.113.7"}
+# What every report of a session's ending says about the profile's browsers.
+# A hosted session that got as far as its browser first finished stopping any
+# an earlier session left (the sweep), and its own browser is confirmed gone.
+HOSTED_DONE = {"browser_closed": True, "swept": True}
+# A browser on the worker's own computer has nothing it could sweep.
+LOCAL_DONE = {"browser_closed": True, "swept": False}
+# A session that ended before it reached its sweep started no browser.
+NOTHING_STARTED = {"browser_closed": True, "swept": False}
 
 
 def allocation_recorder(sent):
@@ -57,8 +65,18 @@ class Browser:
 
     def __init__(self, probes, *, cloud=True, desktop=None, control=None, cancel_after=None,
                  clock=None, probe_cost=0.0, login_error=False, stop_uncertain=False, start_uncertain=False,
-                 connection=None):
+                 connection=None, tab_open=False, forget=None, held=None, on_command=None):
         self.start_uncertain = start_uncertain
+        # A local reader whose tab was not confirmed closed.
+        self.tab_open = tab_open
+        # The reader's answer when asked to remove LinkedIn's session cookie.
+        self.forget = {"forgotten": True, "removed": 1} if forget is None else forget
+        # What the provider's last report, read as the session ends, says of the connection.
+        self.held = held
+        self.on_command = on_command
+        # Whether this worker finished stopping the sign-in browsers earlier
+        # sessions may have left on the profile, as the real browser notes it.
+        self.swept = False
         self.probes = list(probes)
         self.clock, self.probe_cost = clock, probe_cost
         self.login_error, self.stop_uncertain = login_error, stop_uncertain
@@ -77,8 +95,19 @@ class Browser:
         self.usage = {"id": "11111111-1111-4111-8111-111111111111", "status": "stopped", "browserCost": "0.01", "proxyCost": "0"}
         self.control, self.cancel_after = control, cancel_after
 
+    @property
+    def closed(self):
+        """As the real browser says it: the hosted browser's stop, or the local reader's tab."""
+        if not self.entered:
+            return True
+        if self.cloud is not None:
+            return self.exited and not self.stop_uncertain and not self.start_uncertain
+        return self.exited and not self.tab_open
+
     def __enter__(self):
         self.entered = True
+        # A hosted browser sweeps before it allocates its own.
+        self.swept = self.cloud is not None
         if self.start_uncertain:
             raise CloudLifecycleUncertain("allocation returned no usable ID")
         if self.cloud is not None:
@@ -88,6 +117,8 @@ class Browser:
 
     def __exit__(self, *_args):
         self.exited = True
+        if self.held is not None and isinstance(self.connection, dict):
+            self.connection = {**self.connection, "held": self.held}
         if self.stop_uncertain:
             raise CloudLifecycleUncertain("stop not confirmed", "browser-1")
         if self.cloud is not None:
@@ -95,6 +126,12 @@ class Browser:
 
     def command(self, op, **_arguments):
         self.commands.append(op)
+        if self.on_command is not None:
+            self.on_command(op)
+        if op == "forget_session":
+            if isinstance(self.forget, Exception):
+                raise self.forget
+            return self.forget
         if op == "login" and self.login_error:
             raise BrowserError("LinkedIn browser: browser_navigation_failed")
         if op == "probe":
@@ -106,6 +143,9 @@ class Browser:
         if op == "desktop":
             return self.desktop if self.desktop is not None else LOGIN_PAGE
         return {"loginPage": True}
+
+
+CLOSED = Browser.closed
 
 
 class Mcp:
@@ -123,9 +163,10 @@ class Mcp:
         return {"status": "ok"}
 
 
-def adapter(browser, mcp, clock):
+def adapter(browser, mcp, clock, wall_clock=None):
     return LinkedInSignin("https://synthetic.invalid", browser_factory=lambda **_kwargs: browser,
-                          mcp_factory=lambda *_args: mcp, clock=clock, sleep=clock.sleep, probe_seconds=4)
+                          mcp_factory=lambda *_args: mcp, clock=clock, sleep=clock.sleep, probe_seconds=4,
+                          **({"wall_clock": wall_clock} if wall_clock else {}))
 
 
 class LinkedInSigninTest(unittest.TestCase):
@@ -154,7 +195,8 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertTrue(browser.exited)
         self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin", "finish_linkedin_signin"])
         self.assertIn("fit=1", mcp.calls[0][1]["live_url"])
-        self.assertEqual(mcp.calls[1][1], {"outcome": "connected", "account_name": "Alex Morgan", "connection": "zz"})
+        self.assertEqual(mcp.calls[1][1], {"outcome": "connected", "account_name": "Alex Morgan", "connection": "zz",
+                                           **HOSTED_DONE})
         # The link is a credential: it never reaches the result or summary.
         self.assertNotIn("fictional-secret", repr(result))
 
@@ -171,7 +213,7 @@ class LinkedInSigninTest(unittest.TestCase):
         browser = Browser([])
         result = adapter(browser, mcp, clock).run(signin_claim(), Control())
         self.assertEqual(result.status, "succeeded")
-        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
         self.assertTrue(browser.exited)
         self.assertLessEqual(clock.now, 66)
 
@@ -180,7 +222,8 @@ class LinkedInSigninTest(unittest.TestCase):
         other = {**SIGNED_IN, "identities": ["Sam Lee"]}
         browser = Browser([SIGNED_IN, SIGNED_IN, LOGIN_PAGE, other])
         adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
-        self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Sam Lee", "connection": "zz"})
+        self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Sam Lee", "connection": "zz",
+                                            **HOSTED_DONE})
 
     def test_cancel_stops_the_browser_without_reporting(self):
         clock, mcp, control = Clock(), Mcp(), Control()
@@ -196,7 +239,7 @@ class LinkedInSigninTest(unittest.TestCase):
         # Each probe blocks for 70 s: the identity arrives after the window.
         browser = Browser([SIGNED_IN], clock=clock, probe_cost=70)
         result = adapter(browser, mcp, clock).run(signin_claim(), Control())
-        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
         self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
 
     def test_a_late_connected_finish_the_app_refuses_is_reported_as_expired(self):
@@ -217,7 +260,7 @@ class LinkedInSigninTest(unittest.TestCase):
         result = adapter(browser, mcp, clock).run(signin_claim(), Control())
         self.assertEqual(result.status, "failed")
         self.assertTrue(result.cleanup_confirmed)
-        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed"})])
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed", **HOSTED_DONE})])
 
     def test_an_unconfirmed_stop_holds_the_session_for_the_owner(self):
         clock, mcp = Clock(), Mcp()
@@ -235,13 +278,13 @@ class LinkedInSigninTest(unittest.TestCase):
         # Baseline reads nothing usable three times, then the old account appears.
         browser = Browser([unreadable, unreadable, unreadable, SIGNED_IN, SIGNED_IN], desktop=unreadable)
         adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
-        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
         # After LinkedIn shows its sign-in page, the account that signs in counts.
         mcp = Mcp()
         browser = Browser([unreadable, unreadable, unreadable, LOGIN_PAGE, SIGNED_IN], desktop=unreadable)
         adapter(browser, mcp, Clock()).run(signin_claim(mode="switch"), Control())
         self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan",
-                                                                     "connection": "zz"}))
+                                                                     "connection": "zz", **HOSTED_DONE}))
 
     def test_an_uncertain_allocation_never_attests_cleanup(self):
         clock, mcp = Clock(), Mcp()
@@ -256,14 +299,14 @@ class LinkedInSigninTest(unittest.TestCase):
         # The app answers open after 20 s; the account appears 64 s after open began.
         browser = Browser([LOGIN_PAGE] * 10 + [SIGNED_IN])
         adapter(browser, mcp, clock).run(signin_claim(), Control())
-        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
 
     def test_a_challenge_on_a_signed_in_page_is_not_a_sign_in_page_when_switching(self):
         clock, mcp = Clock(), Mcp(window_seconds=60)
         captcha = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/jobs/", "linkedin": True}
         browser = Browser([SIGNED_IN, captcha, SIGNED_IN, SIGNED_IN])
         adapter(browser, mcp, clock).run(signin_claim(mode="switch"), Control())
-        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired"}))
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
 
     def test_local_browser_honours_the_apps_verdict(self):
         clock = Clock()
@@ -282,7 +325,7 @@ class LinkedInSigninTest(unittest.TestCase):
         result = adapter(browser, mcp, clock).run(signin_claim(), Control())
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan",
-                                                                 "connection": "local"})])
+                                                                 "connection": "local", **LOCAL_DONE})])
 
     def test_a_sign_in_names_its_connection_from_the_sessions_own_record(self):
         # A hosted browser: the country the provider confirmed, in lower case whatever its case.
@@ -290,7 +333,7 @@ class LinkedInSigninTest(unittest.TestCase):
         browser = Browser([SIGNED_IN], connection={"mode": "managed", "country": "ZZ", "addressTag": "0123456789ab"})
         adapter(browser, mcp, clock).run(signin_claim(), Control())
         self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {
-            "outcome": "connected", "account_name": "Alex Morgan", "connection": "zz"}))
+            "outcome": "connected", "account_name": "Alex Morgan", "connection": "zz", **HOSTED_DONE}))
         # The earlier name for it is not sent.
         self.assertNotIn("connection_country", mcp.calls[-1][1])
 
@@ -309,7 +352,8 @@ class LinkedInSigninTest(unittest.TestCase):
                     self.assertEqual(result.status, "failed")
                     self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
                     self.assertIn("did not confirm its connection", result.summary)
-                    self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "failed"}))
+                    self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {
+                        "outcome": "failed", **(HOSTED_DONE if cloud else LOCAL_DONE)}))
                     self.assertNotIn("connected", [arguments.get("outcome") for _name, arguments in mcp.calls])
                     # The browser was stopped before anything was reported.
                     self.assertTrue(browser.exited)
@@ -331,6 +375,388 @@ class LinkedInSigninTest(unittest.TestCase):
         session = Session()
         routing = SearchRoutingAdapter("https://synthetic.invalid", Assistant(), signin=session)
         self.assertEqual(routing.run(signin_claim(), Control()), "ran")
+
+
+CHECK_PAGE = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/checkpoint/challenge/",
+              "linkedin": True}
+NOT_HELD_MESSAGE = ("When the sign-in ended, the browser provider no longer reported a home-type connection in the "
+                    "country set in COMPASS_LINKEDIN_PROXY_COUNTRY, so the LinkedIn sign-in was not saved. "
+                    "Check that setting, then connect again.")
+NOT_FRESH_MESSAGE = ("The worker could not confirm that LinkedIn was signed out in its browser before the sign-in, "
+                     "so nothing was saved. Connect again.")
+
+
+class BrowsersInEveryReportTest(unittest.TestCase):
+    """Every report of how a sign-in ended says whether its own browser is gone and whether the sweep was finished."""
+
+    def finish(self, mcp):
+        calls = [arguments for name, arguments in mcp.calls if name == "finish_linkedin_signin"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual({type(calls[0]["browser_closed"]), type(calls[0]["swept"])}, {bool})
+        return calls[0]
+
+    def test_every_outcome_of_a_hosted_session_carries_both(self):
+        captcha = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/jobs/", "linkedin": True}
+        sessions = {
+            "connected": (Browser([SIGNED_IN]), {}),
+            "expired": (Browser([]), {}),
+            "failed while opening": (Browser([], login_error=True), {}),
+            "failed: connection not named": (Browser([SIGNED_IN], connection={}), {}),
+            "failed: connection not held": (Browser([SIGNED_IN], held=False), {}),
+            "failed: not signed out first": (Browser([captcha]), {"mode": "fresh"}),
+        }
+        for name, (browser, payload) in sessions.items():
+            with self.subTest(session=name):
+                mcp = Mcp(window_seconds=60)
+                adapter(browser, mcp, Clock()).run(signin_claim(**payload), Control())
+                sent = self.finish(mcp)
+                self.assertEqual(sent["outcome"], name.split(":")[0].split(" ")[0])
+                self.assertEqual((sent["browser_closed"], sent["swept"]), (True, True))
+
+    def test_a_session_that_never_reached_its_sweep_says_so(self):
+        def refusing(**_kwargs):
+            raise ConnectionRefused("Set the country; LinkedIn was not opened.")
+
+        def broken(**_kwargs):
+            raise BrowserError("The browser could not be configured")
+
+        for name, factory in (("refused", refusing), ("broken", broken)):
+            with self.subTest(factory=name):
+                mcp, clock = Mcp(), Clock()
+                signin = LinkedInSignin("https://synthetic.invalid", browser_factory=factory,
+                                        mcp_factory=lambda *_args: mcp, clock=clock, sleep=clock.sleep)
+                result = signin.run(signin_claim(), Control())
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(self.finish(mcp), {"outcome": "failed", **NOTHING_STARTED})
+
+    def test_a_local_browser_never_says_it_swept(self):
+        for name, browser, outcome in (("an account", Browser([], cloud=False, desktop=SIGNED_IN), "connected"),
+                                       ("nobody", Browser([], cloud=False, desktop=LOGIN_PAGE), "failed")):
+            with self.subTest(signed_in=name):
+                mcp = Mcp()
+                adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+                sent = self.finish(mcp)
+                self.assertEqual((sent["outcome"], sent["browser_closed"], sent["swept"]), (outcome, True, False))
+
+    def test_a_local_tab_that_did_not_close_still_saves_the_account_and_says_so(self):
+        mcp = Mcp()
+        browser = Browser([], cloud=False, desktop=SIGNED_IN, tab_open=True)
+        result = adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+        self.assertEqual(self.finish(mcp), {"outcome": "connected", "account_name": "Alex Morgan",
+                                            "connection": "local", "browser_closed": False, "swept": False})
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "connected")
+        # The worker does not call its own cleanup confirmed either.
+        self.assertFalse(result.cleanup_confirmed)
+
+    def test_a_failed_local_session_with_its_tab_open_is_reported_as_it_is(self):
+        # A failure is reported whether or not the browser is known to be
+        # gone; the report says which. Only a cancelled session reports nothing.
+        for name, browser in (("nobody signed in", Browser([], cloud=False, desktop=LOGIN_PAGE, tab_open=True)),
+                              ("the reader failed", Browser([], cloud=False, tab_open=True,
+                                                            forget=BrowserError("LinkedIn browser: failed")))):
+            with self.subTest(case=name):
+                mcp = Mcp()
+                payload = {"mode": "fresh"} if browser.forget.__class__ is BrowserError else {}
+                result = adapter(browser, mcp, Clock()).run(signin_claim(**payload), Control())
+                self.assertEqual(self.finish(mcp), {"outcome": "failed", "browser_closed": False, "swept": False})
+                self.assertEqual(result.status, "failed")
+                self.assertFalse(result.cleanup_confirmed)
+
+    def test_a_reader_process_still_running_is_not_called_closed(self):
+        mcp = Mcp()
+        browser = Browser([], login_error=True)
+        del type(browser).closed  # An older stand-in that does not say: the session's own evidence is used.
+        try:
+            browser.process = object()
+            adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+        finally:
+            type(browser).closed = CLOSED
+        self.assertEqual(self.finish(mcp), {"outcome": "failed", "browser_closed": False, "swept": True})
+
+    def test_a_cancelled_session_reports_nothing(self):
+        # (A local session that only reads the signed-in account has no moment
+        # at which it could be cancelled, and is not part of this.)
+        for payload, cloud in (({}, True), ({"mode": "fresh"}, True), ({"mode": "fresh"}, False)):
+            with self.subTest(payload=payload, cloud=cloud):
+                mcp, control = Mcp(), Control()
+
+                def cancel(_op, control=control):
+                    control.cancelled = True
+
+                browser = Browser([], cloud=cloud, desktop=SIGNED_IN, login_error=True, on_command=cancel)
+                adapter(browser, mcp, Clock()).run(signin_claim(**payload), control)
+                self.assertEqual([name for name, _ in mcp.calls if name == "finish_linkedin_signin"], [])
+
+    def test_an_unconfirmed_hosted_stop_or_start_is_never_reported_as_an_ending(self):
+        # The app keeps its own deadline for these: nothing here may suggest the profile is free.
+        for name, browser in (("stop", Browser([SIGNED_IN], stop_uncertain=True)),
+                              ("start", Browser([], start_uncertain=True))):
+            for payload in ({}, {"mode": "fresh"}):
+                with self.subTest(uncertain=name, payload=payload):
+                    mcp = Mcp()
+                    result = adapter(browser, mcp, Clock()).run(signin_claim(**payload), Control())
+                    self.assertEqual(result.status, "waiting_for_user")
+                    self.assertFalse(result.cleanup_confirmed)
+                    self.assertEqual([name for name, _ in mcp.calls if name == "finish_linkedin_signin"], [])
+
+
+class ConnectionNotHeldTest(unittest.TestCase):
+    """A sign-in whose last connection report contradicts the one required saves nothing."""
+
+    def test_a_contradicted_connection_fails_the_sign_in_and_saves_no_country(self):
+        mcp = Mcp()
+        browser = Browser([SIGNED_IN], held=False,
+                          connection={"mode": "managed", "country": "zz", "addressTag": "0123456789ab",
+                                      "addressStable": False, "held": None})
+        result = adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "failed", **HOSTED_DONE}))
+        self.assertNotIn("connected", [arguments.get("outcome") for _name, arguments in mcp.calls])
+        # The message names the setting and no address or country.
+        self.assertEqual(result.summary, NOT_HELD_MESSAGE)
+        self.assertIn(browser_module.COUNTRY_SETTING, result.summary)
+        self.assertNotRegex(result.summary + repr(result.result), r"\d+\.\d+\.\d+\.\d+|0123456789ab|\bzz\b")
+
+    def test_another_address_alone_or_an_unread_report_does_not_fail_it(self):
+        for name, held, stable in (("another address", True, False), ("the same connection", True, True),
+                                   ("a report that could not be read", None, None)):
+            with self.subTest(last_report=name):
+                mcp = Mcp()
+                browser = Browser([SIGNED_IN], held=held,
+                                  connection={"mode": "managed", "country": "zz", "addressTag": "0123456789ab",
+                                              "addressStable": stable, "held": None})
+                result = adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+                self.assertEqual(result.status, "succeeded")
+                self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Alex Morgan",
+                                                    "connection": "zz", **HOSTED_DONE})
+
+    def test_the_real_browser_fails_a_sign_in_whose_last_report_names_another_country_or_type(self):
+        # The provider's own reports, through the worker's real hosted browser.
+        from tests.python.test_linkedin_connection import started
+        for name, last, expected in (("another country", {**MANAGED, "country": "yy"}, "failed"),
+                                     ("not home-type", {**MANAGED, "mode": "direct"}, "failed"),
+                                     ("another address", {**MANAGED, "exitIp": "203.0.113.99"}, "connected")):
+            with self.subTest(last_report=name):
+                cloud = started([MANAGED, last])
+                cloud.recheck_connection()
+                mcp = Mcp()
+                browser = Browser([SIGNED_IN], connection=dict(cloud.connection))
+                result = adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+                self.assertEqual(mcp.calls[-1][1]["outcome"], expected)
+                self.assertEqual(result.result["linkedin_signin"]["outcome"], expected)
+                self.assertNotIn("203.0.113", repr(result) + repr(mcp.calls))
+
+
+class FreshSigninTest(unittest.TestCase):
+    """After a check, a sign-out or another account, only a sign-in seen in this session counts (mode ``fresh``)."""
+
+    WALL = 1_900_000_000.0
+
+    def iso(self, moment):
+        return datetime.fromtimestamp(moment, timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def run_fresh(self, browser, *, mcp=None, clock=None, control=None, **payload):
+        mcp, clock = mcp or Mcp(), clock or Clock()
+        signin = adapter(browser, mcp, clock, wall_clock=lambda: self.WALL + clock.now)
+        result = signin.run(signin_claim(mode="fresh", **payload), control or Control())
+        return result, mcp
+
+    def assert_nothing_saved(self, result, mcp, browser, *, flags, message=NOT_FRESH_MESSAGE):
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.summary, message)
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
+        # No link was shown, nothing was watched, and no account was reported.
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed", **flags})])
+        self.assertNotIn("desktop", browser.commands)
+        self.assertTrue(browser.exited)
+
+    # A hosted browser.
+
+    def test_the_profile_is_signed_out_before_any_link_is_shown(self):
+        shown_after = []
+        mcp = Mcp()
+
+        def note(op):
+            shown_after.append((op, [name for name, _ in mcp.calls]))
+
+        browser = Browser([LOGIN_PAGE, LOGIN_PAGE, SIGNED_IN], on_command=note)
+        result, mcp = self.run_fresh(browser, mcp=mcp)
+
+        self.assertEqual(result.status, "succeeded")
+        # The cookie is removed, the sign-in page opened and seen, and only then is the link handed over.
+        self.assertEqual(browser.commands[:3], ["forget_session", "login", "probe"])
+        self.assertEqual([calls for op, calls in shown_after[:3]], [[], [], []])
+        self.assertEqual([name for name, _ in mcp.calls], ["open_linkedin_signin", "finish_linkedin_signin"])
+        self.assertEqual(mcp.calls[-1][1], {"outcome": "connected", "account_name": "Alex Morgan", "connection": "zz",
+                                            **HOSTED_DONE})
+
+    def test_a_profile_that_still_shows_an_account_cannot_connect_by_itself(self):
+        # The browser said the cookie was removed, and LinkedIn still shows
+        # the account: whatever the reason, that sign-in was not seen to happen.
+        for name, pages in (("at once", [SIGNED_IN]), ("after a blank page", [FEED_PHONE, SIGNED_IN]),
+                            ("unreadable account", [{**SIGNED_IN, "identities": []}])):
+            with self.subTest(shown=name):
+                browser = Browser([*pages, SIGNED_IN, SIGNED_IN])
+                result, mcp = self.run_fresh(browser)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+
+    def test_a_profile_on_a_check_page_fails_and_shows_no_link(self):
+        captcha = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/jobs/", "linkedin": True}
+        for name, page in (("check page", CHECK_PAGE), ("notice over a page", captcha)):
+            with self.subTest(page=name):
+                browser = Browser([page, LOGIN_PAGE, SIGNED_IN])
+                result, mcp = self.run_fresh(browser)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                # It stopped at the check: the page was not looked at again.
+                self.assertEqual(browser.commands, ["forget_session", "login", "probe"])
+
+    def test_a_cookie_removal_the_browser_did_not_confirm_fails_before_the_sign_in_page_is_opened(self):
+        answers = {"said no": {"forgotten": False, "removed": 0}, "said nothing": {}, "not an answer": None,
+                   "a word, not true": {"forgotten": "true"}, "a number": {"forgotten": 1},
+                   "the reader failed": BrowserError("LinkedIn browser: unknown_browser_operation")}
+        for name, answer in answers.items():
+            with self.subTest(answer=name):
+                browser = Browser([LOGIN_PAGE, SIGNED_IN])
+                browser.forget = answer
+                result, mcp = self.run_fresh(browser)
+                self.assert_nothing_saved(
+                    result, mcp, browser, flags=HOSTED_DONE,
+                    **({"message": "The LinkedIn sign-in could not be opened."} if isinstance(answer, Exception) else {}))
+                self.assertEqual(browser.commands, ["forget_session"])
+
+    def test_a_page_that_never_becomes_the_sign_in_page_fails(self):
+        elsewhere = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/v3/signin",
+                     "linkedin": False}
+        for name, page in (("another site", elsewhere), ("a LinkedIn page that is not its sign-in page", FEED_PHONE),
+                           ("nothing readable", None)):
+            with self.subTest(page=name):
+                browser = Browser([page] * 6)
+                result, mcp = self.run_fresh(browser)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                self.assertEqual(browser.commands.count("probe"), 3)
+
+    def test_a_sign_in_seen_only_after_the_window_does_not_count(self):
+        clock = Clock()
+        mcp = Mcp(window_seconds=60)
+        # The first look (the sign-in page) is quick; each later one blocks past the window.
+        browser = Browser([LOGIN_PAGE, SIGNED_IN], clock=clock)
+
+        def slow_after_the_link(op):
+            if op == "probe" and browser.commands.count("probe") > 1:
+                clock.now += 70
+
+        browser.on_command = slow_after_the_link
+        result, mcp = self.run_fresh(browser, mcp=mcp, clock=clock)
+        self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_the_account_that_signs_in_is_accepted_whichever_it_is(self):
+        # A fresh sign-in has no earlier account to compare with: the one that signs in is the one saved.
+        other = {**SIGNED_IN, "identities": ["Sam Lee"]}
+        result, mcp = self.run_fresh(Browser([LOGIN_PAGE, LOGIN_PAGE, other]))
+        self.assertEqual(mcp.calls[-1][1]["account_name"], "Sam Lee")
+
+    # A browser on the worker's own computer.
+
+    def local(self, probes, **kwargs):
+        return Browser(probes, cloud=False, desktop=SIGNED_IN, **kwargs)
+
+    def test_a_local_session_signs_the_browser_out_and_watches_for_the_sign_in(self):
+        browser = self.local([LOGIN_PAGE, LOGIN_PAGE, LOGIN_PAGE, SIGNED_IN])
+        result, mcp = self.run_fresh(browser, requestExpiresAt=self.iso(self.WALL + 600))
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(browser.commands[:3], ["forget_session", "login", "probe"])
+        # No live view: the app is never handed a link.
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "connected", "account_name": "Alex Morgan",
+                                                                 "connection": "local", **LOCAL_DONE})])
+
+    def test_a_local_profile_that_is_already_signed_in_or_on_a_check_saves_nothing(self):
+        for name, page in (("still signed in", SIGNED_IN), ("a check page", CHECK_PAGE)):
+            with self.subTest(page=name):
+                browser = self.local([page, SIGNED_IN, SIGNED_IN])
+                result, mcp = self.run_fresh(browser, requestExpiresAt=self.iso(self.WALL + 600))
+                self.assert_nothing_saved(result, mcp, browser, flags=LOCAL_DONE)
+
+    def test_a_local_cookie_removal_that_was_not_confirmed_saves_nothing(self):
+        browser = self.local([LOGIN_PAGE, SIGNED_IN], forget={"forgotten": False, "removed": 0})
+        result, mcp = self.run_fresh(browser, requestExpiresAt=self.iso(self.WALL + 600))
+        self.assert_nothing_saved(result, mcp, browser, flags=LOCAL_DONE)
+        self.assertEqual(browser.commands, ["forget_session"])
+
+    def test_a_local_session_stops_watching_45_seconds_before_the_app_stops_waiting(self):
+        # The page is looked at every 4 seconds. The app stops waiting 100
+        # seconds from now, so the worker watches for 55: a sign-in seen at 52
+        # seconds counts, one first seen at 56 does not.
+        for signed_in_at_look, outcome in ((13, "connected"), (14, "expired")):
+            with self.subTest(look=signed_in_at_look):
+                clock = Clock()
+                browser = self.local([LOGIN_PAGE, *[LOGIN_PAGE] * (signed_in_at_look - 1), SIGNED_IN])
+                result, mcp = self.run_fresh(browser, clock=clock, requestExpiresAt=self.iso(self.WALL + 100))
+                self.assertEqual(mcp.calls[-1][1]["outcome"], outcome)
+                self.assertEqual(result.result["linkedin_signin"]["outcome"], outcome)
+                self.assertLessEqual(clock.now, 100 - 45 + 4)
+        self.assertEqual(result.summary, "Nobody signed in to LinkedIn in the worker's browser before the request ran out. "
+                                         "Nothing was saved.")
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "expired", **LOCAL_DONE})])
+
+    def test_a_local_session_never_watches_longer_than_the_tasks_own_window(self):
+        clock = Clock()
+        browser = self.local([LOGIN_PAGE] * 100)
+        self.run_fresh(browser, clock=clock, requestExpiresAt=self.iso(self.WALL + 86_400), windowSeconds=120)
+        self.assertLessEqual(clock.now, 120 + 4)
+
+    def test_without_a_moment_from_the_app_the_claim_and_the_window_bound_the_watch(self):
+        cases = {
+            "claimed just now": (self.iso(self.WALL), 120 - 45),
+            "claimed a minute ago": (self.iso(self.WALL - 60), 60 - 45),
+            "claimed long ago": (self.iso(self.WALL - 900), 0),
+            "no claim time": (None, 0),
+            "an unreadable claim time": ("soon", 0),
+        }
+        for unreadable in (None, "tomorrow", 12345, "2030-01-01T00:00:00"):
+            for name, (claimed, seconds) in cases.items():
+                with self.subTest(request_expires=unreadable, claimed=name):
+                    clock, mcp = Clock(), Mcp()
+                    browser = self.local([LOGIN_PAGE] * 100)
+                    signin = adapter(browser, mcp, clock, wall_clock=lambda: self.WALL + clock.now)
+                    claim = signin_claim(mode="fresh", windowSeconds=120,
+                                         **({"requestExpiresAt": unreadable} if unreadable is not None else {}))
+                    if claimed is not None:
+                        claim.task["startedAt"] = claimed
+                    result = signin.run(claim, Control())
+                    self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+                    self.assertLessEqual(clock.now, seconds + 4)
+                    if seconds == 0:
+                        # Nothing is watched: only the look that confirmed the sign-in page.
+                        self.assertEqual(browser.commands, ["forget_session", "login", "probe"])
+                    else:
+                        self.assertGreaterEqual(clock.now, seconds - 4)
+
+    def test_a_moment_already_passed_watches_nothing(self):
+        browser = self.local([LOGIN_PAGE, SIGNED_IN])
+        result, mcp = self.run_fresh(browser, requestExpiresAt=self.iso(self.WALL + 30))
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+        self.assertEqual(browser.commands, ["forget_session", "login", "probe"])
+
+    def test_connect_and_switch_on_a_local_browser_stay_as_they_were(self):
+        for mode in ("connect", "switch"):
+            with self.subTest(mode=mode):
+                mcp = Mcp()
+                browser = self.local([])
+                adapter(browser, mcp, Clock()).run(signin_claim(mode=mode), Control())
+                # The session only reads which account is signed in: no cookie is removed.
+                self.assertEqual(browser.commands, ["desktop"])
+                self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
+    def test_connect_and_switch_on_a_hosted_browser_remove_no_cookie(self):
+        for mode in ("connect", "switch"):
+            with self.subTest(mode=mode):
+                browser = Browser([LOGIN_PAGE, LOGIN_PAGE, SIGNED_IN])
+                adapter(browser, Mcp(), Clock()).run(signin_claim(mode=mode), Control())
+                self.assertNotIn("forget_session", browser.commands)
 
 
 class SignedOutSearchTest(unittest.TestCase):
@@ -469,13 +895,15 @@ class SigninConnectionTest(unittest.TestCase):
         popen.assert_not_called()  # No Node transport, so no LinkedIn page.
         return result, mcp, calls
 
-    def assert_refused(self, result, mcp, message):
+    def assert_refused(self, result, mcp, message, *, swept=False):
+        """A refused sign-in. ``swept`` says whether the session got as far as its sweep of the profile."""
         self.assertEqual(result.status, "failed")
         self.assertFalse(result.retryable)
         self.assertEqual(result.summary, message)
         self.assertTrue(result.cleanup_confirmed)
         self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
-        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed"})])
+        self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed", "browser_closed": True,
+                                                                 "swept": swept})])
         self.assertNotIn("open_linkedin_signin", [name for name, _ in mcp.calls])
         self.assertNotIn("fictional-secret", repr(result))
 
@@ -505,7 +933,9 @@ class SigninConnectionTest(unittest.TestCase):
                 self.assertRaises(ConnectionRefused) as expected:
             cloud.start()
         result, mcp, calls = self.run_signin({**self.HOSTED, "COMPASS_LINKEDIN_PROXY_COUNTRY": "zz"}, report)
-        self.assert_refused(result, mcp, str(expected.exception))
+        # This session swept the profile before it allocated, and its own
+        # browser's stop was confirmed: both are said.
+        self.assert_refused(result, mcp, str(expected.exception), swept=True)
         self.assertIn(("POST", "/browsers"), calls)
         self.assertIn(("GET", "/browsers/browser-1/proxy"), calls)
         self.assertIn(("PATCH", "/browsers/browser-1"), calls)

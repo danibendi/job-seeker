@@ -81,10 +81,36 @@ export async function cancelSigninCleanup(tx: Tx, task: Pick<TaskRow, "id" | "ki
   }).where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, task.id)));
 }
 
-/** A claimed session may run a hosted browser until this deadline unless the worker reports its stop. */
+/**
+ * A claimed session may run a browser until this deadline unless the worker
+ * reports its stop. A browser an earlier session may still be running (its
+ * stop was never confirmed, or its sign-in was cancelled) keeps the time it
+ * was given: that hold is carried over, and only a worker that swept the
+ * profile for browsers left behind ends it early.
+ */
 export async function startSigninCleanup(tx: Tx, taskId: string, until: Date, now = new Date()) {
-  await tx.update(linkedinConnection).set({ signinCleanupUntil: until, signinBrowserUntil: until, updatedAt: now })
-    .where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, taskId)));
+  // Both right-hand sides read the row as it was before this update.
+  const carried = sql`greatest(${linkedinConnection.signinEarlierBrowserUntil}, ${linkedinConnection.signinBrowserUntil})`;
+  await tx.update(linkedinConnection).set({
+    signinCleanupUntil: until,
+    signinEarlierBrowserUntil: sql`case when ${carried} > ${now.toISOString()}::timestamptz then ${carried} end`,
+    signinBrowserUntil: until,
+    updatedAt: now,
+  }).where(and(eq(linkedinConnection.id, WORKSPACE_ID), eq(linkedinConnection.signinTaskId, taskId)));
+}
+
+/**
+ * What a finished sign-in's worker confirmed about the profile's browsers ends
+ * the holds on it. Its own browser confirmed gone (or never started) ends this
+ * session's hold; a completed sweep of browsers earlier sessions left ends the
+ * hold carried over from them. What it did not confirm keeps its hold until it
+ * runs out: a worker that failed before it swept cannot vouch for an earlier browser.
+ */
+function confirmedBrowserHolds(input: { browser_closed?: boolean; swept?: boolean }) {
+  return {
+    ...(input.browser_closed === true ? { signinCleanupUntil: null, signinBrowserUntil: null } : {}),
+    ...(input.swept === true ? { signinEarlierBrowserUntil: null } : {}),
+  };
 }
 
 /**
@@ -134,12 +160,17 @@ export async function openLinkedinSignin(task: TaskRow, input: { live_url: strin
 }
 
 /**
- * The worker reports how the session ended, after it has stopped the browser.
- * Only a session that saw exactly one signed-in account can connect.
+ * The worker reports how the session ended, and what it confirmed about the
+ * browsers on the profile (`browser_closed`, `swept`). Only a session that saw
+ * exactly one signed-in account can connect.
  */
-export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "connected" | "expired" | "failed"; account_name?: string; connection?: string }, tx: Tx) {
+export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "connected" | "expired" | "failed"; account_name?: string; connection?: string; browser_closed?: boolean; swept?: boolean }, tx: Tx) {
   const row = await requireCurrentSession(tx, task, { endsSession: true });
   const now = new Date();
+  const confirmed = confirmedBrowserHolds(input);
+  const endHolds = async () => {
+    if (Object.keys(confirmed).length) await tx.update(linkedinConnection).set(confirmed).where(eq(linkedinConnection.id, WORKSPACE_ID));
+  };
   if (input.outcome === "connected") {
     const accountName = normalizedAccountName(input.account_name ?? "");
     if (!accountName) throw new WorkerHttpError("A connected sign-in needs the account name LinkedIn showed", 400);
@@ -156,7 +187,7 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
       .from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID));
     if (!onTime?.ok) {
       await endLinkedinSignin(tx, task.id, "expired", now);
-      await tx.update(linkedinConnection).set({ signinCleanupUntil: null, signinBrowserUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
+      await endHolds();
       return { status: row.status, outcome: "expired" };
     }
     // Signing in again after LinkedIn signed her out, asked for a check or showed
@@ -167,7 +198,7 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
     const kept = rest && (!running || rest.until > running.until) ? rest : running;
     await tx.update(linkedinConnection).set({
       status: "connected", accountName, signinConnection, connectedAt: now, signedOutAt: null,
-      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, signinCleanupUntil: null, signinBrowserUntil: null,
+      signinLiveUrl: null, signinOutcome: "connected", signinEndedAt: now, ...confirmed,
       restUntil: kept?.until ?? null, restCause: kept?.cause ?? null, nextReadAt: null, updatedAt: now,
     }).where(eq(linkedinConnection.id, WORKSPACE_ID));
     await closePlannedReadingsAnsweredBySignIn(tx, now);
@@ -177,8 +208,7 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
     return { status: "connected" };
   }
   await endLinkedinSignin(tx, task.id, input.outcome, now);
-  // The worker reports only after it confirmed the browser stopped.
-  await tx.update(linkedinConnection).set({ signinCleanupUntil: null, signinBrowserUntil: null }).where(eq(linkedinConnection.id, WORKSPACE_ID));
+  await endHolds();
   await tx.insert(activityLog).values({
     actor: "system", type: input.outcome === "expired" ? "linkedin_signin_expired" : "linkedin_signin_failed", payload: { task_id: task.id },
     message: input.outcome === "expired" ? "The LinkedIn sign-in closed before anyone signed in. Nothing was saved." : "The LinkedIn sign-in could not be completed.",

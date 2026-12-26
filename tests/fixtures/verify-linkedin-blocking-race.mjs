@@ -78,8 +78,11 @@ async function scenario(
     throw new Error('transport_timeout');
   };
   try {
+    // The worker names the account it expects for every reading; without it
+    // the reader opens no job page at all.
     const connected = await command({
       op: 'connect', endpoint: `ws://127.0.0.1:${address.port}`, blockMedia: !runtimeError,
+      expectedAccount: 'Sam Fixture',
     });
     if (!connected.ok) throw new Error(`connect_${connected.error}`);
     const probe = await command(operation);
