@@ -372,6 +372,30 @@ describe.skipIf(!enabled)("search review on PostgreSQL", () => {
     }
   });
 
+  it("the assistant's text with half an emoji is refused as invalid before the database sees it", async () => {
+    const halfEmoji = { status: 400, message: expect.stringMatching(/half of a surrogate pair/) };
+    await sql`delete from agent_tasks where kind = 'search_review'`;
+    await sql`delete from search_reviews`;
+    const [{ id }] = await sql`insert into search_reviews (status) values ('questions_pending') returning id`;
+    const asking = await runningReviewTask(id, "questions", 600_000);
+    const submitQuestions = (option: string) => capabilities.withTask(asking.identity, asking.principal, (row, tx) => store.submitSearchReviewQuestions(row, [{ ...questions[0], options: [option, "Second option"] }, ...questions.slice(1)], tx));
+    await expect(submitQuestions("Hybrid \uD83D")).rejects.toMatchObject(halfEmoji);
+    expect(await reviewRow(id)).toMatchObject({ status: "questions_pending", questions: null });
+    // A whole emoji is one character: the same call saves it.
+    expect(await submitQuestions("Hybrid \u{1F600}")).toEqual({ outcome: "saved", question_count: 3 });
+    expect(JSON.stringify((await reviewRow(id)).questions)).toContain("Hybrid \u{1F600}");
+
+    await sql`delete from agent_tasks where kind = 'search_review'`;
+    await sql`update search_reviews set status = 'proposal_pending', answers = ${sql.json({ answers: [{ questionId: "q1", selected: ["Second option"], note: "" }], anythingElse: "" })} where id = ${id}`;
+    const fingerprint = store.reviewableHash(await currentReviewable());
+    const drafting = await runningReviewTask(id, "proposal", 600_000);
+    const submitProposal = (value: string, reason: string) => capabilities.withTask(drafting.identity, drafting.principal, (row, tx) => store.submitSearchReviewProposal(row, [{ field: "notesMd", value, reason }], fingerprint, tx));
+    await expect(submitProposal("Prefers \uDE00 teams", "Synthetic reason.")).rejects.toMatchObject(halfEmoji);
+    await expect(submitProposal("Prefers small teams", "Synthetic \uD83D reason.")).rejects.toMatchObject(halfEmoji);
+    expect(await reviewRow(id)).toMatchObject({ status: "proposal_pending", changes: null });
+    expect(await submitProposal("Prefers \u{1F600} teams", "Synthetic reason.")).toMatchObject({ outcome: "saved", change_count: 1 });
+  });
+
   it("a write PostgreSQL refuses is reported without the text its error quotes", async () => {
     const { searchReviews } = await import("../src/db/schema");
     const { REVIEW_ACTION_FAILED, runReviewAction } = await import("../src/lib/search-review-action");
