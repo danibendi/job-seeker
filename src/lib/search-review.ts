@@ -180,19 +180,24 @@ export function withReviewField(settings: ReviewableSettings, field: ReviewField
 
 export class ReviewValidationError extends Error {}
 
-/** PostgreSQL text and jsonb cannot store U+0000; refuse it before any write. */
-const hasNul = (value: string) => value.includes("\u0000");
-const storableText = (schema: z.ZodString) => schema.refine((value) => !hasNul(value), "Text must not contain a NUL character");
+/**
+ * PostgreSQL cannot store U+0000 in text or jsonb, and jsonb refuses half of a
+ * surrogate pair (an emoji cut in two); refuse both before any write. A whole
+ * pair is one character to the `u` flag, so `\p{Cs}` matches only a stray half.
+ */
+const unstorable = (value: string) => value.includes("\u0000") || /\p{Cs}/u.test(value);
+const UNSTORABLE = "must not contain a NUL character or half of a surrogate pair";
+const storableText = (schema: z.ZodString) => schema.refine((value) => !unstorable(value), `Text ${UNSTORABLE}`);
 
-function containsNul(value: unknown): boolean {
-  if (typeof value === "string") return hasNul(value);
-  if (Array.isArray(value)) return value.some(containsNul);
-  if (value && typeof value === "object") return Object.entries(value).some(([key, item]) => hasNul(key) || containsNul(item));
+function containsUnstorable(value: unknown): boolean {
+  if (typeof value === "string") return unstorable(value);
+  if (Array.isArray(value)) return value.some(containsUnstorable);
+  if (value && typeof value === "object") return Object.entries(value).some(([key, item]) => unstorable(key) || containsUnstorable(item));
   return false;
 }
 
 function assertStorable(value: unknown, label: string) {
-  if (containsNul(value)) throw new ReviewValidationError(`${label} must not contain a NUL character`);
+  if (containsUnstorable(value)) throw new ReviewValidationError(`${label} ${UNSTORABLE}`);
 }
 
 function strictList(raw: unknown, limit: number, label: string) {
