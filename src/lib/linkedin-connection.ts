@@ -7,7 +7,7 @@ import { activityLog, agentTasks, agentWorkerContacts, linkedinConnection, linke
 import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
 import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
-import { linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
+import { linkedinCardShown, linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -51,11 +51,10 @@ async function settleStaleSignin(tx: Tx, now: Date) {
 
 export type LinkedinCard = { state: LinkedinCardState; assistantLabel: string };
 
-/** The Settings card's state. Returns null while LinkedIn is not a search source. */
+/** The Settings card's state. Returns null while LinkedIn is not a search source and no sign-in is open. */
 export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | null> {
   if (!hasDatabase()) return null;
   const execution = await getAgentExecutionSettings();
-  if (!execution.searchSources.includes("linkedin")) return null;
   await eraseExpiredSigninLink(getDb());
   return getDb().transaction(async (tx) => {
     await settleStaleSignin(tx, now);
@@ -71,7 +70,8 @@ export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | 
     const row = joined?.row ?? null;
     const task = joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease } : null;
     // Decide visibility at the end of the reads, not when the request began.
-    return { state: linkedinCardState({ row, task, lastReadAt: read?.at ?? null, now: new Date() }), assistantLabel: workspace.assistantLabel };
+    const state = linkedinCardState({ row, task, lastReadAt: read?.at ?? null, now: new Date() });
+    return linkedinCardShown(state, execution.searchSources.includes("linkedin")) ? { state, assistantLabel: workspace.assistantLabel } : null;
   });
 }
 
