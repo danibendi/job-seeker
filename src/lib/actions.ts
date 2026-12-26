@@ -22,7 +22,6 @@ import {
   jobs,
   jobPostingOpens,
   jobStatusHistory,
-  notificationPreferences,
   rejections,
   requests,
   searchReviews,
@@ -54,7 +53,7 @@ import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, cutText, generalSettingsMessage, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
 import type { StoredPreferences } from "@/lib/notification-actions";
-import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
+import { storedReport, writePreferences } from "@/lib/notifications";
 import { applySearchReviewInTransaction, currentGeneralSettings, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
 import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers, storableOwnerText } from "@/lib/search-review";
 import { runReviewAction, type ReviewActionResult } from "@/lib/search-review-action";
@@ -727,14 +726,14 @@ export async function updateNotificationPreferences(form: FormData): Promise<Sto
     automationFailures: on("automationFailures"),
     minimumFitScore,
     interviewReminderHours,
-    updatedAt: new Date(),
   };
-  await getDb().transaction(async (tx) => {
-    await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, ...values }).onConflictDoUpdate({ target: notificationPreferences.id, set: values });
-    await emitOwnerEvent(tx, "notification_preferences_updated", { ...values, updatedAt: undefined }, "Updated notification preferences.");
+  const row = await getDb().transaction(async (tx) => {
+    const written = await writePreferences(tx, values);
+    await emitOwnerEvent(tx, "notification_preferences_updated", values, "Updated notification preferences.");
+    return written;
   });
   revalidatePath("/settings");
-  return { savedAt: values.updatedAt.toISOString(), switches: ALL_NOTIFICATION_SWITCHES.map((key) => (values[key] ? "1" : "0")).join(""), minimumFitScore, interviewReminderHours };
+  return storedReport(row);
 }
 
 export async function saveGeneralSettings(form: FormData) {
@@ -747,7 +746,7 @@ export async function saveGeneralSettings(form: FormData) {
   await getDb().transaction(async (tx) => {
     const before = await currentGeneralSettings(tx);
     const now = new Date();
-    await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, timeZone, updatedAt: now }).onConflictDoUpdate({ target: notificationPreferences.id, set: { timeZone, updatedAt: now } });
+    await writePreferences(tx, { timeZone });
     await tx.update(workspaces).set({ timeZone, updatedAt: now }).where(eq(workspaces.id, WORKSPACE_ID));
     await persistSettings(tx, { followUpDays }, { applicationsTarget, conversationsTarget }, generalSettingsMessage(before, { timeZone, followUpDays, applicationsTarget, conversationsTarget }));
   });
@@ -773,8 +772,7 @@ export async function saveWorkspaceProfile(form: FormData) {
     }
     await tx.insert(workspaces).values({ id: WORKSPACE_ID, ...values, onboardingCompletedAt: now, updatedAt: now })
       .onConflictDoUpdate({ target: workspaces.id, set: { ...values, onboardingCompletedAt: now, updatedAt: now } });
-    await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, timeZone: values.timeZone, updatedAt: now })
-      .onConflictDoUpdate({ target: notificationPreferences.id, set: { timeZone: values.timeZone, updatedAt: now } });
+    await writePreferences(tx, { timeZone: values.timeZone });
     await emitOwnerEvent(tx, "workspace_updated", { candidate_id: values.candidateId, locale: values.locale, time_zone: values.timeZone }, "Updated workspace identity.");
   });
   revalidatePath("/", "layout");

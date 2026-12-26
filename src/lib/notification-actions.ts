@@ -9,7 +9,7 @@ import { activityLog, eventsOutbox, notificationPreferences, pushDevices } from 
 import { isOpenAccess } from "@/lib/open-access";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { ALL_NOTIFICATION_SWITCHES, DEVICE_SCOPES, FIRST_DEVICE_SWITCHES, type DeviceScope } from "@/lib/notification-messages";
-import { deviceState, notificationsConfigured, otherDeviceCount, PUSH_DEVICE_COOKIE, saveDevice, sendTestNotification } from "@/lib/notifications";
+import { deviceState, notificationsConfigured, otherDeviceCount, PUSH_DEVICE_COOKIE, saveDevice, sendTestNotification, storedReport, writePreferences } from "@/lib/notifications";
 import { isSupportedPushEndpoint, validPushKeys } from "@/lib/web-push";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -63,10 +63,8 @@ export async function registerPushDevice(input: { endpoint: string; p256dh: stri
     if (!existing && await otherDeviceCount(tx, parsed.data.endpoint) === 0) {
       const [preferences] = await tx.select().from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
       if (!preferences || ALL_NOTIFICATION_SWITCHES.every((key) => !preferences[key])) {
-        const values = { ...Object.fromEntries(FIRST_DEVICE_SWITCHES.map((key) => [key, true])), updatedAt: now };
         // The answer carries the row as this write left it, not the four alone: a save from elsewhere can land between the read above and this write.
-        const [row] = await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, ...values }).onConflictDoUpdate({ target: notificationPreferences.id, set: values }).returning();
-        stored = { savedAt: row.updatedAt.toISOString(), switches: ALL_NOTIFICATION_SWITCHES.map((key) => (row[key] ? "1" : "0")).join(""), minimumFitScore: row.minimumFitScore, interviewReminderHours: row.interviewReminderHours };
+        stored = storedReport(await writePreferences(tx, Object.fromEntries(FIRST_DEVICE_SWITCHES.map((key) => [key, true]))));
       }
     }
     const switchedOn = stored !== null;

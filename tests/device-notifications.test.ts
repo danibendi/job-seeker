@@ -1,7 +1,7 @@
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
+import { ALL_NOTIFICATION_SWITCHES, FIRST_DEVICE_SWITCHES } from "@/lib/notification-messages";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/notification-actions", () => ({ getPushDeviceState: vi.fn(), registerPushDevice: vi.fn(), removePushDevice: vi.fn(), sendTestPush: vi.fn(), setPushDeviceScope: vi.fn() }));
 vi.mock("@/lib/actions", () => ({ updateNotificationPreferences: vi.fn() }));
@@ -71,6 +71,10 @@ describe("the device card's status line", () => {
 });
 
 describe("the first device's answer reaches the What to send form", () => {
+  it("is about the four kinds the server switches on for a first device", () => {
+    expect([...FIRST_DEVICE_SWITCHES].sort()).toEqual([...FOUR].sort());
+  });
+
   it("ticks the four while the form holds the switches stored before, and changes nothing when a refresh showed them first", () => {
     expect(onIn(heard(holding(stored(SAVED)), stored(LATER, ...FOUR)))).toEqual(sorted(...FOUR));
     expect(onIn(heard(holding(stored("")), stored(LATER, ...FOUR)))).toEqual(sorted(...FOUR));
