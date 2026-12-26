@@ -59,9 +59,12 @@ describe("assistant status derivation", () => {
     expect(computeAssistantStatus(baseInput({ searchQueued: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
   });
 
-  it("says when no search source is switched on, in place of a next search that could not start", () => {
-    expect(computeAssistantStatus(baseInput({ noSearchSource: true }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Last search today 09:01 · No search source" });
-    expect(computeAssistantStatus(baseInput({ noSearchSource: true, lastSuccessfulSearchAt: null, schedule: { ...WEEKDAYS_0900, enabled: false } }))).toMatchObject({ state: "ready", meta: "No searches yet · No search source" });
+  it("asks for a search source while none is switched on, and names where", () => {
+    const needsSource = { state: "ready", tone: "warn", title: "Orbit needs a search source", meta: "Switch one on in Operator → Setup", waitReason: null };
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true }))).toMatchObject(needsSource);
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, lastSuccessfulSearchAt: null, schedule: { ...WEEKDAYS_0900, enabled: false } }))).toMatchObject(needsSource);
+    // A search queued before the last source was switched off still runs.
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, searchQueued: true }))).toMatchObject({ title: "Orbit is ready", meta: "Search queued · No search source" });
   });
 
   it("reports working for searching, answering a question, and scoring a role", () => {

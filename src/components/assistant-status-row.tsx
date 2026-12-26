@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Bot, ChevronRight } from "lucide-react";
+import { PlaceText } from "@/components/place-text";
 import type { AssistantStatus } from "@/lib/assistant-status";
 
 export function AssistantStatusRow({
@@ -24,7 +25,8 @@ export function AssistantStatusRow({
       {status.meta && <span className="meta">{action
         // Beside a button the row is narrow: wrap between the parts, not inside them.
         ? status.meta.split(" · ").map((part, index) => <span key={index}>{index > 0 && " · "}<span className="nw">{part}</span></span>)
-        : status.meta}</span>}
+        // The whole row is a link on Home, so only Activity's row links the screen it names.
+        : href ? status.meta : <PlaceText text={status.meta} />}</span>}
     </span>
   </>;
 

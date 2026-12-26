@@ -1,4 +1,5 @@
 import type { AgentTaskExecutor, AgentTaskKind, AgentWorkerExecutor } from "./agent-task-contract";
+import { SETUP_PLACE } from "./executor-options";
 import { formatShortDate, formatTime } from "./format";
 import { cancelledByOwner } from "./owner-cancel";
 import { DEFAULT_SEARCH_SETTINGS, type SearchSchedule, type Weekday } from "./settings";
@@ -646,6 +647,20 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       tone: "warn",
       title: `${when} search didn’t start`,
       meta,
+      assistantLabel: label,
+      waitReason: null,
+      tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
+    };
+  }
+
+  // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
+  if (input.noSearchSource && !input.searchQueued) {
+    return {
+      state: "ready",
+      tone: "warn",
+      title: `${label} needs a search source`,
+      meta: `Switch one on in ${SETUP_PLACE}`,
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
