@@ -5,6 +5,7 @@ import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { FoldedRows } from "@/components/folded-rows";
 import { NeedsYou } from "@/components/needs-you";
 import { RefreshWhenStale } from "@/components/refresh-when-stale";
+import { MovedToClosed } from "@/components/moved-to-closed";
 import { ReviewNext, type ReviewRow } from "@/components/review-next";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
@@ -79,6 +80,7 @@ export default async function HomePage() {
         {/* Roles in screening, interviews or at an offer. */}
         <Link className="hero-stat" href="/pipeline?stage=interviewing"><span className="value">{data.stats.interviewing}</span><span className="label">In talks</span></Link>
       </div>
+      <MovedToClosed counts={data.stats.movedToClosed} />
     </section>
 
     <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
@@ -120,7 +122,7 @@ export default async function HomePage() {
       </Link>}
     </NeedsYou>
 
-    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} movedToClosed={data.stats.movedToClosed} assistantLabel={data.workspace.assistantLabel} />
+    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} assistantLabel={data.workspace.assistantLabel} />
 
     {data.interviews.length > 0 && <section className="section">
       <div className="section-head"><h2>Coming up</h2><Link href="/interviews">All</Link></div>

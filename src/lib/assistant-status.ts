@@ -25,6 +25,8 @@ export type AssistantStatus = {
    * seeker may lift from Activity. A missing sign-in needs the operator.
    */
   resumable: boolean;
+  /** Where the owner does what the assistant waits for; Home's card opens it instead of Activity. */
+  ownerStepHref?: string;
 };
 
 export type ScheduledOccurrenceInfo = {
@@ -136,6 +138,19 @@ export function interruptedRequestIdsFor(
     }
   }
   return result;
+}
+
+/**
+ * Requests read just before their tasks, not in one snapshot: a worker can take a task between the
+ * two reads. A request read as open whose task a worker holds now is in progress.
+ */
+export function requestsWithTakenTasks<T extends { id: string; status: string }>(
+  requests: readonly T[],
+  tasks: ReadonlyArray<{ requestId: string | null; status: string; leaseExpiresAt: Date | null }>,
+  now = new Date(),
+): T[] {
+  const taken = new Set(tasks.filter((task) => task.status === "running" && !isInterruptedTask(task, now)).map((task) => task.requestId));
+  return requests.map((request) => request.status === "open" && taken.has(request.id) ? { ...request, status: "in_progress" } : request);
 }
 
 function safeTimeZone(timeZone: string) {
@@ -627,6 +642,22 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
       resumable: false,
+      ...(current.kind === "linkedin_signin" ? { ownerStepHref: "/settings?tab=search#linkedin" } : {}),
+    };
+  }
+
+  // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
+  // Before the missed search: without a source no scheduled search can start, so this is why it did not.
+  if (input.noSearchSource && !input.searchQueued) {
+    return {
+      state: "ready",
+      tone: "warn",
+      title: `${label} needs a search source`,
+      meta: `Switch one on in ${SETUP_PLACE}`,
+      assistantLabel: label,
+      waitReason: null,
+      tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
     };
   }
 
@@ -647,20 +678,6 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       tone: "warn",
       title: `${when} search didn’t start`,
       meta,
-      assistantLabel: label,
-      waitReason: null,
-      tailoringWaitLabel: "CV tailoring waiting",
-      resumable: false,
-    };
-  }
-
-  // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
-  if (input.noSearchSource && !input.searchQueued) {
-    return {
-      state: "ready",
-      tone: "warn",
-      title: `${label} needs a search source`,
-      meta: `Switch one on in ${SETUP_PLACE}`,
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
