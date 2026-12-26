@@ -634,12 +634,12 @@ export async function getOperatorData() {
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(agentWorkerPauses.pausedAt);
       const workerContacts = await tx.select().from(agentWorkerContacts);
       // Every task running (including interrupted), waiting for the owner, queued
-      // as a search or for a request (Activity links to it), or held by a paused worker stays reachable when newer tasks push it out
+      // as a search or for a request, or a cancelled search (Activity links to these), or held by a paused worker stays reachable when newer tasks push it out
       // of the recent window.
       const listedTaskIds = tasks.map((task) => task.id);
       const pausedTaskIds = workerPauses.map((pause) => pause.taskId).filter((id): id is string => Boolean(id));
       tasks.push(...await tx.select().from(agentTasks).where(and(
-        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.status, "queued"), or(isNotNull(agentTasks.requestId), eq(agentTasks.kind, "search"))), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
+        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.kind, "search"), eq(agentTasks.status, "cancelled")), and(eq(agentTasks.status, "queued"), or(isNotNull(agentTasks.requestId), eq(agentTasks.kind, "search"))), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
         listedTaskIds.length ? notInArray(agentTasks.id, listedTaskIds) : undefined,
       )).orderBy(desc(agentTasks.updatedAt)));
       // After the out-of-window additions, so those tasks carry the dismissal too.
