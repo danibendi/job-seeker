@@ -34,6 +34,8 @@ const NOTICE_LINK = { display: "block", padding: "4px 0" } as const;
 /**
  * Review next on Home: decide each role with one tap. A decided row shrinks to the role's title and
  * its outcome, with Undo, until Home reloads, and the next role joins so the list keeps `size` roles to decide.
+ * Home's "To review" number jumps here (`#review-next`): `total` is that number, and the heading links to all of them whenever
+ * the list holds fewer roles to decide than it counts, also when a decision kept here no longer matches the stored one.
  */
 export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; assistantLabel: string }) {
   const [order, setOrder] = useState<string[]>([]);
@@ -63,6 +65,17 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
     const present = new Set(rows.map((row) => row.id));
     setRestored((current) => [...current].some((id) => present.has(id)) ? new Set([...current].filter((id) => !present.has(id))) : current);
   }, [rows]);
+
+  // Opened with #review-next in the address (the To review number in a new tab): show the section, then take the fragment off for the reason SectionLink gives.
+  // A frame later, so Next.js has patched replaceState on a fresh page load; before that it would not learn the new address, and Back from a role would keep showing the role.
+  useEffect(() => {
+    if (window.location.hash !== "#review-next") return;
+    document.getElementById("review-next")?.scrollIntoView();
+    const frame = window.requestAnimationFrame(() => {
+      if (window.location.hash === "#review-next") window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
 
   useEffect(() => {
     if (!focusUndo) return;
@@ -124,8 +137,12 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
 
   const visible = list.map((id) => decisions[id] ?? byId.get(id) ?? snapshots.current.get(id)).filter(Boolean);
 
-  return <section className="section">
-    <div className="section-head"><h2>Review next</h2>{total > size && <Link href="/pipeline?stage=sourced">All {total}</Link>}</div>
+  // "All N" leads to the roles the number counts and this list does not show. A role kept here after an undo is not always
+  // one of them (the minimum fit may have been raised since), so only the rows the server sent count as shown.
+  const counted = list.filter((id) => !decisions[id] && byId.has(id)).length;
+
+  return <section className="section" id="review-next" tabIndex={-1} aria-labelledby="review-next-title">
+    <div className="section-head"><h2 id="review-next-title">Review next</h2>{total > counted && <Link href="/pipeline?stage=sourced">All {total}</Link>}</div>
     {visible.length ? <div className="card rv-card"><div className="list rv-list">
       {list.map((id) => {
         const decision = decisions[id];
