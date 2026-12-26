@@ -23,7 +23,7 @@ export const WATCHLIST_SOURCE = "watchlist";
 export const MAX_WATCHLIST_SITES_PER_SEARCH = 40;
 /** Sites the assistant reads in one search; the rest wait for the next search. */
 export const MAX_ASSISTANT_SITES_PER_SEARCH = 8;
-/** Undecided roles handed to one search; the rest wait for the next. */
+/** Undecided roles one read of a search's context hands over, not a total for the search: a site report adds that site's new roles. */
 export const MAX_ROLES_TO_SCREEN = 80;
 /** Roles the assistant may report from one page. */
 export const MAX_ASSISTANT_ROLES = 300;
