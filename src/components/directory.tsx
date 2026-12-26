@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import { addAgency, addWatchlistSource, removeWatchlistSource, updateAgency, updateWatchlistSource } from "@/lib/actions";
@@ -112,12 +113,31 @@ export function AddSource({ kind }: { kind: keyof typeof SOURCE_KIND_LABELS }) {
   </>;
 }
 
+/** The No beside Yes. Once Yes is sent the removal is under way and No could no longer keep the site, so it waits with Yes. */
+function KeepWatching({ onKeep }: { onKeep: () => void }) {
+  const { pending } = useFormStatus();
+  return <Button className="btn-ghost btn-sm" type="button" aria-label="No, keep watching" autoFocus disabled={pending} onClick={onKeep}>No</Button>;
+}
+
+/**
+ * Stop watching removes the site and what was recorded for it at once, with no way back, so it asks first.
+ * Yes appears where Stop watching was, so for half a second it does nothing: the second tap of a double tap is not an answer.
+ */
 export function SourceEditor({ source }: { source: { id: string; cadence: "daily" | "weekly" } }) {
+  const [asking, setAsking] = useState(false);
+  const askedAt = useRef(0);
   return <div className="between" style={{ gap: 8, flexWrap: "wrap" }}>
     <SaveForm action={updateWatchlistSource} label="Save" buttonClass="btn-secondary btn-sm" className="cluster" >
       <input type="hidden" name="sourceId" value={source.id} />
       <label className="cluster" style={{ gap: 6 }}><span className="small muted">Check</span><Select name="cadence" defaultValue={source.cadence} aria-label="Check frequency" style={{ width: "auto", minHeight: 38, padding: "6px 30px 6px 10px", fontSize: 14 }}><option value="daily">Daily</option><option value="weekly">Weekly</option></Select></label>
     </SaveForm>
-    <form action={removeWatchlistSource}><input type="hidden" name="sourceId" value={source.id} /><SubmitButton className="btn-danger btn-sm" pendingLabel="Removing…"><Trash2 aria-hidden />Stop watching</SubmitButton></form>
+    {asking
+      ? <form action={removeWatchlistSource} className="cluster" style={{ gap: 6, flexWrap: "nowrap" }} role="group" aria-label="Stop watching?">
+        <input type="hidden" name="sourceId" value={source.id} />
+        <span className="small">Stop watching?</span>
+        <SubmitButton className="btn-danger btn-sm" pendingLabel="Removing…" aria-label="Yes, stop watching" onClick={(event) => { if (performance.now() - askedAt.current < 500) event.preventDefault(); }}>Yes</SubmitButton>
+        <KeepWatching onKeep={() => setAsking(false)} />
+      </form>
+      : <Button className="btn-danger btn-sm" type="button" onClick={() => { askedAt.current = performance.now(); setAsking(true); }}><Trash2 aria-hidden />Stop watching</Button>}
   </div>;
 }
