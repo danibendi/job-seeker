@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPostingMoved, postingCheckDue, postingDayLabel, postingMoveExplanation, postingMoveReason, postingNotice, postingRowWarning, type PostingFields } from "../src/lib/posting-status";
+import { isPostingMoved, movedToClosedRecently, postingCheckDue, postingDayLabel, postingMoveExplanation, postingMoveReason, postingNotice, postingRowWarning, type PostingFields } from "../src/lib/posting-status";
 
 const now = new Date("2026-12-01T09:00:00.000Z");
 const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000);
@@ -75,5 +75,21 @@ describe("posting re-check rules", () => {
     const rearchived = role({ status: "archived", statusChangedAt: now, postingMovedReason: "posting_closed", postingMovedAt: daysAgo(2) });
     expect(isPostingMoved(rearchived)).toBe(false);
     expect(postingRowWarning(rearchived, now, "UTC")).toBeNull();
+  });
+});
+
+describe("roles a posting check moved to Closed in the past week", () => {
+  const moved = (days: number, patch: Partial<PostingFields> = {}) => role({ status: "archived", statusChangedAt: daysAgo(days), postingMovedAt: daysAgo(days), postingMovedReason: "posting_closed", ...patch });
+
+  it("are the ones Home's line counts: moved by a check, at most seven days ago", () => {
+    expect(movedToClosedRecently(moved(0), now)).toBe(true);
+    expect(movedToClosedRecently(moved(7), now)).toBe(true);
+    expect(movedToClosedRecently(moved(8), now)).toBe(false);
+  });
+
+  it("leave out a role she archived herself afterwards, and one she closed herself", () => {
+    // Brought back and archived again by hand: the status changed after the check's move.
+    expect(movedToClosedRecently(moved(2, { statusChangedAt: daysAgo(1) }), now)).toBe(false);
+    expect(movedToClosedRecently(role({ status: "irrelevant", statusChangedAt: daysAgo(1) }), now)).toBe(false);
   });
 });

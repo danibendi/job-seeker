@@ -60,6 +60,14 @@ export function isPostingMoved(job: Pick<PostingFields, "status" | "postingMoved
   return job.status === "archived" && job.postingMovedReason != null && job.postingMovedAt != null && job.postingMovedAt.getTime() >= job.statusChangedAt.getTime();
 }
 
+/** How far back Home's "moved to Closed" line and Closed's first group look. */
+export const MOVED_TO_CLOSED_DAYS = 7;
+
+/** A posting check moved the role to Closed in the past MOVED_TO_CLOSED_DAYS days: the roles Home's line counts. */
+export function movedToClosedRecently(job: Pick<PostingFields, "status" | "postingMovedReason" | "postingMovedAt" | "statusChangedAt">, now: Date) {
+  return isPostingMoved(job) && job.postingMovedAt != null && job.postingMovedAt.getTime() >= now.getTime() - MOVED_TO_CLOSED_DAYS * 86_400_000;
+}
+
 function checkInProgress(job: PostingFields, now: Date) {
   return Boolean(job.postingCheckClaimedAt && now.getTime() - job.postingCheckClaimedAt.getTime() < POSTING_CHECK_CLAIM_MS);
 }

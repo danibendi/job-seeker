@@ -10,13 +10,14 @@ import { Sheet } from "@/components/sheet";
 import { SubmitButton } from "@/components/submit-button";
 import { Button } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/input";
+import { closedGroups } from "@/lib/closed-groups";
 import { daysAgo, initials } from "@/lib/format";
 import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, stageLabel, type JobDestination } from "@/lib/job-workflow";
 import { passesFitFilter, pipelineQueryFromSearch, pipelineSearch, pipelineViewFromSearch } from "@/lib/pipeline-view";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
 /** `posting` is the server-computed posting warning or Closed reason for the row, if any. */
-export type PipelineItem = { job: { id: string; title: string; fitScore: number | null; status: Status; statusChangedAt: Date; location: string | null; triagedAt: Date | null }; company: { name: string }; posting?: string | null };
+export type PipelineItem = { job: { id: string; title: string; fitScore: number | null; status: Status; statusChangedAt: Date; location: string | null; triagedAt: Date | null }; company: { name: string }; posting?: string | null; /** A posting check moved it to Closed in the past week (see closedGroups). */ movedRecently?: boolean };
 
 type Stage = { id: string; label: string; statuses: Status[]; where?: (item: PipelineItem) => boolean; targets?: JobDestination[] };
 const STAGES: Stage[] = [
@@ -37,8 +38,12 @@ const MIN_OPTIONS = [0, 50, 60, 70, 80, 90];
 const ADDRESS_DELAY_MS = 400;
 const BOARD_PAGE = 6;
 
-/** In Closed, roles a posting check moved (the only archived roles the client gets) come before the person's own passes; the order within each group stays. */
-const closedFirst = (stage: Stage, list: PipelineItem[]) => stage.id === "closed" ? [...list].sort((a, b) => Number(b.job.status === "archived") - Number(a.job.status === "archived")) : list;
+/** In Closed, roles a posting check moved (the only archived roles the client gets) come before the person's own passes, the ones it moved in the past week first (see closedGroups). */
+const closedFirst = (stage: Stage, list: PipelineItem[]) => {
+  if (stage.id !== "closed") return list;
+  const { recent, rest } = closedGroups(list);
+  return [...recent, ...rest];
+};
 const matches = (stage: Stage, item: PipelineItem) => stage.statuses.includes(item.job.status) && (stage.where?.(item) ?? true);
 const destinationsOf = (item: PipelineItem) => jobDestinations(item.job.status, Boolean(item.job.triagedAt));
 /** The first destination in a column that this job is actually allowed to reach, or null when the column is not a valid drop. */
@@ -132,6 +137,25 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
   }
   const closeMove = () => setMoving(null);
 
+  // In Closed the roles Home's "moved to Closed" line counts get their own heading; with none of them the list is one card as elsewhere.
+  const recentlyMoved = stage === "closed" ? closedGroups(visible).recent.length : 0;
+  const card = (list: PipelineItem[]) => <div className="card" style={{ marginTop: 8 }}><div className="list pipe-list">
+    {list.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
+      <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
+      <span style={{ minWidth: 0 }}>
+        <span className="title truncate">{job.title}</span>
+        {stage === "closed" ? <>
+          <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}</span>
+          <span className={`note truncate ${posting ? "warn" : ""}`}>{posting ?? JOB_STATUS_LABELS[job.status]}</span>
+        </> : <>
+          <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? stageLabel(job.status, job.triagedAt) : daysAgo(job.statusChangedAt)}</span>
+          {posting && <span className="note warn truncate">{posting}</span>}
+        </>}
+      </span>
+      <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={job.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
+    </Link>)}
+  </div></div>;
+
   return <>
     <div className="between" style={{ margin: "0 0 10px", gap: 8 }}>
       <label style={{ position: "relative", flex: "1 1 auto", minWidth: 0 }}>
@@ -159,22 +183,11 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       <div className="scroller" role="tablist" aria-label="Stage" ref={tabs}>
         {STAGES.map((option) => <button key={option.id} role="tab" aria-selected={stage === option.id} type="button" className={`seg ${stage === option.id ? "active" : ""}`} onClick={() => sync({ stage: option.id })}>{option.label}<span className="count">{counts[option.id]}</span></button>)}
       </div>
-      {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list pipe-list">
-        {visible.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
-          <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
-          <span style={{ minWidth: 0 }}>
-            <span className="title truncate">{job.title}</span>
-            {stage === "closed" ? <>
-              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}</span>
-              <span className={`note truncate ${posting ? "warn" : ""}`}>{posting ?? JOB_STATUS_LABELS[job.status]}</span>
-            </> : <>
-              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? stageLabel(job.status, job.triagedAt) : daysAgo(job.statusChangedAt)}</span>
-              {posting && <span className="note warn truncate">{posting}</span>}
-            </>}
-          </span>
-          <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={job.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
-        </Link>)}
-      </div></div> : <div className="card empty" style={{ marginTop: 8 }}><strong>Nothing here</strong><span className="small">{min > 0 ? "Lower the minimum fit or pick another stage." : "Pick another stage."}</span></div>}
+      {visible.length ? (recentlyMoved > 0 ? <>
+        <h2 className="overline" style={{ margin: "14px 2px 0" }}>Moved in the past 7 days</h2>
+        {card(visible.slice(0, recentlyMoved))}
+        {visible.length > recentlyMoved && <><h2 className="overline" style={{ margin: "16px 2px 0" }}>Other closed roles</h2>{card(visible.slice(recentlyMoved))}</>}
+      </> : card(visible)) : <div className="card empty" style={{ marginTop: 8 }}><strong>Nothing here</strong><span className="small">{min > 0 ? "Lower the minimum fit or pick another stage." : "Pick another stage."}</span></div>}
     </> : <Board items={filtered} onMove={openMove} />}
 
     <Sheet open={Boolean(moving)} onClose={closeMove} title={moving ? `Move ${moving.item.job.title}` : ""} subtitle={moving ? `Now: ${stageLabel(moving.item.job.status, moving.item.job.triagedAt)} · ${moving.item.company.name}` : undefined} initialFocus="select">

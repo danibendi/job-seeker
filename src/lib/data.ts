@@ -1,4 +1,5 @@
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
+import { MOVED_TO_CLOSED_DAYS } from "@/lib/posting-status";
 import "server-only";
 import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
@@ -323,7 +324,7 @@ export async function getTodayData() {
     db.select({
       posting_closed: sql<number>`(count(*) filter (where ${jobs.postingMovedReason} = 'posting_closed'))::int`,
       not_seen_open: sql<number>`(count(*) filter (where ${jobs.postingMovedReason} = 'not_seen_open'))::int`,
-    }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - 7 * 86_400_000)))),
+    }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - MOVED_TO_CLOSED_DAYS * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
