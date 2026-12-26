@@ -11,7 +11,7 @@ import {
   stableJsonHash,
 } from "../src/lib/agent-task-contract";
 import type { SearchSchedule } from "../src/lib/settings";
-import { assertSearchSourcesConfigured, isPartialSearchResult, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
+import { assertSearchSourcesConfigured, assertWatchlistExecutor, isPartialSearchResult, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
 import {
   LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS,
   LINKEDIN_DAILY_LOOKBACK_SECONDS,
@@ -42,6 +42,10 @@ describe("agent task contract", () => {
     expect(inserted).toMatchObject({ searchExecutor: "api", searchSources: [] });
     expect(() => assertSearchSourcesConfigured([])).toThrow(/at least one search source/i);
     expect(() => assertSearchSourcesConfigured(["public"])).not.toThrow();
+    // The direct model API cannot read sites or record Watchlist decisions.
+    expect(() => assertWatchlistExecutor("api", ["public", "watchlist"])).toThrow(/cannot check Watchlist sites/);
+    expect(() => assertWatchlistExecutor("codex", ["watchlist"])).not.toThrow();
+    expect(() => assertWatchlistExecutor("api", ["public"])).not.toThrow();
   });
 
   it("classifies explicit and server-derived partial search results", () => {

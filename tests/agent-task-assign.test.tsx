@@ -37,6 +37,21 @@ describe('assigning a queued task', () => {
     const reviewHtml = render(review);
     expect(options(reviewHtml)).toEqual([]);
     expect(fixed(reviewHtml)).toEqual([]);
+    expect(reviewHtml).toContain('A search review runs on Codex, which this installation does not offer.');
+    expect(reviewHtml).not.toContain('Choose an executor below');
     expect(options(render(question))).toEqual(['hermes', 'api']);
+  });
+
+  it('never offers the direct API for a search that checks Watchlist sites', () => {
+    vi.stubEnv('COMPASS_SELECTABLE_EXECUTORS', 'api,hermes,codex');
+    const search = (sources: string[]) => ({ ...queued('search', '55555555-5555-4555-8555-555555555555'), payload: { sources } }) as AgentTaskRecord;
+    expect(options(render(search(['watchlist', 'public'])))).toEqual(['hermes', 'codex']);
+    expect(options(render(search(['public'])))).toEqual(['api', 'hermes', 'codex']);
+
+    vi.stubEnv('COMPASS_SELECTABLE_EXECUTORS', 'api');
+    const onlyApi = render(search(['watchlist']));
+    expect(options(onlyApi)).toEqual([]);
+    expect(fixed(onlyApi)).toEqual([]);
+    expect(onlyApi).toContain('No assistant this installation offers can run this task.');
   });
 });

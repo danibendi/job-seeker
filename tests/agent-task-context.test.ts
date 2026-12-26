@@ -62,6 +62,15 @@ describe("agent task context instructions", () => {
     expect(text).toContain("terminal completion handoff");
   });
 
+  it("puts Watchlist work first and gives Watchlist-only searches the save guidance", () => {
+    const instructions = buildTaskContextInstructions({ kind: "search", payload: { sources: ["watchlist"] } }).join("\n");
+    expect(instructions).toMatch(/Watchlist sites come first/);
+    expect(instructions).toMatch(/record_watchlist_site/);
+    expect(instructions).toMatch(/record_watchlist_decisions/);
+    expect(instructions).toMatch(/verify_public_source/);
+    expect(instructions).not.toMatch(/Stop public discovery/);
+  });
+
   it("keeps durable scan guidance for LinkedIn and adds public guidance to a mixed search", () => {
     const linkedin = buildTaskContextInstructions({ kind: "search", payload: { sources: ["linkedin"] } }).join("\n");
     expect(linkedin).toContain("get_linkedin_scan_state");
@@ -186,6 +195,23 @@ describe("large task context sections", () => {
     } while (cursor !== undefined);
     return JSON.parse(chunks.join(""));
   }
+
+  it("lists a watchlist section only for a search that has Watchlist work", () => {
+    const large = { ...base, cvs: [{ id: "cv-1", name: "CV", contentMd: "c".repeat(120_000) }] };
+    expect(sectioned(large).sections.map((section) => section.name)).not.toContain("watchlist");
+    const withWatchlist = sectioned({ ...large, watchlist: { prepared: true, roles_to_screen: [], sites_to_read: [] } } as TestContext);
+    expect(withWatchlist.sections.map((section) => section.name)).toContain("watchlist");
+  });
+
+  it("keeps the search policy in a sectioned context, for the LinkedIn collector's lane plan", () => {
+    // A mixed search: enough new Watchlist roles to push the context past the limit.
+    const roles = Array.from({ length: 400 }, (_, index) => ({ site_id: `site-${index % 4}`, role_id: `role-${index}`, title: `Synthetic role ${index}`, place: "London", url: `https://jobs.example/roles/${index}`, note: "n".repeat(200) }));
+    const effectivePolicy = { roles: { targets: ["Design Program Manager"] } };
+    const manifest = sectioned({ ...base, effectivePolicy, watchlist: { prepared: true, roles_to_screen: roles, sites_to_read: [] } } as TestContext);
+    expect(manifest.effectivePolicy).toEqual(effectivePolicy);
+    expect(manifest.policyHash).toBe(base.policyHash);
+    expect(hermesMcpFormattedChars(manifest)).toBeLessThan(TASK_CONTEXT_FORMATTED_LIMIT_CHARS);
+  });
 
   it("keeps ordinary public context shape-compatible", () => {
     const context = {

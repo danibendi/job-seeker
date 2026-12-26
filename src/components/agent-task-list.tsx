@@ -7,7 +7,7 @@ import { controlAgentTask, resumeWorker } from "@/lib/actions";
 import { isSupersededAgentTaskCheckpoint } from "@/lib/agent-task-contract";
 import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecord } from "@/lib/agent-tasks";
 import { isInterruptedTask } from "@/lib/assistant-status";
-import { selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
+import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -104,8 +104,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
   }
   return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
-    // A search review runs on Codex only; it can be assigned there when this installation offers Codex.
-    const choices = task.kind === "search_review" ? offered.filter((executor) => executor === "codex") : offered;
+    // Only executors that can run this task: a search review runs on Codex only, the direct API cannot check Watchlist sites.
+    const choices = assignableExecutors(task, offered);
     const interrupted = interruptedIds ? interruptedIds.has(task.id) : isInterruptedTask(task);
     const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";
     const superseded = isSupersededAgentTaskCheckpoint(task.checkpoint, task.id) || replacedByTailoring;
@@ -127,7 +127,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
       {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : "LinkedIn daily search: past day."}{continuing && " Continuing from the saved position in the next task."}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
-      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? "Choose an executor below to let its worker pick this up." : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
+      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
       {requestDismissed && <p className="small muted">Request dismissed</p>}
       {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}

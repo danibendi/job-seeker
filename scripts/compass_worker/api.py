@@ -28,7 +28,7 @@ from .runner import AdapterResult, TaskControl
 
 _SUPPORTED_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate"}
 _CONTEXT_SECTIONS = {
-    "core", "task", "request", "snapshot", "strategy", "cvs", "learning", "related_jobs",
+    "core", "task", "request", "snapshot", "strategy", "cvs", "learning", "related_jobs", "watchlist",
 }
 _MAX_RESPONSE_BYTES = 2_000_000
 
@@ -485,6 +485,9 @@ class DirectApiAdapter:
         context = _load_complete_context(mcp)
         payload = claim.task.get("payload")
         sources = payload.get("sources") if isinstance(payload, dict) else None
+        # Watchlist sites need the task tools a model drives itself; the app refuses
+        # to queue them for this executor, and a stray one fails here rather than
+        # running as a public-only search that leaves its sites unreported.
         if not isinstance(sources, list) or set(sources) != {"public"}:
             raise ValueError("Direct API search supports public exploratory search only")
         policy_hash = context.get("policyHash")
