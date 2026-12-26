@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, Minus } from "lucide-react";
 import { wakeAfterSubmit } from "@/lib/router-wake";
+import { guardTap, rowsMoved } from "@/lib/tap-guard";
 import { PassReasonSheet, REASON_LABELS, type FeedbackReason, type Verdict } from "@/components/feedback-sheet";
 import { Score } from "@/components/score";
 import { Button } from "@/components/ui/button";
@@ -108,6 +109,8 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
       setFlag<Decision>(setDecisions, row.id, { row, verdict, receipt, reasons: [] });
       setRestored((current) => { const next = new Set(current); next.delete(row.id); return next; });
       setFocusUndo(row.id);
+      // The row shrinks and the ones under it move up; this row stays, and its Undo works at once (see guardTap).
+      rowsMoved(`review:${row.id}`);
     } catch {
       setFlag<string>(setErrors, row.id, FAILED);
     } finally {
@@ -128,6 +131,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
       snapshots.current.set(id, decision.row);
       setRestored((current) => new Set(current).add(id));
       setFlag<Decision>(setDecisions, id, undefined);
+      rowsMoved();
     } catch {
       setFlag<string>(setErrors, id, FAILED);
     } finally {
@@ -150,7 +154,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
         if (decision) {
           const { row, verdict, reasons } = decision;
           const status = `${OUTCOME[verdict]}${reasons.map((reason) => ` · ${REASON_LABELS[reason]}`).join("")}`;
-          return <div className="rv" key={id} role="group" aria-label={`${row.title}, ${row.company}`}>
+          return <div className="rv" key={id} data-row={`review:${id}`} onClickCapture={guardTap} role="group" aria-label={`${row.title}, ${row.company}`}>
             <div className="rv-done">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
               <span style={{ minWidth: 0 }}>
@@ -167,7 +171,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
         }
         const row = byId.get(id) ?? snapshots.current.get(id);
         if (!row) return null;
-        return <div className="rv" key={id} role="group" aria-label={`${row.title}, ${row.company}`}>
+        return <div className="rv" key={id} data-row={`review:${id}`} onClickCapture={guardTap} role="group" aria-label={`${row.title}, ${row.company}`}>
           <div className="rv-open">
             <div className="rv-head">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
