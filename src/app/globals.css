@@ -511,7 +511,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .show-more { margin-top: 12px; }
-#more-searches, [id^="task-"] { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
+#more-searches { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
 /* The card a task link points to (hash-scroll.tsx). */
 [id^="task-"][aria-current] { outline: 2px solid var(--brand); }
 .timeline-icon.spin svg { animation: icon-spin 1.1s linear infinite; }

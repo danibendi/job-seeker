@@ -291,6 +291,8 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   // The waiting search opens its task, where it can be cancelled.
   const queuedSearch = page.locator("article[aria-current]", { hasText: "Job search" }).filter({ hasText: "Queued" });
   await click("Waiting search → its task", page.locator(".srow").first(), () => expect(queuedSearch).toBeInViewport(clickDeadline));
+  // It sits right under the header, so no part of the card above it, such as its Resume worker, is in view without the rest.
+  await expect.poll(async () => ((await queuedSearch.boundingBox())?.y ?? 0) - ((await page.locator(".appbar").boundingBox())?.height ?? 0), clickDeadline).toBeLessThan(20);
   await click("Cancel the search", queuedSearch.getByRole("button", { name: "Cancel", exact: true }), async () => {
     await expect(page.locator("article", { hasText: "Job search" }).filter({ hasText: "Queued" })).toHaveCount(0, clickDeadline);
   });
