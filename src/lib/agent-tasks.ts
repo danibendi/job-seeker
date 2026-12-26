@@ -671,7 +671,11 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       tailoring = cvTailoringOutcome(current.checkpoint);
       // A run that ends without saving has produced nothing the owner can review.
       // Record it as a failed attempt now rather than leaving the lease to expire.
-      if (!tailoring) return { task: await failAgentTask(taskId, grant, "The assistant finished without saving CV changes.", { retryable: true, now }, store), replayed: false };
+      if (!tailoring) {
+        const task = await failAgentTask(taskId, grant, "The assistant finished without saving CV changes.", { retryable: true, now }, store);
+        await assertLeaseOutlastedCompletion(store, current);
+        return { task, replayed: false };
+      }
       storedResult = { ...result, cv_tailoring: tailoring };
     }
     if (current.kind === "search") {
@@ -731,8 +735,23 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     );
     if (!continuing && updated.kind === "search" && updated.requestId) await queueSearchNotification(store, updated.requestId, now);
     if (updated.kind === "question" && updated.requestId) await queueAnswerNotification(store, updated.requestId);
+    await assertLeaseOutlastedCompletion(store, current);
     return { task: publicTask(updated), replayed: false };
   });
+}
+
+/**
+ * Any step of a completion can wait on a row lock (a Watchlist site, the search policy, the
+ * request), while its updates compare the lease with the time read on entry. So the last step
+ * before a completion returns, after its last write, checks the lease once more on the database
+ * clock: an attempt whose lease ran out meanwhile completes nothing, as the error rolls the
+ * transaction back. The task row is locked from the first read, so its lease cannot have moved.
+ */
+async function assertLeaseOutlastedCompletion(store: AgentTaskTransaction, current: { id: string; leaseExpiresAt: Date | null }) {
+  const leaseExpiresAt = current.leaseExpiresAt?.toISOString() ?? null;
+  const [lease] = await store.select({ live: sql<boolean>`coalesce(${leaseExpiresAt}::timestamptz > clock_timestamp(), false)` })
+    .from(agentTasks).where(eq(agentTasks.id, current.id));
+  if (!lease?.live) throw new Error("Task claim is invalid or expired");
 }
 
 function jsonRecord(value: unknown): Record<string, unknown> {
