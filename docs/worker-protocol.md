@@ -119,7 +119,7 @@ All fields except `claim_token` are optional. Checkpoints must be JSON objects a
 }
 ```
 
-Completion is idempotent only for the same task attempt, worker, token, and byte-equivalent logical result hash. A replay with different data is rejected. The worker validates JSON finiteness, a 200 kB request-body limit, and a 100,000 UTF-16-unit summary limit before sending. A `linkedin_evaluate` task can complete only after the linked snapshot has a fresh terminal evaluation persisted through task MCP.
+Completion is idempotent only for the same task attempt, worker, token, and byte-equivalent logical result hash. A replay with different data is rejected. The app checks the lease again on the database clock as the last step of a completion, after its last write, so an attempt whose lease ran out while the completion waited on other rows (a Watchlist site, the search policy, the request) completes nothing and is left for lease recovery. The same holds when a completion records a failed attempt instead (a sign-in with no reported outcome, a CV tailoring with no saved changes). The worker validates JSON finiteness, a 200 kB request-body limit, and a 100,000 UTF-16-unit summary limit before sending. A `linkedin_evaluate` task can complete only after the linked snapshot has a fresh terminal evaluation persisted through task MCP.
 
 The Codex CLI adapter's strict model-output schema is an internal transport. Its free-form `details` and `checkpoint` fields are JSON-encoded strings so every schema object can have closed, fully required properties. Trusted adapter code decodes and validates those strings before constructing the object-valued progress, completion, or failure body defined here. The encoded strings never cross the app protocol boundary.
 
