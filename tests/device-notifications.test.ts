@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/notification-actions", () => ({ getPushDeviceState: vi.fn(), registerPushDevice: vi.fn(), removePushDevice: vi.fn(), sendTestPush: vi.fn(), setPushDeviceScope: vi.fn() }));
 import { deviceOnMeta } from "@/components/settings/device-notifications";
-import { nothingSwitchedOn, ticksFirstDeviceKinds } from "@/components/settings/notifications-tab";
+import { followNewerSave, nothingSwitchedOn, ticksFirstDeviceKinds } from "@/components/settings/notifications-tab";
 
 const ALL_OFF = "000000000";
 const SAVED = "2026-12-01T09:00:00.000Z";
@@ -57,5 +58,29 @@ describe("ticking the first device's four kinds when its answer arrives", () => 
     expect(ticksFirstDeviceKinds(LATEST, LATER, false)).toBe(false);
     // The card agrees with the untouched form.
     expect(deviceOnMeta("all", nothingSwitchedOn(ALL_OFF, LATEST, LATER))).toBe("On · nothing switched on below");
+  });
+});
+
+describe("the kinds the page ticked itself, once it holds a newer save made elsewhere", () => {
+  const stored = (...on: string[]) => ALL_NOTIFICATION_SWITCHES.map((key) => (on.includes(key) ? "1" : "0")).join("");
+  const ticked = { at: LATER, names: ["highFitJobs", "requestAnswered", "tailoringReady", "automationFailures"] };
+
+  it("leaves them ticked while the page holds the older switches or the four themselves", () => {
+    expect(followNewerSave(ticked, SAVED, ALL_OFF)).toBeNull();
+    expect(followNewerSave(ticked, LATER, stored(...ticked.names))).toBeNull();
+    expect(followNewerSave(null, LATEST, ALL_OFF)).toBeNull();
+  });
+
+  it("takes them back to what another tab stored after the four", () => {
+    // The order that went wrong: this tab's first device switches four on, another tab saves everything off, then this
+    // tab's answer arrives and ticks the four. The refresh that follows shows the other tab's save: the ticks must go.
+    expect(followNewerSave(ticked, LATEST, ALL_OFF)).toEqual({ highFitJobs: false, requestAnswered: false, tailoringReady: false, automationFailures: false });
+    // Each kind follows its own stored value, whatever else that save switched on.
+    expect(followNewerSave(ticked, LATEST, stored("requestAnswered", "weeklyDigest"))).toEqual({ highFitJobs: false, requestAnswered: true, tailoringReady: false, automationFailures: false });
+  });
+
+  it("leaves alone a kind she changed herself after the page ticked it", () => {
+    // The page stops tracking a kind at her own change, so only the others follow the newer save.
+    expect(followNewerSave({ at: LATER, names: ["highFitJobs", "tailoringReady"] }, LATEST, ALL_OFF)).toEqual({ highFitJobs: false, tailoringReady: false });
   });
 });
