@@ -26,6 +26,9 @@ const CASES = {
   requestLive: { task: "1ea5e000-0000-4000-8000-000000000b02", request: "1ea5e000-0000-4000-8000-000000000c02" },
   tailorExpired: { task: "1ea5e000-0000-4000-8000-000000000d01", request: "1ea5e000-0000-4000-8000-000000000e01" },
   tailorLive: { task: "1ea5e000-0000-4000-8000-000000000d02", request: "1ea5e000-0000-4000-8000-000000000e02" },
+  renewalExpired: { task: "1ea5e000-0000-4000-8000-000000000f01", request: "1ea5e000-0000-4000-8000-000000000f11" },
+  renewalLive: { task: "1ea5e000-0000-4000-8000-000000000f02", request: "1ea5e000-0000-4000-8000-000000000f12" },
+  renewalPlain: { task: "1ea5e000-0000-4000-8000-000000000f03" },
 } as const;
 const TASK_IDS = Object.values(CASES).map((entry) => entry.task);
 const REQUEST_IDS = Object.values(CASES).flatMap((entry) => "request" in entry ? [entry.request] : []);
@@ -180,6 +183,47 @@ describe.skipIf(!enabled)("Task completion leases on PostgreSQL", () => {
         expect(await eventsFor(task.taskId)).toEqual(["agent_task_succeeded", "agent_task_succeeded"]);
       }
     }
+  }, 30_000);
+
+  it("a renewal that waits behind a completion refused for its lease does not revive that lease", async () => {
+    const waiting = async (writers: number) => {
+      for (let tries = 0; tries < 60; tries += 1) {
+        const [{ count }] = await sql`select count(*)::int as count from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`;
+        if (count >= writers) return true;
+        await sleep(25);
+      }
+      return false;
+    };
+    for (const expires of [true, false]) {
+      const fixture = expires ? CASES.renewalExpired : CASES.renewalLive;
+      await insertRequest(fixture.request, "search");
+      const task = await runningTask(fixture.task, "search", expires ? 4_000 : 600_000, { payload: { sources: [] }, requestId: fixture.request });
+      const [{ lease_expires_at: lease }] = await sql`select lease_expires_at from agent_tasks where id = ${task.taskId}`;
+      let renewal!: Promise<PromiseSettledResult<unknown>[]>;
+      let renewalWaited = false;
+      const { blocked, result } = await behindRowLock(
+        (tx) => tx`select id from requests where id = ${fixture.request} for update`,
+        () => tasks.completeAgentTask(task.taskId, task.grant, { summary: "Synthetic search finished." }),
+        async () => {
+          // The completion holds the task's row while it waits for the request; the renewal waits for the task's row.
+          renewal = Promise.allSettled([tasks.renewAgentTaskLease(task.taskId, task.grant, 120)]);
+          renewalWaited = await waiting(2);
+          if (expires) await untilLeaseExpired(task.taskId);
+        },
+      );
+      expect([blocked, renewalWaited], `expires=${expires}`).toEqual([true, true]);
+      expect((await renewal)[0]).toEqual(refused);
+      const [row] = await sql`select status, lease_expires_at from agent_tasks where id = ${task.taskId}`;
+      // Either way the lease is the one the task had: ended by time, or by the completion.
+      expect(row).toEqual({ status: expires ? "running" : "succeeded", lease_expires_at: lease });
+      if (expires) expect(result).toEqual(refused);
+      else expect(result).toMatchObject({ status: "fulfilled" });
+    }
+    // With nothing in the way, a live lease is extended.
+    const task = await runningTask(CASES.renewalPlain.task, "search", 60_000);
+    await tasks.renewAgentTaskLease(task.taskId, task.grant, 600);
+    const [{ seconds }] = await sql`select extract(epoch from lease_expires_at - clock_timestamp())::int as seconds from agent_tasks where id = ${task.taskId}`;
+    expect(seconds).toBeGreaterThan(500);
   }, 30_000);
 
   it("a CV tailoring that saved nothing records no failed attempt when its lease ran out while it waited on its request", async () => {
