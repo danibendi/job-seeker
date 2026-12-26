@@ -20,7 +20,8 @@ export default async function InsightsPage() {
   return <>
     <AppBar title="Insights" back="/more" />
     {!weeks.length && !data.funnel.length && !data.reasons.length && !data.rejectionReasons.length ? <EmptyState title="Nothing to show yet" /> : <>
-      <div className="stat-grid" style={{ gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 6 }}>{funnel.map((item) => <div className="stat" key={item.status} style={{ padding: 10 }}><div className="value" style={{ fontSize: 22 }}>{item.count}</div><div className="label" style={{ fontSize: 10.5 }}>{JOB_STATUS_LABELS[item.status]}</div></div>)}</div>
+      <div className="overline" style={{ marginBottom: 8 }}>In each stage now</div>
+      <div className="stat-grid funnel">{funnel.map((item) => <div className="stat" key={item.status}><div className="value">{item.count}</div><div className="label">{JOB_STATUS_LABELS[item.status]}</div></div>)}</div>
 
       {weeks.length > 0 && <section className="section card card-pad">
         <div className="between" style={{ marginBottom: 10 }}><h2 style={{ fontSize: 16 }}>Applications per week</h2><span className="faint tiny">actual / target</span></div>

@@ -121,9 +121,9 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
 
   await openActivity("timeline");
   const roleLink = page.locator(".timeline-text", { hasText: "Answered a fictional interview-prep question for Blue Oak Robotics" })
-    .getByRole("link", { name: "Open", exact: true });
+    .getByRole("link", { name: "Design Operations Manager · Blue Oak Robotics", exact: true });
   const rolePath = await roleLink.getAttribute("href", clickDeadline);
-  if (!rolePath?.startsWith("/jobs/")) throw new Error("Timeline Open does not link to a role.");
+  if (!rolePath?.startsWith("/jobs/")) throw new Error("Timeline role link does not link to a role.");
   await click("Open role from Timeline", roleLink, async () => {
     await expect(page).toHaveURL(rolePath, clickDeadline);
     await expect(heading("Design Operations Manager")).toBeVisible(clickDeadline);

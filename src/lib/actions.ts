@@ -40,7 +40,7 @@ import { assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
 import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
-import { availableJobTransitions, canTransitionJob, isJobDestination, resolveJobDestination } from "@/lib/job-workflow";
+import { availableJobTransitions, canTransitionJob, isJobDestination, moveMessage, resolveJobDestination, stageLabel } from "@/lib/job-workflow";
 import {
   INTERVIEW_OUTCOMES,
   INTERVIEW_STAGES,
@@ -50,9 +50,9 @@ import { driveFileId } from "@/lib/cv-document";
 import { CV_TAILORING_PURPOSE, hasRoleCopy } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { settingsFromRow } from "@/lib/data";
-import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
+import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, cutText, generalSettingsMessage, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
-import { applySearchReviewInTransaction, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
+import { applySearchReviewInTransaction, currentGeneralSettings, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
 import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers, storableOwnerText } from "@/lib/search-review";
 import { runReviewAction, type ReviewActionResult } from "@/lib/search-review-action";
 import { UUID_PATTERN, getActiveSearchReview, reviewTaskDedupeKey, storedQuestions } from "@/lib/search-review-store";
@@ -225,7 +225,7 @@ export async function answerApplyPrompt(form: FormData): Promise<DecisionResult 
       historyIds.push(history.id);
       const payload: Record<string, unknown> = { job_id: jobId, from_status: step.from, to_status: step.to, note: "Answered “Did you apply?”" };
       if (step.to === "applied") payload.suggested_follow_up_on = followUpOn;
-      await emitOwnerEvent(tx, "status_changed", payload, `Moved role from ${step.from} to ${step.to}.`, jobId);
+      await emitOwnerEvent(tx, "status_changed", payload, moveMessage({ status: step.from, triaged: step.fromTriaged }, { status: step.to, triaged: true }), jobId);
     }
     return { jobId, feedbackId: null, historyIds, prior: stateOf(current), result: stateOf(result), promptAnsweredAt: prompt.answeredAt?.toISOString() ?? null };
   });
@@ -266,7 +266,7 @@ export async function undoDecision(form: FormData) {
       await tx.delete(feedback).where(eq(feedback.id, decision.id));
       await emitOwnerEvent(tx, "feedback_undone", { job_id: jobId, verdict: decision.verdict, restored_status: prior.status }, "Undid the review decision.", jobId);
     } else {
-      await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: prior.status, undo: true }, `Undid the move to ${current.status}.`, jobId);
+      await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: prior.status, undo: true }, `Undid the move to ${stageLabel(current.status, current.triagedAt)}.`, jobId);
     }
   });
   revalidateJob(jobId);
@@ -301,7 +301,7 @@ export async function moveJob(form: FormData) {
       const settings = await currentSettings(tx);
       payload.suggested_follow_up_on = new Date(Date.now() + settings.followUpDays * 86_400_000).toISOString().slice(0, 10);
     }
-    await emitOwnerEvent(tx, "status_changed", payload, `Moved role from ${current.status} to ${toStatus}.`, jobId);
+    await emitOwnerEvent(tx, "status_changed", payload, moveMessage({ status: current.status, triaged: current.triagedAt }, { status: toStatus, triaged }), jobId);
   });
   revalidatePath("/");
   revalidatePath("/pipeline");
@@ -324,7 +324,7 @@ export async function undoLastJobMove(form: FormData) {
     const posting = current.postingMovedReason ? { postingMovedAt: null, postingMovedReason: null, postingBroughtBackAt: now } : {};
     await tx.update(jobs).set({ status: latest.fromStatus, statusChangedAt: now, ...triage, ...posting }).where(eq(jobs.id, jobId));
     await tx.insert(jobStatusHistory).values({ jobId, fromStatus: current.status, toStatus: latest.fromStatus, note: "Undid the previous status move", fromTriaged: Boolean(current.triagedAt), actor: "owner", createdAt: now });
-    await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: latest.fromStatus, undo: true }, `Undid the move to ${current.status}.`, jobId);
+    await emitOwnerEvent(tx, "status_changed", { job_id: jobId, from_status: current.status, to_status: latest.fromStatus, undo: true }, `Undid the move to ${stageLabel(current.status, current.triagedAt)}.`, jobId);
   });
   revalidatePath("/");
   revalidatePath("/pipeline");
@@ -515,7 +515,7 @@ export async function markCvReady(form: FormData) {
 
 export async function createRequest(form: FormData) {
   await requireAgentControlSession();
-  const text = required(form, "text").slice(0, 10_000);
+  const text = cutText(required(form, "text"), 10_000);
   const jobId = form.get("jobId")?.toString() || null;
   await getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`question:${jobId}:${text}`}))`);
@@ -740,10 +740,11 @@ export async function saveGeneralSettings(form: FormData) {
   const applicationsTarget = boundedInt(form, "applicationsTarget", 0, 50);
   const conversationsTarget = boundedInt(form, "conversationsTarget", 0, 50);
   await getDb().transaction(async (tx) => {
+    const before = await currentGeneralSettings(tx);
     const now = new Date();
     await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, timeZone, updatedAt: now }).onConflictDoUpdate({ target: notificationPreferences.id, set: { timeZone, updatedAt: now } });
     await tx.update(workspaces).set({ timeZone, updatedAt: now }).where(eq(workspaces.id, WORKSPACE_ID));
-    await persistSettings(tx, { followUpDays }, { applicationsTarget, conversationsTarget }, "Updated pace and time zone.");
+    await persistSettings(tx, { followUpDays }, { applicationsTarget, conversationsTarget }, generalSettingsMessage(before, { timeZone, followUpDays, applicationsTarget, conversationsTarget }));
   });
   revalidateSettings();
 }
@@ -820,7 +821,7 @@ export async function createManualJob(form: FormData) {
 
 export async function createCvVariant(form: FormData) {
   await requireAgentControlSession();
-  const name = required(form, "name").slice(0, 240);
+  const name = cutText(required(form, "name"), 240);
   const summary = form.get("summary")?.toString().trim().slice(0, 1_000) || "";
   const contentMd = required(form, "contentMd").slice(0, 200_000);
   const slug = slugify(name).slice(0, 120);
@@ -843,7 +844,7 @@ export async function saveSearchPreferences(form: FormData) {
     languages: tokens(form, "languages", LIMITS.languages),
     excludedCompanies: tokens(form, "excludedCompanies", LIMITS.companies),
     excludedKeywords: tokens(form, "excludedKeywords", LIMITS.keywords),
-    notesMd: form.get("notesMd")?.toString().trim().slice(0, 4000) || null,
+    notesMd: cutText(form.get("notesMd")?.toString().trim() ?? "", 4000).trim() || null,
   };
   await getDb().transaction((tx) => persistSettings(tx, patch, undefined, "Updated what to look for."));
   revalidateSettings();
@@ -988,7 +989,7 @@ function httpUrl(value: string | null | undefined, label: string) {
 
 export async function addAgency(form: FormData) {
   await requireAgentControlSession();
-  const name = required(form, "name").slice(0, 240);
+  const name = cutText(required(form, "name"), 240);
   const status = (form.get("status")?.toString() || "not_contacted") as (typeof AGENCY_STATUSES)[number];
   if (!AGENCY_STATUSES.includes(status)) throw new Error("Invalid status");
   const website = httpUrl(form.get("website")?.toString(), "Website");
@@ -1022,7 +1023,7 @@ export async function updateAgency(form: FormData) {
 /** Returns the new site's id and type so the Watchlist can show its row (DEV-132). */
 export async function addWatchlistSource(form: FormData): Promise<{ id: string; kind: (typeof WATCHLIST_KINDS)[number] }> {
   await requireAgentControlSession();
-  const label = required(form, "label").slice(0, 240);
+  const label = cutText(required(form, "label"), 240);
   const url = httpUrl(required(form, "url"), "Link");
   const kind = required(form, "kind") as (typeof WATCHLIST_KINDS)[number];
   const cadence = required(form, "cadence") as (typeof WATCHLIST_CADENCES)[number];

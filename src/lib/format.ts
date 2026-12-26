@@ -71,7 +71,7 @@ export function makeDedupeKey(company: string, title: string, location?: string 
 
 export function fitBand(score: number | null | undefined) {
   if (score == null) return "Awaiting analysis";
-  if (score >= 80) return "Apply now";
+  if (score >= 80) return "Strong fit";
   if (score >= 60) return "Worth a review";
   if (score >= 40) return "Possible with caveats";
   return "Low fit";
@@ -102,9 +102,17 @@ export function daysAgo(value: Date | string | null | undefined, now = new Date(
   return months === 1 ? "1 month ago" : `${months} months ago`;
 }
 
+/** Names a stored code would otherwise show the way it is typed: `linkedin_signin_started` reads "LinkedIn sign-in started", `cv_tailoring` reads "CV tailoring". */
+const PROPER_WORDS: [RegExp, string][] = [[/\bcv\b/g, "CV"], [/\blinkedin\b/g, "LinkedIn"], [/\bsignin\b/g, "sign-in"]];
+
+/** A role as a person tells two apart: its title, and its company when known. */
+export function roleName(title: string, company?: string | null) {
+  return company ? `${title} · ${company}` : title;
+}
+
 export function humanize(value: string | null | undefined) {
   if (!value) return "";
-  const text = value.replaceAll("_", " ");
+  const text = PROPER_WORDS.reduce((words, [code, name]) => words.replace(code, name), value.replaceAll("_", " "));
   return text[0].toUpperCase() + text.slice(1);
 }
 

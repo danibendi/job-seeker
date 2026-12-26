@@ -230,3 +230,16 @@ export function scheduleSummary(schedule: SearchSchedule, timeZone: string) {
   const when = schedule.frequency === "weekdays" ? "Weekdays" : schedule.frequency === "daily" ? "Daily" : schedule.days.length ? schedule.days.map(label).join(", ") : "No days chosen";
   return `${when} · ${schedule.time} ${timeZone.split("/").pop()?.replaceAll("_", " ") ?? timeZone}`;
 }
+
+export type GeneralSettingsValues = { timeZone: string; followUpDays: number; applicationsTarget: number; conversationsTarget: number };
+
+/** The Timeline line for Settings → General, naming only what the save changed. No stored weekly goal counts as a change. */
+export function generalSettingsMessage(before: Omit<GeneralSettingsValues, "applicationsTarget" | "conversationsTarget"> & { target: { applicationsTarget: number; conversationsTarget: number } | null }, after: GeneralSettingsValues) {
+  const changed = [
+    (!before.target || before.target.applicationsTarget !== after.applicationsTarget || before.target.conversationsTarget !== after.conversationsTarget) && "the weekly goals",
+    before.timeZone !== after.timeZone && "the time zone",
+    before.followUpDays !== after.followUpDays && "the follow-up days",
+  ].filter((part): part is string => Boolean(part));
+  if (!changed.length) return "Saved general settings.";
+  return `Updated ${changed.length > 1 ? `${changed.slice(0, -1).join(", ")} and ${changed[changed.length - 1]}` : changed[0]}.`;
+}
