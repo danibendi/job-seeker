@@ -630,6 +630,21 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     };
   }
 
+  // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
+  // Before the missed search: without a source no scheduled search can start, so this is why it did not.
+  if (input.noSearchSource && !input.searchQueued) {
+    return {
+      state: "ready",
+      tone: "warn",
+      title: `${label} needs a search source`,
+      meta: `Switch one on in ${SETUP_PLACE}`,
+      assistantLabel: label,
+      waitReason: null,
+      tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
+    };
+  }
+
   const elapsedDue = getMostRecentElapsedDueOccurrence(input.schedule, tz, now);
   const searchRanSinceDue = elapsedDue !== null
     && input.lastSuccessfulSearchAt !== null
@@ -647,20 +662,6 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       tone: "warn",
       title: `${when} search didn’t start`,
       meta,
-      assistantLabel: label,
-      waitReason: null,
-      tailoringWaitLabel: "CV tailoring waiting",
-      resumable: false,
-    };
-  }
-
-  // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
-  if (input.noSearchSource && !input.searchQueued) {
-    return {
-      state: "ready",
-      tone: "warn",
-      title: `${label} needs a search source`,
-      meta: `Switch one on in ${SETUP_PLACE}`,
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",

@@ -7,7 +7,7 @@ import { ReviewNext } from "@/components/review-next";
 
 function notices(movedToClosed: { posting_closed: number; not_seen_open: number }) {
   const html = renderToStaticMarkup(<ReviewNext rows={[]} size={5} total={0} hidden={1} movedToClosed={movedToClosed} assistantLabel="Assistant" />);
-  return (href: string) => [...html.matchAll(/<a [^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/g)].filter((link) => link[1] === href).map((link) => link[2].replace(/<span style="display:block">/g, "\n").replace(/<[^>]+>/g, ""));
+  return (href: string) => [...html.matchAll(/<a [^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/g)].filter((link) => link[1] === href).map((link) => link[2].replace(/ <span style="display:block">/g, "\n").replace(/<[^>]+>/g, ""));
 }
 
 describe("Review next on Home", () => {

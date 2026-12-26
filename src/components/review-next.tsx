@@ -173,7 +173,7 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed, assistant
     </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
     {/* Each notice is one link over its whole line, so a tap on the number or the words works too. */}
     {hidden > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=sourced&min=0" style={NOTICE_LINK}>{hidden} low-fit {hidden === 1 ? "role" : "roles"} hidden · <span className="link">show</span></Link></p>}
-    {closedCount > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=closed" style={NOTICE_LINK}>{closedCount} {closedCount === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <span className="link">show</span><span style={{ display: "block" }}>{movedToClosedReason(movedToClosed)}</span></Link></p>}
+    {closedCount > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=closed" style={NOTICE_LINK}>{closedCount} {closedCount === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <span className="link">show</span>{" "}<span style={{ display: "block" }}>{movedToClosedReason(movedToClosed)}</span></Link></p>}
 
     <PassReasonSheet
       pass={reasonFor ? { jobId: reasonFor.row.id, feedbackId: reasonFor.receipt.feedbackId ?? "", title: reasonFor.row.title } : null}

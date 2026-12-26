@@ -63,8 +63,10 @@ describe("assistant status derivation", () => {
     const needsSource = { state: "ready", tone: "warn", title: "Orbit needs a search source", meta: "Switch one on in Operator → Setup", waitReason: null };
     expect(computeAssistantStatus(baseInput({ noSearchSource: true }))).toMatchObject(needsSource);
     expect(computeAssistantStatus(baseInput({ noSearchSource: true, lastSuccessfulSearchAt: null, schedule: { ...WEEKDAYS_0900, enabled: false } }))).toMatchObject(needsSource);
+    // A scheduled search that did not start had no source to start with.
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject(needsSource);
     // A search queued before the last source was switched off still runs.
-    expect(computeAssistantStatus(baseInput({ noSearchSource: true, searchQueued: true }))).toMatchObject({ title: "Orbit is ready", meta: "Search queued · No search source" });
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, searchQueued: true }))).toMatchObject({ state: "ready", tone: "good", title: "Orbit is ready", meta: "Search queued · No search source" });
   });
 
   it("reports working for searching, answering a question, and scoring a role", () => {

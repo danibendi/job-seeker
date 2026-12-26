@@ -202,6 +202,13 @@ describe('partial task UI temporary browser fixture', () => {
     expect(homeOffline).toContain('Last seen Tue 14:05 · 2 requests waiting');
     expect(homeOffline).toContain('href="/activity"');
 
+    // Activity's row links the screen it names; on Home the whole row is already a link.
+    const needsSource = { ...offlineStatus, state: 'ready' as const, title: 'Orbit needs a search source', meta: 'Switch one on in Operator → Setup' };
+    expect(renderToStaticMarkup(<AssistantStatusRow status={needsSource} variant="activity" />)).toContain('Switch one on in <a class="link" href="/operator?tab=setup">Operator → Setup</a>');
+    const homeNeedsSource = renderToStaticMarkup(<AssistantStatusRow status={needsSource} href="/activity" variant="home" />);
+    expect(homeNeedsSource).toContain('Switch one on in Operator → Setup');
+    expect(homeNeedsSource.match(/<a /g)).toHaveLength(1);
+
     const qaOffline = renderToStaticMarkup(
       <QaList
         requests={[{

@@ -123,7 +123,7 @@ export function postingRowWarning(job: PostingFields, now: Date, timeZone: strin
   return notice?.warn ? notice.text : null;
 }
 
-/** Why the roles in Home's count are in Closed. Two reasons each keep their own number, so neither is said of the other's roles. */
+/** Why the roles in Home's count (at least one) are in Closed. Two reasons each keep their own number, so neither is said of the other's roles. */
 export function movedToClosedReason({ posting_closed: closed, not_seen_open: notSeen }: Record<PostingMoveReason, number>) {
   const age = `not seen open for ${POSTING_NOT_SEEN_MOVE_DAYS} days`;
   if (!notSeen) return "posting closed";
