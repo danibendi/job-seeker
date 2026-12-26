@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SEARCH_SETTINGS, effectiveSearchPolicy, normalizeLocations, normalizeRemote, normalizeRemoteSearchLocations, normalizeSchedule, parseList, scheduleSummary, uniqueTokens } from "../src/lib/settings";
+import { DEFAULT_SEARCH_SETTINGS, SEARCH_FORM_FIELDS, cutText, effectiveSearchPolicy, normalizeLocations, normalizeRemote, normalizeRemoteSearchLocations, normalizeSchedule, parseList, scheduleSummary, searchFormValues, uniqueTokens } from "../src/lib/settings";
 
 describe("settings", () => {
   it("parses comma, semicolon, and newline separated lists without duplicates", () => {
@@ -10,6 +10,29 @@ describe("settings", () => {
   it("keeps tokens unique, trimmed, and bounded", () => {
     expect(uniqueTokens([" TPM ", "tpm", "", "Head of validation"], 5)).toEqual(["TPM", "Head of validation"]);
     expect(uniqueTokens(["a", "b", "c"], 2)).toEqual(["a", "b"]);
+  });
+
+  it("cuts a long entry without keeping half of an emoji", () => {
+    // A pair that fits stays whole; one that would cross the limit is dropped, not split.
+    expect(cutText("abc😀", 5)).toBe("abc😀");
+    expect(cutText("abcd😀", 5)).toBe("abcd");
+    expect(uniqueTokens(["abcd😀x", "abc 😀x"], 5, 5)).toEqual(["abcd", "abc"]);
+    const city = `${"x".repeat(79)}😀`;
+    const places = [normalizeLocations([{ city, country: "GB", radiusKm: 10 }])[0].city, normalizeRemoteSearchLocations([{ city, country: "GB" }])[0].city];
+    expect(places).toEqual(["x".repeat(79), "x".repeat(79)]);
+    // What PostgreSQL would refuse in a JSON column: an escaped lone surrogate.
+    expect(JSON.stringify([...places, ...uniqueTokens([`${"y".repeat(119)}😀`], 5)])).not.toMatch(/\\ud[89ab]/i);
+  });
+
+  it("rebuilds a What to look for field only when its own saved value changes", () => {
+    const base = { ...DEFAULT_SEARCH_SETTINGS, targetRoles: ["Design lead"] };
+    const rebuilt = (settings: typeof base) => SEARCH_FORM_FIELDS.filter((field) => JSON.stringify(searchFormValues(settings)[field]) !== JSON.stringify(searchFormValues(base)[field]));
+    expect(Object.keys(searchFormValues(base)).sort()).toEqual([...SEARCH_FORM_FIELDS].sort());
+    expect(rebuilt({ ...base, schedule: { ...base.schedule, enabled: !base.schedule.enabled }, followUpDays: base.followUpDays + 1, workModes: ["remote"] })).toEqual([]);
+    expect(rebuilt({ ...base, targetRoles: ["Design lead", "Service designer"] })).toEqual(["targetRoles"]);
+    expect(rebuilt({ ...base, minimumFitScore: base.minimumFitScore + 5 })).toEqual(["minimumFitScore"]);
+    expect(rebuilt({ ...base, notesMd: "Mostly remote" })).toEqual(["notesMd"]);
+    expect(rebuilt({ ...base, languages: ["English"], excludedCompanies: ["Northwind"], excludedKeywords: ["Unpaid"] })).toEqual(["languages", "excludedCompanies", "excludedKeywords"]);
   });
 
   it("normalises stored JSON defensively", () => {

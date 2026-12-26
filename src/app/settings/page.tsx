@@ -9,10 +9,15 @@ import { NotificationsTab } from "@/components/settings/notifications-tab";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
 import { getSettingsData, isSearchQueued } from "@/lib/data";
-import { LIMITS } from "@/lib/settings";
+import { LIMITS, searchFormValues, type SearchFormField } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
 import { vapidConfig } from "@/lib/web-push";
 import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
+import { SearchReviewCard } from "@/components/search-review/settings-card";
+import { getSettingsReviewState } from "@/lib/search-review-store";
+import { getWorkspace } from "@/lib/workspace";
+import { hasDatabase } from "@/db";
+import { stableJsonHash } from "@/lib/agent-task-contract";
 
 export const metadata: Metadata = { title: "Settings" };
 export const dynamic = "force-dynamic";
@@ -40,10 +45,18 @@ const NOTIFICATION_SWITCHES = [
   { name: "automationFailures", label: "Automation hit a problem" },
 ] as const;
 
-export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
-  const requested = (await searchParams).tab;
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; review?: string }> }) {
+  const { tab: requested, review: reviewFlash } = await searchParams;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
-  const [{ settings, preferences, target, timeZone }, searchQueued] = await Promise.all([getSettingsData(), tab === "schedule" ? isSearchQueued() : Promise.resolve(false)]);
+  const [{ settings, preferences, target, timeZone }, searchQueued, review, workspace] = await Promise.all([
+    getSettingsData(),
+    tab === "schedule" ? isSearchQueued() : Promise.resolve(false),
+    tab === "search" && hasDatabase() ? getSettingsReviewState() : Promise.resolve(null),
+    tab === "search" && hasDatabase() ? getWorkspace() : Promise.resolve(null),
+  ]);
+  // A field of "What to look for" starts again from its saved value when that value changes; the form and its other fields stay as they are.
+  const saved = searchFormValues(settings);
+  const fieldKey = (field: SearchFormField) => `${field}:${stableJsonHash(saved[field]).slice(0, 16)}`;
 
   return <>
     <AppBar title="Settings" back="/more" />
@@ -60,18 +73,21 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       </div>
     </SaveForm>}
 
-    {tab === "search" && <SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
+    {tab === "search" && <div className="stack">
+    {review && <SearchReviewCard active={review.active} lastApplied={review.lastApplied} assistantLabel={workspace?.assistantLabel.trim() || "Assistant"} timeZone={timeZone} flash={reviewFlash} />}
+    <SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
       <h2>What to look for</h2>
-      <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Technical programme manager" />
-      <div>
+      <TokenField key={fieldKey("targetRoles")} name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Technical programme manager" />
+      <div key={fieldKey("minimumFitScore")}>
         <div className="between"><label className="label" htmlFor="min-fit" style={{ margin: 0 }}>Minimum fit score</label><output className="score sm good" htmlFor="min-fit">{settings.minimumFitScore}</output></div>
         <input id="min-fit" className="range" type="range" name="minimumFitScore" min={0} max={100} step={5} defaultValue={settings.minimumFitScore} style={{ marginTop: 8 }} />
       </div>
-      <TokenField name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
-      <TokenField name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
-      <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Essential hands-on ML research" />
-      <div><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} style={{ minHeight: 64 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
-    </SaveForm>}
+      <TokenField key={fieldKey("languages")} name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
+      <TokenField key={fieldKey("excludedCompanies")} name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
+      <TokenField key={fieldKey("excludedKeywords")} name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Essential hands-on ML research" />
+      <div key={fieldKey("notesMd")}><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} style={{ minHeight: 64 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
+    </SaveForm>
+    </div>}
 
     {tab === "locations" && <LocationsForm locations={settings.locations} workModes={settings.workModes} remote={settings.remote} />}
 

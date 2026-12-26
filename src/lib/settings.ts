@@ -45,6 +45,22 @@ export type SearchSettingsValues = {
   notesMd: string | null;
 };
 
+/** What the "What to look for" form in Settings edits and saves. */
+export const SEARCH_FORM_FIELDS = ["minimumFitScore", "targetRoles", "languages", "excludedCompanies", "excludedKeywords", "notesMd"] as const satisfies readonly (keyof SearchSettingsValues)[];
+
+export type SearchFormField = (typeof SEARCH_FORM_FIELDS)[number];
+
+/**
+ * The saved values the "What to look for" form shows, by field. A field is
+ * rebuilt when its own value changes (a save, an applied or undone search
+ * review, a change made on another device), and only then: neither that nor a
+ * save on another tab, such as Schedule, may throw away what the person is
+ * still typing in the other fields.
+ */
+export function searchFormValues(settings: SearchSettingsValues) {
+  return Object.fromEntries(SEARCH_FORM_FIELDS.map((field) => [field, settings[field]])) as Pick<SearchSettingsValues, SearchFormField>;
+}
+
 export type EffectiveSearchPolicy = {
   schema: "compass.effective-search-policy";
   schemaVersion: 1;
@@ -59,6 +75,8 @@ export type EffectiveSearchPolicy = {
 };
 
 export const LIMITS = { roles: 12, keywords: 30, companies: 30, languages: 8, locations: 8, remoteCountries: 30, remoteSearchLocations: 8 } as const;
+/** The distance around a city that the Where tab starts a new office place with. */
+export const DEFAULT_RADIUS_KM = 30;
 
 export const DEFAULT_SEARCH_SETTINGS: SearchSettingsValues = {
   minimumFitScore: 60,
@@ -117,11 +135,21 @@ export function parseList(value: string | null | undefined) {
     .filter((item, index, all) => all.indexOf(item) === index);
 }
 
+/**
+ * Cuts text at `limit` UTF-16 units without keeping half of an emoji or other
+ * two-unit character. PostgreSQL refuses such a half in JSON, so one entry cut
+ * in the middle of an emoji would make the whole save fail. A pair that fits
+ * stays whole; one that would cross the limit is dropped.
+ */
+export function cutText(text: string, limit: number) {
+  return text.slice(0, limit).replace(/\p{Cs}/gu, "");
+}
+
 export function uniqueTokens(values: readonly unknown[], limit: number, maxLength = 120) {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
-    const text = String(value ?? "").trim().replace(/\s+/g, " ").slice(0, maxLength);
+    const text = cutText(String(value ?? "").trim().replace(/\s+/g, " "), maxLength).trim();
     const key = text.toLowerCase();
     if (!text || seen.has(key)) continue;
     seen.add(key);
@@ -142,7 +170,7 @@ export function normalizeLocations(value: unknown): OfficeLocation[] {
   const out: OfficeLocation[] = [];
   for (const item of value) {
     const record = asRecord(item);
-    const city = String(record.city ?? "").trim().slice(0, 80);
+    const city = cutText(String(record.city ?? "").trim(), 80).trim();
     const country = String(record.country ?? "").trim().toUpperCase();
     const radius = Number(record.radiusKm);
     if (!city || !COUNTRY_CODE.test(country)) continue;
@@ -158,7 +186,7 @@ export function normalizeRemoteSearchLocations(value: unknown): RemoteSearchLoca
   const out: RemoteSearchLocation[] = [];
   for (const item of value) {
     const record = asRecord(item);
-    const city = String(record.city ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
+    const city = cutText(String(record.city ?? "").trim().replace(/\s+/g, " "), 80).trim();
     const country = String(record.country ?? record.countryCode ?? "").trim().toUpperCase();
     if (!city || !COUNTRY_CODE.test(country)) continue;
     if (out.some((existing) => existing.city.toLowerCase() === city.toLowerCase() && existing.country === country)) continue;

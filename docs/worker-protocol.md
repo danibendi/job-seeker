@@ -23,7 +23,7 @@ Use `Authorization: Bearer <token>`. Tokens may be supplied to the portable work
 {"kinds":["question","linkedin_evaluate"]}
 ```
 
-`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, and `cv_tailor`. An app older than CV tailoring rejects a whole claim that names `cv_tailor`, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include it. The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does.
+`kinds` is optional. When present it must be a nonempty subset of `search`, `question`, `linkedin_evaluate`, `cv_tailor`, and `search_review`. An app older than a kind rejects a whole claim that names it, so upgrade the app and run its migrations before upgrading workers, whose default kind lists now include `cv_tailor` (and, for Codex, `search_review`). The app also filters by the executor bound to the worker credential. A worker that sends an explicit list without `cv_tailor` never receives CV tailoring; those requests wait for a worker that does. `search_review` is opt-in: a claim receives it only when `kinds` names it, so a worker package older than that kind never claims it. Omitting `kinds` claims every other kind.
 
 Idle response:
 
@@ -128,6 +128,7 @@ LinkedIn browser recovery has separate bounds: 60 and 300 second no-progress del
 - LinkedIn lookup, ingest, scan-page, detail, and stop receipts for the deterministic connector;
 - `complete_linkedin_evaluation` for one policy-fenced stored snapshot decision;
 - `save_cv_tailoring` for a `cv_tailor` task's proposal.
+- `submit_search_review_questions` and `submit_search_review_proposal` for a `search_review` task (see below).
 
 ### CV tailoring
 
@@ -141,6 +142,21 @@ Large contexts return a section manifest. A client must fetch every applicable J
 
 The backend checks live policy hash, source permission, minimum score, company/work-mode rules, current public-source receipts, and fuller LinkedIn source facts. Some semantic public gates still rely on the model's evidence attestation. A schema-valid response is not proof of correct eligibility.
 
+## Search review tasks
+
+A `search_review` task (DEV-127) runs a career-advisor review of the owner's search settings in two phases, each its own task on the executor for searches and questions. The payload names `reviewId` and `phase` (`questions` or `proposal`). The context's `request` section holds the review (the owner's optional note; in the proposal phase also the questions and answers, and the list of changeable settings), and `related_jobs` holds the owner's recent job decisions with feedback reasons. A role a posting check moved to Closed (its posting had closed, or was not seen open for 30 days and may still be open) is no decision of the owner's: it is left out unless the owner had shortlisted it or saved it for later, and is then listed with that earlier status, its time and `postingClosed: true`. CVs, strategy, learning and settings arrive as for a question.
+
+- In the questions phase the task calls `submit_search_review_questions` once with 3 to 8 questions, each with 2 to 8 tap options.
+- In the proposal phase it calls `submit_search_review_proposal` with `settings_fingerprint` (the context's `request.settingsFingerprint`) and zero or more changes. Each change names one Search or Where field, its complete new value and a one-line reason. The server refuses the call with 409 when the Search or Where settings changed after the context was loaded, so a hand edit made meanwhile is never overwritten; the worker reloads the context and drafts again. It validates values with the Settings normalisers and limits, applies the Where rules when a Where field changes, drops values equal to the current setting, and records the fingerprint. An office place in `locations` that comes without `radiusKm` keeps the distance it has now, or gets 30 km when it is new, rather than 0 km. `remoteSearchLocations` cannot be emptied: with no place listed, remote search uses the office locations, so the proposal names the places to use and the owner's card shows the places in use now. A list that names the places already in use is dropped as unchanged, unless the same proposal changes the office locations so that they would no longer give those places; then the list is kept as a change of its own, and accepting it keeps remote search there.
+
+Both tools check the lease again on the database clock after taking the review and settings row locks, and save nothing (403) for an attempt whose lease ran out while it waited.
+
+Neither tool changes settings. Completion is refused with 409 until the phase's output is stored. The stored result is a server-written count plus the adapter's `worker_run` record, and worker-supplied failure, waiting and progress text is reduced to a fixed category (the Codex adapter's own messages keep theirs, such as timed out, could not start or worker needs an update), so CV text or answers repeated by the model never reach task records or events. A review task's `external_ref` progress field is ignored. A review that was dismissed or moved past the task's phase refuses that task's context and Retry.
+
+Applying or undoing a review writes settings exactly as a hand edit does, including the existing `settings_updated` event with the full settings snapshot. Accepted values, which may restate the owner's answers (for example in the additional preferences note), therefore enter that event stream like any hand-typed setting. This is a deliberate exception to keeping review text out of records: the settings are the owner's own, and the owner MCP already returns them. The owner's forms post their fields and stay disabled until the page script runs, so a note or answers never enter an address or access log; an unexpected failure of an owner action is logged by action name and error code only, because a database error's message quotes the query's parameters. Applying, Undo, Retry and Dismiss are signed-in owner actions; Apply goes through the same settings writer as a hand edit and is refused when the Search or Where settings changed after the proposal was recorded. Roles already waiting keep their state; new settings apply from the next search.
+
+The Codex adapter runs this kind with the question model profile, no web search and no browser. Reviews currently run on Codex only: the app starts a review, queues its proposal and accepts a reassignment only for the Codex executor, because the Hermes and direct API adapters are not proven for it and do not claim it by default. A worker attempt recovered after its phase's output was saved receives only `task`, `request` (`outputSaved: true`), `serverNowUtc` and a one-line instruction, with no settings, CVs, strategy, feedback, note or answers, and completes without drafting again. A review closed otherwise is refused before any of that is read. A completion replay must repeat the original request exactly; the comparison uses a digest of that request because the stored result is server-written.
+
 ## Worker contact and assistant status
 
 The app records the most recent authenticated contact timestamp per `worker_id` across authenticated worker endpoints (`/api/worker/tasks/claim`, `/api/worker/tasks/{task_id}`, `/api/worker/tasks/{task_id}/{renew,progress,complete,fail}`, `/api/worker/mcp`, and `/api/worker/health` with a worker credential), throttled to at most about once per minute. Contact recording is best-effort, bounded by a short timeout, and runs in its own short transaction outside task claim/update transactions so contact-storage failures or lock contention never fail or block worker operations or `/api/worker/health`. No new worker endpoint, payload field, or worker-package change is required.
@@ -149,7 +165,7 @@ Home and Activity derive assistant availability from these contact timestamps al
 
 - Every configured executor must have at least one usable worker before the assistant is reported as ready; if one configured executor has a connected worker while another lacks any registered worker, the status names the missing executor rather than reporting ready.
 - Offline and paused availability are evaluated per configured executor: an executor is reported as offline only when none of its registered workers has contacted the app in the last 15 minutes, and as paused only when it has no usable unpaused online worker. A paused worker that continues polling remains paused rather than offline.
-- A running task whose lease has already expired is presented read-only as interrupted (and its linked request as waiting) until `expireLeases` recovers it on the next claim.
+- A running task whose lease has already expired is presented read-only as interrupted (and its linked request as waiting) until `expireLeases` recovers it on the next claim. A search review in that state says its assistant stopped responding instead of showing it at work.
 - A scheduled search is reported as missed once an hour has passed after its due time without a matching `agent_schedule_occurrences` row or a subsequent successful search; offline takes precedence over a missed search.
 
 ## Notifications
