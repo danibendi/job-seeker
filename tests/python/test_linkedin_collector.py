@@ -1120,6 +1120,9 @@ class SearchRoutingBudgetTest(unittest.TestCase):
         self.assertEqual(budget["linkedinUsed"]["durationSeconds"], 101)
         self.assertEqual(budget["remaining"], staged["payload"]["budgets"])
         self.assertEqual(staged["checkpoint"]["prior"]["cursor"], "synthetic")
+        # The assistant's public stage gets no LinkedIn source, so no LinkedIn
+        # instructions or browser, whichever assistant runs it.
+        self.assertEqual(staged["payload"]["sources"], ["public"])
         self.assertTrue(staged["checkpoint"]["linkedin_collection"]["collected"])
         self.assertEqual(
             staged["checkpoint"]["linkedin_collection_result"],

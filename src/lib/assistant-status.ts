@@ -97,6 +97,7 @@ const WORKING_KIND_PRIORITY: Record<AgentTaskKind, number> = {
   search: 0,
   question: 1,
   cv_tailor: 1,
+  linkedin_signin: 1,
   search_review: 2,
   linkedin_evaluate: 3,
 };
@@ -331,6 +332,7 @@ function workingHeadline(label: string, kind: AgentTaskKind) {
   if (kind === "linkedin_evaluate") return `${label} is scoring a role`;
   if (kind === "cv_tailor") return `${label} is preparing CV changes`;
   if (kind === "search_review") return `${label} is reviewing your search`;
+  if (kind === "linkedin_signin") return `${label} is waiting for your LinkedIn sign-in`;
   return `${label} is answering a question`;
 }
 

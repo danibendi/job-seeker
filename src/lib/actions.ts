@@ -34,11 +34,12 @@ import {
   type TailoringChange,
   FEEDBACK_REASONS,
 } from "@/db/schema";
-import { assertWatchlistExecutor, cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
+import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, legacyRequestTask, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
-import { assignableExecutors, selectableExecutors } from "@/lib/executor-options";
+import { assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch, selectableExecutors } from "@/lib/executor-options";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
+import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
 import { availableJobTransitions, canTransitionJob, isJobDestination, resolveJobDestination } from "@/lib/job-workflow";
 import {
   INTERVIEW_OUTCOMES,
@@ -606,7 +607,13 @@ export async function retryRequest(form: FormData) {
     else {
       const execution = await getAgentExecutionSettings(tx);
       const workspace = await getWorkspace(tx);
-      await enqueueAgentTask({ requestId, kind: request.purpose === "question" ? "question" : "search", executor: execution.searchExecutor, dedupeKey: `legacy-request:${requestId}`, payload: { ...request.payload, candidateId: workspace.candidateId, sources: execution.searchSources, budgets: { maxPages: execution.maxPages, maxDetailFetches: execution.maxDetailFetches, maxDurationSeconds: execution.maxDurationSeconds } } }, tx);
+      const legacy = legacyRequestTask(request, execution, workspace.candidateId);
+      if ("refusal" in legacy) {
+        // Nothing is queued; the request stays failed and says what to change.
+        await tx.update(requests).set({ errorMd: legacy.refusal, updatedAt: new Date() }).where(eq(requests.id, requestId));
+        return;
+      }
+      await enqueueAgentTask(legacy.input, tx);
       await tx.update(requests).set({ status: "open", errorMd: null, updatedAt: new Date() }).where(eq(requests.id, requestId));
     }
   });
@@ -892,7 +899,8 @@ export async function saveAgentExecution(form: FormData) {
   };
   const sources = form.getAll("searchSources").map(String);
   if (sources.some((source) => !["watchlist", "public", "linkedin"].includes(source))) throw new Error("Choose only supported sources");
-  assertWatchlistExecutor(executor("searchExecutor"), sources);
+  // The direct model API runs public search only: no Watchlist sites, no LinkedIn.
+  assertSearchExecutorSources(executor("searchExecutor"), sources);
   const execution = { searchExecutor: executor("searchExecutor"), evaluationExecutor: executor("evaluationExecutor"), searchSources: sources, maxPages: boundedInt(form, "maxPages", 1, 1_000), maxDetailFetches: boundedInt(form, "maxDetailFetches", 0, 10_000), maxDurationSeconds: boundedInt(form, "maxDurationSeconds", 60, 7200) };
   const maxJobs = boundedInt(form, "maxJobs", 1, 100);
   await getDb().transaction(async (tx) => {
@@ -914,10 +922,11 @@ export async function controlAgentTask(form: FormData) {
     const executor = required(form, "executor");
     if (!(selectableExecutors() as string[]).includes(executor) || (executor !== "hermes" && executor !== "codex" && executor !== "api")) throw new Error("Choose an executor this installation offers");
     await getDb().transaction(async (tx) => {
-      // The direct model API cannot run a search that checks Watchlist sites, however it was queued.
+      // The direct model API runs only a public-only search, however the task was queued.
       const [queued] = await tx.select({ kind: agentTasks.kind, payload: agentTasks.payload }).from(agentTasks).where(eq(agentTasks.id, id)).limit(1).for("update");
       if (queued?.kind === "search_review" && executor !== "codex") throw new Error("A search review runs on the Codex assistant");
-      if (queued?.kind === "search") assertWatchlistExecutor(executor, Array.isArray(queued.payload.sources) ? queued.payload.sources.filter((source): source is string => typeof source === "string") : []);
+      if (queued?.kind === "linkedin_signin") throw new Error("A LinkedIn sign-in stays with the search assistant. Start a new one from Settings → Search.");
+      if (queued?.kind === "search" && executor === "api" && !directApiCanRunSearch(queued.payload)) throw new Error("The direct model API runs public search only. Choose Codex or Hermes for this search.");
       // The same rule the task list uses for its choices.
       if (queued && !assignableExecutors(queued).includes(executor)) throw new Error("This task cannot run on that assistant");
       const [updated] = await tx.update(agentTasks).set({ executor, updatedAt: new Date() }).where(and(eq(agentTasks.id, id), eq(agentTasks.status, "queued"))).returning({ id: agentTasks.id });
@@ -926,6 +935,26 @@ export async function controlAgentTask(form: FormData) {
     });
   } else throw new Error("Unknown task action");
   revalidatePath("/activity"); revalidatePath("/"); revalidatePath("/operator");
+}
+
+/** Settings → Search: open a hosted LinkedIn sign-in. Returns a message for the card instead of throwing when it cannot start. */
+export async function connectLinkedin(): Promise<{ error?: string }> {
+  await requireAgentControlSession();
+  try {
+    await startLinkedinSignin();
+  } catch (error) {
+    if (error instanceof LinkedinSigninUnavailable) return { error: error.message };
+    throw error;
+  }
+  revalidatePath("/settings"); revalidatePath("/");
+  return {};
+}
+
+export async function cancelLinkedinConnect(taskId: string) {
+  await requireAgentControlSession();
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) throw new Error("Unknown sign-in");
+  await cancelLinkedinSignin(taskId);
+  revalidatePath("/settings"); revalidatePath("/");
 }
 
 export async function resumeWorker(form: FormData) {

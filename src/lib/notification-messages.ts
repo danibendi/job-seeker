@@ -33,6 +33,8 @@ export type ComposedNotification = { category: NotificationCategory; title: stri
 export type FoundRole = { id: string; title: string; company: string; fitScore: number | null };
 
 export const TEST_NOTIFICATION: ComposedNotification = { category: "test", title: "Notifications work", body: null, url: "/settings?tab=notifications" };
+/** LinkedIn signed the owner out during a search; the Settings card signs them in again. */
+export const LINKEDIN_SIGNED_OUT_NOTIFICATION: ComposedNotification = { category: "problem", title: "LinkedIn needs you to sign in again", body: "Searches skip LinkedIn until you do.", url: "/settings?tab=search#linkedin" };
 /** Tasks, with Retry and the worker pauses, are on the Operator page. */
 const OPERATOR_TASKS = "/operator";
 
@@ -135,7 +137,8 @@ export function failedTaskNotification(kind: string, error: string): ComposedNot
 }
 
 export function waitingTaskNotification(kind: string, message: string, linkedinSignIn: boolean): ComposedNotification {
-  if (linkedinSignIn) return { category: "problem", title: "LinkedIn needs you to sign in again", body: "Sign in, then retry the search in Operator.", url: OPERATOR_TASKS };
+  // A search held for a LinkedIn sign-in: the owner signs in on the Settings card, then retries it.
+  if (linkedinSignIn) return { ...LINKEDIN_SIGNED_OUT_NOTIFICATION, body: "Sign in again in Settings, then retry the search in Operator." };
   const reason = firstLine(message);
   return { category: "problem", title: WAITING_TITLES[kind] ?? WAITING_TITLES.search, body: reason ? clip(reason, 160) : "Open Operator to continue it.", url: OPERATOR_TASKS };
 }

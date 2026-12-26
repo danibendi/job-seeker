@@ -84,6 +84,8 @@ When what you are looking for changes, **Review my search** on the Search tab as
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
 
+When LinkedIn is one of the search sources, **Settings → Search** also has a LinkedIn card. **Connect LinkedIn** opens LinkedIn's own sign-in page in a hosted browser, in a new tab that fits a phone. Sign in before the time shown and the card changes to "Connected as" the account name by itself. If LinkedIn later signs you out, searches carry on with public sites, the card and Home's Needs you ask you to sign in again, and the next search catches up on the days missed (up to 30). The [browser connector notes](agents.md#browser-connector) describe the worker setup.
+
 Schedule settings control when searches are due and whether CV suggestions are prepared. **Operator → Setup** shows which executor handles each kind of work (Codex on a ChatGPT subscription by default; an installation can offer Hermes or the direct API with `COMPASS_SELECTABLE_EXECUTORS`), the sources, and the search limits. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces.
 
 ![Schedule: paused automation and CV suggestions](screenshots/schedule.png)
