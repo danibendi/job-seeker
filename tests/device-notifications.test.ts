@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/notification-actions", () => ({ getPushDeviceState: vi.fn(), registerPushDevice: vi.fn(), removePushDevice: vi.fn(), sendTestPush: vi.fn(), setPushDeviceScope: vi.fn() }));
 import { deviceOnMeta } from "@/components/settings/device-notifications";
-import { nothingSwitchedOn } from "@/components/settings/notifications-tab";
+import { nothingSwitchedOn, ticksFirstDeviceKinds } from "@/components/settings/notifications-tab";
 
 const ALL_OFF = "000000000";
 const SAVED = "2026-12-01T09:00:00.000Z";
@@ -32,6 +32,30 @@ describe("the device card's status line", () => {
 
   it("says nothing is switched on once all are saved off afterwards, also when the refresh in between was not shown", () => {
     // The stored switches hold the same values as before the device was switched on, but they are newer than the switching on.
+    expect(deviceOnMeta("all", nothingSwitchedOn(ALL_OFF, LATEST, LATER))).toBe("On · nothing switched on below");
+  });
+});
+
+describe("ticking the first device's four kinds when its answer arrives", () => {
+  it("ticks them while the page holds the switches stored before, or the four themselves", () => {
+    expect(ticksFirstDeviceKinds(SAVED, LATER, false)).toBe(true);
+    expect(ticksFirstDeviceKinds("", LATER, false)).toBe(true);
+    // A refresh showed the four before the answer was handled.
+    expect(ticksFirstDeviceKinds(LATER, LATER, false)).toBe(true);
+  });
+
+  it("leaves the form alone when she saved What to send after the request went out and the answer came late", () => {
+    // The order that went wrong: the server stores the four as on, she saves everything off, then the first answer
+    // arrives. Her save is still on its way, so the page holds the older stored time; ticking would undo it at her next save.
+    expect(ticksFirstDeviceKinds(SAVED, LATER, true)).toBe(false);
+    // The same once her save has been stored and shown.
+    expect(ticksFirstDeviceKinds(LATEST, LATER, true)).toBe(false);
+  });
+
+  it("leaves the form alone when the page already holds switches stored after the four", () => {
+    // A save made in another tab or on another device, shown by a refresh before the answer arrived.
+    expect(ticksFirstDeviceKinds(LATEST, LATER, false)).toBe(false);
+    // The card agrees with the untouched form.
     expect(deviceOnMeta("all", nothingSwitchedOn(ALL_OFF, LATEST, LATER))).toBe("On · nothing switched on below");
   });
 });
