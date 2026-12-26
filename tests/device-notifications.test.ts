@@ -3,7 +3,7 @@ import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/lib/notification-actions", () => ({ getPushDeviceState: vi.fn(), registerPushDevice: vi.fn(), removePushDevice: vi.fn(), sendTestPush: vi.fn(), setPushDeviceScope: vi.fn() }));
 import { deviceOnMeta } from "@/components/settings/device-notifications";
-import { followNewerSave, nothingSwitchedOn, ticksFirstDeviceKinds } from "@/components/settings/notifications-tab";
+import { followStored, nothingSwitchedOn, submittedSwitches, ticksFirstDeviceKinds, touchedSwitch, type Following } from "@/components/settings/notifications-tab";
 
 const ALL_OFF = "000000000";
 const SAVED = "2026-12-01T09:00:00.000Z";
@@ -61,26 +61,42 @@ describe("ticking the first device's four kinds when its answer arrives", () => 
   });
 });
 
-describe("the kinds the page ticked itself, once it holds a newer save made elsewhere", () => {
+describe("the What to send switches follow the store", () => {
   const stored = (...on: string[]) => ALL_NOTIFICATION_SWITCHES.map((key) => (on.includes(key) ? "1" : "0")).join("");
-  const ticked = { at: LATER, names: ["highFitJobs", "requestAnswered", "tailoringReady", "automationFailures"] };
+  const FOUR = ["highFitJobs", "requestAnswered", "tailoringReady", "automationFailures"];
+  const fresh = (savedAt: string): Following => ({ savedAt, touched: new Set() });
+  const onOnly = (set: Record<string, boolean>) => Object.keys(set).filter((name) => set[name]).sort();
 
-  it("leaves them ticked while the page holds the older switches or the four themselves", () => {
-    expect(followNewerSave(ticked, SAVED, ALL_OFF)).toBeNull();
-    expect(followNewerSave(ticked, LATER, stored(...ticked.names))).toBeNull();
-    expect(followNewerSave(null, LATEST, ALL_OFF)).toBeNull();
+  it("changes nothing while the page holds the switches it already followed, or older ones", () => {
+    expect(followStored(fresh(LATER), LATER, stored(...FOUR)).set).toEqual({});
+    expect(followStored(fresh(LATER), SAVED, ALL_OFF).set).toEqual({});
   });
 
-  it("takes them back to what another tab stored after the four", () => {
-    // The order that went wrong: this tab's first device switches four on, another tab saves everything off, then this
-    // tab's answer arrives and ticks the four. The refresh that follows shows the other tab's save: the ticks must go.
-    expect(followNewerSave(ticked, LATEST, ALL_OFF)).toEqual({ highFitJobs: false, requestAnswered: false, tailoringReady: false, automationFailures: false });
-    // Each kind follows its own stored value, whatever else that save switched on.
-    expect(followNewerSave(ticked, LATEST, stored("requestAnswered", "weeklyDigest"))).toEqual({ highFitJobs: false, requestAnswered: true, tailoringReady: false, automationFailures: false });
+  it("gives every switch its stored value when a newer save arrives, not only the four the page ticked", () => {
+    // This tab's first device switched four on (the page ticked them); another tab then saved only the search summary.
+    // The four must go and the summary must come on, or this tab's next save would switch it off again.
+    const { set, following } = followStored(fresh(SAVED), LATEST, stored("dailySummary"));
+    expect(Object.keys(set).sort()).toEqual([...ALL_NOTIFICATION_SWITCHES].sort());
+    expect(onOnly(set)).toEqual(["dailySummary"]);
+    expect(following.savedAt).toBe(LATEST);
   });
 
-  it("leaves alone a kind she changed herself after the page ticked it", () => {
-    // The page stops tracking a kind at her own change, so only the others follow the newer save.
-    expect(followNewerSave({ at: LATER, names: ["highFitJobs", "tailoringReady"] }, LATEST, ALL_OFF)).toEqual({ highFitJobs: false, tailoringReady: false });
+  it("goes on following after the first newer save", () => {
+    // The other tab saves only high-fit roles, then everything off. The second save must clear high-fit roles here too.
+    const first = followStored(fresh(SAVED), LATER, stored("highFitJobs"));
+    expect(onOnly(first.set)).toEqual(["highFitJobs"]);
+    const second = followStored(first.following, LATEST, ALL_OFF);
+    expect(second.set.highFitJobs).toBe(false);
+    expect(onOnly(second.set)).toEqual([]);
+  });
+
+  it("leaves a switch she changed herself as she set it, until she saves", () => {
+    const hers = touchedSwitch(fresh(SAVED), "weeklyDigest");
+    const arrived = followStored(hers, LATER, stored(...FOUR));
+    expect("weeklyDigest" in arrived.set).toBe(false);
+    expect(onOnly(arrived.set)).toEqual([...FOUR].sort());
+    // Her save sends what the form holds, so afterwards every switch follows the store again, hers included.
+    const saved = followStored(submittedSwitches(arrived.following), LATEST, stored("weeklyDigest", ...FOUR));
+    expect(saved.set.weeklyDigest).toBe(true);
   });
 });

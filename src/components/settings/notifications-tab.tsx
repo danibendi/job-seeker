@@ -29,17 +29,31 @@ export function ticksFirstDeviceKinds(savedAt: string, switchedOnAt: string, sav
   return !savedSinceAsked && savedAt <= switchedOnAt;
 }
 
+/** What the What to send form follows: the stored time its switches last took their values from, and the switches she has changed herself since. */
+export type Following = { savedAt: string; touched: ReadonlySet<string> };
+
 /**
- * What the kinds this page ticked itself should show once the page holds switches stored after them
- * (`savedAt` later than `ticked.at`): the stored value of each, by name. Null while the page holds
- * nothing newer. That newer save was made in another tab or on another device and reached this page
- * by a refresh; a ticked box does not follow the refreshed form by itself, so without this the page
- * would show kinds as on that are stored as off. `names` are only the kinds she has not changed herself since.
+ * The page receives stored switches (a refresh). When they were stored later than the ones the form
+ * last followed, every switch she has not changed herself takes its stored value: `set`, by name.
+ * The save may be her own, the first device's four kinds, or one made in another tab or on another
+ * device. A box ticked or cleared in the page does not follow a refreshed form by itself, so without
+ * this the form could show switches that differ from the stored ones and her next save would write
+ * them unseen. A switch she changed herself stays as she left it.
  */
-export function followNewerSave(ticked: { at: string; names: Iterable<string> } | null, savedAt: string, switches: string) {
-  if (!ticked || savedAt <= ticked.at) return null;
-  const order: readonly string[] = ALL_NOTIFICATION_SWITCHES;
-  return Object.fromEntries([...ticked.names].map((name) => [name, switches[order.indexOf(name)] === "1"]));
+export function followStored(following: Following, savedAt: string, switches: string): { following: Following; set: Record<string, boolean> } {
+  if (savedAt <= following.savedAt) return { following, set: {} };
+  const set = Object.fromEntries(ALL_NOTIFICATION_SWITCHES.flatMap((name, index) => following.touched.has(name) ? [] : [[name, switches[index] === "1"] as const]));
+  return { following: { savedAt, touched: following.touched }, set };
+}
+
+/** She changed a switch herself: it is hers until she saves. */
+export function touchedSwitch(following: Following, name: string): Following {
+  return { savedAt: following.savedAt, touched: new Set(following.touched).add(name) };
+}
+
+/** She submitted the form: what it holds is on its way to the store, so every switch follows the store again. */
+export function submittedSwitches(following: Following): Following {
+  return { savedAt: following.savedAt, touched: new Set() };
 }
 
 /**
@@ -51,8 +65,9 @@ export function followNewerSave(ticked: { at: string; names: Iterable<string> } 
  * switched the four kinds off again unseen. Redrawing the form when the stored
  * values arrive could also wipe a switch toggled in the meantime. The answer
  * can arrive late, so it ticks nothing once a newer save exists (see
- * ticksFirstDeviceKinds), and a newer save that shows up afterwards takes
- * the ticks it has not replaced back to what is stored (see followNewerSave).
+ * ticksFirstDeviceKinds). Whatever the page ticked, the switches she has not
+ * changed herself take their stored values whenever a newer save shows up
+ * (see followStored).
  */
 export function NotificationsTab({ publicKey, switches, savedAt, children }: { publicKey: string | null; switches: string; savedAt: string; children: React.ReactNode }) {
   const router = useRouter();
@@ -60,37 +75,28 @@ export function NotificationsTab({ publicKey, switches, savedAt, children }: { p
   // When the server stored the first device's four kinds as on. It comes from the server with the answer, not from this page:
   // turning on waits for the permission prompt, and the page's own stored switches can change in the meantime.
   const [switchedOnAt, setSwitchedOnAt] = useState<string | null>(null);
-  // What the answer needs to know when it arrives, which can be many renders after the tap that asked:
-  // the stored time the page then holds, and whether What to send was submitted since the request went out.
-  const latest = useRef({ savedAt, savedSinceAsked: false });
-  // The kinds this page ticked itself for the first device and she has not changed since, and when the server stored them.
-  const ticked = useRef<{ at: string; names: Set<string> } | null>(null);
+  // Whether What to send was submitted since the request to register this device went out; the answer can arrive many renders later.
+  const savedSinceAsked = useRef(false);
+  const following = useRef<Following>({ savedAt, touched: new Set() });
   const box = (name: string) => wrapper.current?.querySelector<HTMLInputElement>(`input[type="checkbox"][name="${name}"]`);
 
   // A layout effect, so an answer cannot arrive between a render with newer switches and this.
   useLayoutEffect(() => {
-    latest.current.savedAt = savedAt;
-    const stored = followNewerSave(ticked.current, savedAt, switches);
-    if (!stored) return;
-    for (const [name, on] of Object.entries(stored)) {
+    const next = followStored(following.current, savedAt, switches);
+    following.current = next.following;
+    for (const [name, on] of Object.entries(next.set)) {
       const input = box(name);
       if (input) input.checked = on;
     }
-    ticked.current = null;
   }, [savedAt, switches]);
 
   function switchedOn(at: string) {
-    if (ticksFirstDeviceKinds(latest.current.savedAt, at, latest.current.savedSinceAsked)) {
-      const names = new Set<string>();
+    if (ticksFirstDeviceKinds(following.current.savedAt, at, savedSinceAsked.current)) {
       for (const name of FIRST_DEVICE_SWITCHES) {
         const input = box(name);
-        if (!input) continue;
-        if (!input.checked) names.add(name);
         // The default too: the form goes back to its defaults after a save, and they are stale until the refresh shows.
-        input.checked = true;
-        input.defaultChecked = true;
+        if (input) { input.checked = true; input.defaultChecked = true; }
       }
-      ticked.current = { at, names };
     }
     setSwitchedOnAt(at);
     // The wake started when the request went out, and the answer can take longer than it lasts (DEV-140).
@@ -99,11 +105,11 @@ export function NotificationsTab({ publicKey, switches, savedAt, children }: { p
   }
 
   // The only form in here is What to send (the children); its submit and change events bubble to this wrapper.
-  // A kind she changes herself is hers from then on, so a newer save shown later leaves it alone.
-  return <div className="stack" ref={wrapper} onSubmit={() => { latest.current.savedSinceAsked = true; }}
-    onChange={(event) => { ticked.current?.names.delete((event.target as HTMLInputElement).name); }}>
+  return <div className="stack" ref={wrapper}
+    onSubmit={() => { savedSinceAsked.current = true; following.current = submittedSwitches(following.current); }}
+    onChange={(event) => { following.current = touchedSwitch(following.current, (event.target as HTMLInputElement).name); }}>
     <DeviceNotifications publicKey={publicKey} nothingSwitchedOn={nothingSwitchedOn(switches, savedAt, switchedOnAt)}
-      onRegistering={() => { latest.current.savedSinceAsked = false; }} onSwitchedOn={switchedOn} />
+      onRegistering={() => { savedSinceAsked.current = false; }} onSwitchedOn={switchedOn} />
     {children}
   </div>;
 }
