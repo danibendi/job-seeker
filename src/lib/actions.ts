@@ -5,7 +5,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
-import { CANCELLED_IN_APP } from "@/lib/owner-cancel";
+import { CANCELLED_IN_APP, DISMISSED_REVIEW } from "@/lib/owner-cancel";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
@@ -1244,7 +1244,7 @@ export async function dismissSearchReview(form: FormData): Promise<SearchReviewA
       const tasks = await lockReviewTasks(tx, id);
       const review = await lockReview(tx, id);
       if (!isActiveReviewStatus(review.status)) throw new ReviewValidationError("This review is already closed");
-      for (const task of tasks) if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Search review dismissed", undefined, tx);
+      for (const task of tasks) if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, DISMISSED_REVIEW, undefined, tx);
       await tx.update(searchReviews).set({ status: "dismissed", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
       await emitOwnerEvent(tx, "search_review_dismissed", { review_id: id }, "Dismissed a search review.");
     });

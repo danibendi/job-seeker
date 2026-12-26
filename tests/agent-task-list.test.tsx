@@ -45,6 +45,12 @@ describe('partial task UI temporary browser fixture', () => {
       scheduledFor: null, externalRef: null, lastError: 'Cancelled', dedupeKey: 'fixture-cancelled', payload: {} } as AgentTaskRecord;
     const ordinary = renderToStaticMarkup(<AgentTaskList tasks={[base]} timeZone="Europe/Prague" />);
     expect(ordinary).toContain('Retry');
+    // What the person stopped themselves is no failure; a task stopped for another reason still shows it as one.
+    const reason = (lastError: string, status = 'cancelled') => renderToStaticMarkup(<AgentTaskList tasks={[{ ...base, status, lastError } as AgentTaskRecord]} timeZone="Europe/Prague" />).match(/<p class="([^"]*)">([^<]*(?:Cancelled|dismissed|closed|LinkedIn)[^<]*)<\/p>/)?.slice(1);
+    for (const own of ['Cancelled from Job Seeker', 'Cancelled', 'Cancelled the LinkedIn sign-in']) expect(reason(own)).toEqual(['small muted', 'Cancelled by you']);
+    expect(reason('Search review dismissed')).toEqual(['small muted', 'Search review dismissed']);
+    expect(reason('The LinkedIn sign-in window closed')).toEqual(['error small', 'The LinkedIn sign-in window closed']);
+    expect(reason('Cancelled', 'failed')).toEqual(['error small', 'Cancelled']);
 
     const recovery = { schemaVersion: 1, kind: 'linkedin_browser_receipt_recovery', action: 'supersede',
       planHash: 'a'.repeat(64), receiptHash: '', supersedeReason: 'Superseded by approved Prague-filtered discovery', receipt };

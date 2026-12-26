@@ -12,6 +12,7 @@ import { assignableExecutors, selectableExecutors, supportedExecutor, type Worke
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
+import { ownerCancelNote } from "@/lib/owner-cancel";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -135,6 +136,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
     const runSummary = workerRunSummary(task);
+    // The person's own choice is not a failure (DEV-263).
+    const ownerCancel = ownerCancelNote(task);
     const pillTone = task.status === "failed" ? "bad" : interrupted || partial ? "warn" : task.status === "succeeded" ? "good" : "outline";
     const pillLabel = interrupted ? "Interrupted" : partial ? "Partial" : humanize(task.status);
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
@@ -149,7 +152,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       {requestDismissed && <p className="small muted">Request dismissed</p>}
       {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}
       {message && <p className="small">{message}</p>}
-      {task.lastError && <p className="error small"><PlaceText text={task.lastError} /></p>}
+      {ownerCancel ? <p className="small muted">{ownerCancel}</p> : task.lastError && <p className="error small"><PlaceText text={task.lastError} /></p>}
       {children.length > 0 && <div className="small">{evaluationsPending(children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length)} · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}
       {partial && <div className="notice warn small"><strong>{hasIncompleteLinkedinCoverage(task) ? "LinkedIn coverage is incomplete." : "Search coverage is incomplete."}</strong>{coverage.map((line) => <div key={line}>{line}</div>)}</div>}
       {summary && <Markdown className="reader small" content={summary} />}

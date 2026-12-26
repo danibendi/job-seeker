@@ -8,6 +8,7 @@ import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
 import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
 import { linkedinCardShown, linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
+import { CANCELLED_SIGNIN } from "@/lib/owner-cancel";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -139,7 +140,7 @@ export async function cancelLinkedinSignin(taskId: string, now = new Date()) {
   return getDb().transaction(async (tx) => {
     const { task, current } = await lockSession(tx, taskId);
     if (!current || !task) return false;
-    if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Cancelled the LinkedIn sign-in", now, tx);
+    if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, CANCELLED_SIGNIN, now, tx);
     await endLinkedinSignin(tx, task.id, "cancelled", now);
     await tx.insert(activityLog).values({ actor: "owner", type: "linkedin_signin_cancelled", payload: { task_id: task.id }, message: "Cancelled the LinkedIn sign-in." });
     return true;
