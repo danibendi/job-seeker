@@ -284,7 +284,7 @@ export async function isAssistantResumable() {
 export async function getTodayData() {
   if (!hasDatabase()) return {
     jobs: [], applyPrompts: [], tailorings: [], interviews: [], followUps: [], failedRequests: [], pendingRequests: 0, recentFailure: null,
-    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0, movedToClosed: 0 }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
+    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0, movedToClosed: { posting_closed: 0, not_seen_open: 0 } }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
     assistantStatus: defaultAssistantStatus(),
   };
   const db = getDb();
@@ -319,7 +319,10 @@ export async function getTodayData() {
       .orderBy(desc(jobPostingOpens.openedAt)).limit(5),
     // Roles a posting check moved in the past 7 days that are still in Closed for it (the rule of isPostingMoved),
     // so the number matches the rows from those 7 days that Pipeline's Closed marks; one brought back or decided since no longer counts.
-    db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - 7 * 86_400_000)))),
+    db.select({
+      posting_closed: sql<number>`(count(*) filter (where ${jobs.postingMovedReason} = 'posting_closed'))::int`,
+      not_seen_open: sql<number>`(count(*) filter (where ${jobs.postingMovedReason} = 'not_seen_open'))::int`,
+    }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - 7 * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
@@ -347,7 +350,7 @@ export async function getTodayData() {
       interviewing: interviewCount[0]?.count ?? 0,
       review: reviewCount[0]?.count ?? 0,
       hidden: Math.max(0, (totalCount[0]?.count ?? 0) - (reviewCount[0]?.count ?? 0)),
-      movedToClosed: movedToClosed[0]?.count ?? 0,
+      movedToClosed: movedToClosed[0] ?? { posting_closed: 0, not_seen_open: 0 },
     },
   };
 }

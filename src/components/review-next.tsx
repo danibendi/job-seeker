@@ -7,7 +7,9 @@ import { PassReasonSheet, REASON_LABELS, type FeedbackReason, type Verdict } fro
 import { Score } from "@/components/score";
 import { Button } from "@/components/ui/button";
 import { addFeedback, undoDecision } from "@/lib/actions";
+import { movedToClosedReason } from "@/lib/posting-status";
 import type { DecisionResult, ReviewReason } from "@/lib/review";
+import type { PostingMoveReason } from "@/db/schema";
 
 export type ReviewRow = {
   id: string;
@@ -34,7 +36,8 @@ const NOTICE_LINK = { display: "block", padding: "4px 0" } as const;
  * Review next on Home: decide each role with one tap. A decided row shrinks to the role's title and
  * its outcome, with Undo, until Home reloads, and the next role joins so the list keeps `size` roles to decide.
  */
-export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; movedToClosed?: number; assistantLabel: string }) {
+export function ReviewNext({ rows, size, total, hidden, movedToClosed, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; movedToClosed: Record<PostingMoveReason, number>; assistantLabel: string }) {
+  const closedCount = movedToClosed.posting_closed + movedToClosed.not_seen_open;
   const [order, setOrder] = useState<string[]>([]);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -170,7 +173,7 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
     </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
     {/* Each notice is one link over its whole line, so a tap on the number or the words works too. */}
     {hidden > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=sourced&min=0" style={NOTICE_LINK}>{hidden} low-fit {hidden === 1 ? "role" : "roles"} hidden · <span className="link">show</span></Link></p>}
-    {movedToClosed > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=closed" style={NOTICE_LINK}>{movedToClosed} {movedToClosed === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <span className="link">show</span></Link></p>}
+    {closedCount > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=closed" style={NOTICE_LINK}>{closedCount} {closedCount === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <span className="link">show</span><span style={{ display: "block" }}>{movedToClosedReason(movedToClosed)}</span></Link></p>}
 
     <PassReasonSheet
       pass={reasonFor ? { jobId: reasonFor.row.id, feedbackId: reasonFor.receipt.feedbackId ?? "", title: reasonFor.row.title } : null}
