@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Check, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { answerApplyPrompt, undoDecision } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 import type { DecisionResult } from "@/lib/review";
 
 /** `openedAt` identifies the opening the question is about: Not yet hides only that one. */
@@ -55,6 +56,8 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
       form.set("jobId", id);
       form.set("answer", choice);
       form.set("openedAt", prompt.openedAt);
+      // A tap raises no submit event, so start the wake that lets the action's page update land (DEV-140).
+      wakeAfterSubmit();
       const receipt = await answerApplyPrompt(form);
       setOrder(shown);
       if (choice === "applied") {
@@ -79,6 +82,7 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
     try {
       const form = new FormData();
       form.set("receipt", entry.receipt.token);
+      wakeAfterSubmit();
       await undoDecision(form);
       setFlag<Applied>(setApplied, id, undefined);
     } catch {

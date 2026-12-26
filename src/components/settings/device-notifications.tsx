@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Bell, BellOff, Share, Smartphone, SquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getPushDeviceState, registerPushDevice, removePushDevice, sendTestPush, setPushDeviceScope } from "@/lib/notification-actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 type Scope = "all" | "problems";
 type State =
@@ -99,6 +100,9 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
       }
       subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       const json = subscription.toJSON();
+      // The first device switches four kinds on and the page is refreshed to show them. A tap raises no submit event,
+      // so start the wake that lets that update land (DEV-140); here, not at the tap, because the permission prompt can wait long.
+      wakeAfterSubmit();
       const result = await registerPushDevice({ endpoint: subscription.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" });
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       setState({ kind: "on", endpoint: subscription.endpoint, scope: result.scope === "problems" ? "problems" : "all" });

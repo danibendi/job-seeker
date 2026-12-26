@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { cancelLinkedinConnect, connectLinkedin } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 const FOLLOW_UP_MS = [1_000, 3_000, 7_000];
 
@@ -14,6 +15,9 @@ const FOLLOW_UP_MS = [1_000, 3_000, 7_000];
  * (seen on about one press in four over HTTP/2), and only its next update shows it. A card that is
  * waiting for a sign-in refreshes itself on a timer, but a signed-out one does not, so without these
  * follow-ups it stayed on its old state until the page was reloaded.
+ *
+ * That is the DEV-140 stall, so each button also starts the wake (src/lib/router-wake.ts) before its
+ * action: a tap raises no submit event to start it. The follow-ups stay as a second line of defence.
  */
 function useRefreshAfterAction() {
   const router = useRouter();
@@ -82,6 +86,7 @@ export function LinkedinStartButton({ label, className }: { label: string; class
       setPending(true);
       let held = false;
       try {
+        wakeAfterSubmit();
         const result = await connectLinkedin();
         if (result.error) setError(result.error);
         else { refresh(); holdAfterSuccess(); held = true; }
@@ -105,6 +110,7 @@ export function LinkedinCancelButton({ taskId }: { taskId: string }) {
       setPending(true);
       let held = false;
       try {
+        wakeAfterSubmit();
         await cancelLinkedinConnect(taskId);
         refresh();
         holdAfterSuccess();

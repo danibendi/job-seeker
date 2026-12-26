@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, Minus } from "lucide-react";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 import { PassReasonSheet, REASON_LABELS, type FeedbackReason, type Verdict } from "@/components/feedback-sheet";
 import { Score } from "@/components/score";
 import { Button } from "@/components/ui/button";
@@ -89,6 +90,8 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed, assistant
       const form = new FormData();
       form.set("jobId", row.id);
       form.set("verdict", verdict);
+      // A tap raises no submit event, so start the wake that lets the action's page update land (DEV-140).
+      wakeAfterSubmit();
       const receipt = await addFeedback(form);
       if (!receipt) throw new Error("Already reviewed");
       setOrder(shown);
@@ -110,6 +113,7 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed, assistant
     try {
       const form = new FormData();
       form.set("receipt", decision.receipt.token);
+      wakeAfterSubmit();
       await undoDecision(form);
       snapshots.current.set(id, decision.row);
       setRestored((current) => new Set(current).add(id));
