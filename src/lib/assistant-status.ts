@@ -138,6 +138,19 @@ export function interruptedRequestIdsFor(
   return result;
 }
 
+/**
+ * Requests read just before their tasks, not in one snapshot: a worker can take a task between the
+ * two reads. A request read as open whose task a worker holds now is in progress.
+ */
+export function requestsWithTakenTasks<T extends { id: string; status: string }>(
+  requests: readonly T[],
+  tasks: ReadonlyArray<{ requestId: string | null; status: string; leaseExpiresAt: Date | null }>,
+  now = new Date(),
+): T[] {
+  const taken = new Set(tasks.filter((task) => task.status === "running" && !isInterruptedTask(task, now)).map((task) => task.requestId));
+  return requests.map((request) => request.status === "open" && taken.has(request.id) ? { ...request, status: "in_progress" } : request);
+}
+
 function safeTimeZone(timeZone: string) {
   return isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
 }

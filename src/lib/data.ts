@@ -34,6 +34,7 @@ import {
   computeAssistantStatus,
   getMostRecentElapsedDueOccurrence,
   interruptedRequestIdsFor,
+  requestsWithTakenTasks,
   isInterruptedTask,
   taskWaitReason,
   workerSeenSinceQueued,
@@ -394,7 +395,7 @@ export async function getJobDetail(id: string) {
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
   const requestWaitReasons = requestWaitReasonsFor(requestTasks, taskWaits({ assistantLabel: assistantStatus.assistantLabel, workerPauses, workerContacts, now }));
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, requestWaitReasons, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: requestsWithTakenTasks(jobRequests, requestTasks, now), assistantStatus, interruptedRequestIds, requestWaitReasons, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests: requestsWithTakenTasks(tailoringRequests, requestTasks, now) };
 }
 
 export async function getInterviewCandidateJobs() {
@@ -432,7 +433,7 @@ export async function getInterviewDetail(id: string) {
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(interviewRequests, requestTasks, now);
   const requestWaitReasons = requestWaitReasonsFor(requestTasks, taskWaits({ assistantLabel: assistantStatus.assistantLabel, workerPauses, workerContacts, now }));
-  return { ...rows[0], interviewers: people, briefs, requests: interviewRequests, assistantStatus, interruptedRequestIds, requestWaitReasons };
+  return { ...rows[0], interviewers: people, briefs, requests: requestsWithTakenTasks(interviewRequests, requestTasks, now), assistantStatus, interruptedRequestIds, requestWaitReasons };
 }
 
 /** A role's CV: the copy saved with a proposal, for the review and the finished CV. */
