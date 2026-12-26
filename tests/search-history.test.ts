@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_EVALUATIONS, formatSearchWhen, searchListLength, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
+import { NO_EVALUATIONS, formatSearchWhen, searchListLength, searchOutcome, usualSearchMinutes, type SearchRowTask } from "../src/lib/search-history";
 
 const now = new Date("2026-11-29T15:00:00Z");
 const task = (overrides: Partial<SearchRowTask> = {}): SearchRowTask => ({
@@ -7,6 +7,20 @@ const task = (overrides: Partial<SearchRowTask> = {}): SearchRowTask => ({
 });
 
 describe("Activity search rows", () => {
+  it("says how long a running search has taken and what is usual", () => {
+    const running = (startedAt: string) => task({ status: "running", startedAt: new Date(startedAt), leaseExpiresAt: new Date("2026-11-29T15:05:00Z") });
+    expect(searchOutcome(running("2026-11-29T14:56:40Z"), NO_EVALUATIONS, null, now, 5).label).toBe("Searching · 3 min, usually about 5");
+    expect(searchOutcome(running("2026-11-29T14:59:30Z"), NO_EVALUATIONS, null, now, 5).label).toBe("Searching · usually about 5 min");
+    expect(searchOutcome(running("2026-11-29T14:56:40Z"), NO_EVALUATIONS, null, now).label).toBe("Searching · 3 min");
+    expect(searchOutcome(running("2026-11-29T14:59:30Z"), NO_EVALUATIONS, null, now).label).toBe("Searching");
+
+    const run = (minutes: number, status = "succeeded") => ({ status, startedAt: now, completedAt: new Date(now.getTime() + minutes * 60_000) });
+    expect(usualSearchMinutes([run(4), run(1, "failed"), run(60), run(6)])).toBe(6);
+    expect(usualSearchMinutes([run(4), run(6), run(1, "cancelled")])).toBeNull();
+    // Only the latest five count.
+    expect(usualSearchMinutes([run(4), run(4), run(4), run(9), run(9), run(9), run(9)])).toBe(4);
+  });
+
   it("describes each search in plain words, folding in its LinkedIn evaluations", () => {
     expect(searchOutcome(task(), { total: 5, active: 0, succeeded: 5 }, null, now)).toMatchObject({ kind: "done", label: "Done · 5 roles checked" });
     expect(searchOutcome(task(), { total: 1, active: 0, succeeded: 1 }, null, now).label).toBe("Done · 1 role checked");

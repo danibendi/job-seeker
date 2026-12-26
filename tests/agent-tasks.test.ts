@@ -12,7 +12,7 @@ import {
 } from "../src/lib/agent-task-contract";
 import type { SearchSchedule } from "../src/lib/settings";
 import { assertSearchSourcesConfigured, getAgentExecutionSettings, isPartialSearchResult, legacyRequestTask, updateAgentExecutionSettings, type AgentTaskTransaction } from "../src/lib/agent-tasks";
-import { assertSearchExecutorSources } from "../src/lib/executor-options";
+import { SearchRefusedError, assertSearchExecutorSources } from "../src/lib/executor-options";
 import {
   LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS,
   LINKEDIN_DAILY_LOOKBACK_SECONDS,
@@ -42,6 +42,9 @@ describe("agent task contract", () => {
     await expect(updateAgentExecutionSettings({ searchExecutor: "api", searchSources: [] }, tx)).resolves.toMatchObject({ searchExecutor: "api", searchSources: [] });
     expect(inserted).toMatchObject({ searchExecutor: "api", searchSources: [] });
     expect(() => assertSearchSourcesConfigured([])).toThrow(/at least one search source/i);
+    // Search now shows these refusals word for word, so each must be recognisable as one.
+    expect(() => assertSearchSourcesConfigured([])).toThrow(SearchRefusedError);
+    expect(() => assertSearchExecutorSources("api", ["linkedin"])).toThrow(SearchRefusedError);
     expect(() => assertSearchSourcesConfigured(["public"])).not.toThrow();
     // The direct model API cannot read sites or record Watchlist decisions.
     expect(() => assertSearchExecutorSources("api", ["public", "watchlist"])).toThrow(/cannot check Watchlist sites/);
@@ -145,7 +148,7 @@ describe("retrying a request from before tasks", () => {
 
   it("queues nothing for the direct API when no source is selected, and agrees with its worker on every list", async () => {
     vi.stubEnv("COMPASS_SELECTABLE_EXECUTORS", "api,hermes");
-    expect(legacyRequestTask(search, await executionWith([]), "candidate-1")).toEqual({ refusal: "Enable at least one search source before starting a search" });
+    expect(legacyRequestTask(search, await executionWith([]), "candidate-1")).toEqual({ refusal: "Enable at least one search source in Operator → Setup first" });
     // The worker (scripts/compass_worker/api.py) runs a list whose set is exactly {"public"}.
     for (const sources of [[], ["public"], ["public", "public"], ["linkedin"], ["watchlist"], ["public", "linkedin"], ["public", "watchlist"], ["public", "other"], ["other"]]) {
       const workerRuns = sources.length > 0 && sources.every((source) => source === "public");

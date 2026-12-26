@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { resumeAssistant } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 import { Button } from "@/components/ui/button";
 
 /** Resume on Activity's status row after a usage limit: lifts the pause and reruns the held work. */
@@ -13,6 +14,7 @@ export function ResumeAssistant({ assistantLabel }: { assistantLabel: string }) 
       setError("");
       setPending(true);
       try {
+        wakeAfterSubmit();
         await resumeAssistant();
         // A full reload shows the new status and requeued search even when a
         // client refresh would be cancelled by a concurrent one (DEV-140).

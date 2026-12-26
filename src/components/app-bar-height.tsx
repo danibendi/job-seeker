@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 
 // The page's scroll offset for in-page links (globals.css, html scroll-padding-top) reads this
 // property, so a jumped-to element lands below the sticky app bar even when the bar grows taller
-// than its standard --appbar-h, for example when Search now shows an error inside it.
+// than its standard --appbar-h, for example when large text wraps its actions.
 export const APPBAR_MEASURED_PROPERTY = "--appbar-measured";
 
 type Root = { style: { setProperty(name: string, value: string): void; removeProperty(name: string): unknown } };

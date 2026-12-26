@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Bot, ChevronRight } from "lucide-react";
+import { PlaceText } from "@/components/place-text";
 import type { AssistantStatus } from "@/lib/assistant-status";
 
 export function AssistantStatusRow({
@@ -10,6 +11,7 @@ export function AssistantStatusRow({
   action,
 }: {
   status: AssistantStatus;
+  /** Makes the row a link to here, or to the step the assistant waits for the owner to do. */
   href?: string;
   variant?: "home" | "activity";
   /** A button at the end of the row, such as Resume; only used on a row without a link. */
@@ -24,7 +26,8 @@ export function AssistantStatusRow({
       {status.meta && <span className="meta">{action
         // Beside a button the row is narrow: wrap between the parts, not inside them.
         ? status.meta.split(" · ").map((part, index) => <span key={index}>{index > 0 && " · "}<span className="nw">{part}</span></span>)
-        : status.meta}</span>}
+        // The whole row is a link on Home, so only Activity's row links the screen it names.
+        : href ? status.meta : <PlaceText text={status.meta} />}</span>}
     </span>
   </>;
 
@@ -32,7 +35,7 @@ export function AssistantStatusRow({
     <div className={`card status-card${variant === "activity" ? " act" : ""}`}>
       <div className="list">
         {href ? (
-          <Link className="row interactive" href={href}>
+          <Link className="row interactive" href={status.ownerStepHref ?? href}>
             {content}
             <ChevronRight className="chev" aria-hidden />
           </Link>

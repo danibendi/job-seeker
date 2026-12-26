@@ -39,6 +39,7 @@ import {
   type SearchExecutionSnapshot,
 } from "@/lib/agent-task-contract";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
+import { CANCELLED_BY_ASSISTANT } from "@/lib/owner-cancel";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
@@ -60,7 +61,7 @@ import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } fro
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
-import { assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
+import { SETUP_PLACE, SearchRefusedError, assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
 
 type Database = ReturnType<typeof getDb>;
 export type AgentTaskTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -309,10 +310,10 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
   });
 }
 
-const NO_SEARCH_SOURCE = "Enable at least one search source before starting a search";
+const NO_SEARCH_SOURCE = `Enable at least one search source in ${SETUP_PLACE} first`;
 
 export function assertSearchSourcesConfigured(sources: readonly string[]) {
-  if (!sources.length) throw new Error(NO_SEARCH_SOURCE);
+  if (!sources.length) throw new SearchRefusedError(NO_SEARCH_SOURCE);
 }
 
 /**
@@ -710,6 +711,11 @@ function activeGrantWhere(taskId: string, grant: AgentTaskGrant, now: Date) {
 export async function renewAgentTaskLease(taskId: string, grant: AgentTaskGrant, leaseSeconds = 300, now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     normalizeInteger(leaseSeconds, "leaseSeconds", 1, 86_400);
+    // Lock first, then check on the database clock: a renewal that waited behind a completion
+    // refused for its expired lease would otherwise revive that lease with its earlier time.
+    const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
+    if (!current) throw new Error("Task claim is invalid or expired");
+    await assertLeaseStillLive(store, current);
     const [updated] = await store.update(agentTasks).set({ leaseExpiresAt: new Date(now.getTime() + leaseSeconds * 1_000), updatedAt: now }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
     return publicTask(updated);
@@ -732,7 +738,8 @@ function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint 
   return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
-function requestResponse(result: AgentTaskResult) {
+/** What a finished task answered, in the text its request shows as the answer. */
+export function requestResponse(result: AgentTaskResult) {
   for (const key of ["responseMd", "summaryMd", "response", "summary"] as const) {
     if (typeof result[key] === "string" && result[key].trim()) return result[key];
   }
@@ -791,7 +798,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     if (current.kind === "linkedin_signin") {
       const connection = await readLinkedinConnection(store);
       if (connection?.signinTaskId !== current.id || connection.signinOutcome === null) {
-        return { task: await failAgentTask(taskId, grant, "The worker finished without reporting the LinkedIn sign-in.", { retryable: false, now }, store), replayed: false };
+        const task = await failAgentTask(taskId, grant, "The worker finished without reporting the LinkedIn sign-in.", { retryable: false, now }, store);
+        await assertLeaseStillLive(store, current);
+        return { task, replayed: false };
       }
     }
     if (current.kind === "search_review") await assertSearchReviewTaskDelivered(current, store);
@@ -804,7 +813,11 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       tailoring = cvTailoringOutcome(current.checkpoint);
       // A run that ends without saving has produced nothing the owner can review.
       // Record it as a failed attempt now rather than leaving the lease to expire.
-      if (!tailoring) return { task: await failAgentTask(taskId, grant, "The assistant finished without saving CV changes.", { retryable: true, now }, store), replayed: false };
+      if (!tailoring) {
+        const task = await failAgentTask(taskId, grant, "The assistant finished without saving CV changes.", { retryable: true, now }, store);
+        await assertLeaseStillLive(store, current);
+        return { task, replayed: false };
+      }
       storedResult = { ...result, cv_tailoring: tailoring };
     }
     if (current.kind === "search") {
@@ -864,8 +877,23 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     );
     if (!continuing && updated.kind === "search" && updated.requestId) await queueSearchNotification(store, updated.requestId, now);
     if (updated.kind === "question" && updated.requestId) await queueAnswerNotification(store, updated.requestId);
+    await assertLeaseStillLive(store, current);
     return { task: publicTask(updated), replayed: false };
   });
+}
+
+/**
+ * Any step of a completion can wait on a row lock (a Watchlist site, the search policy, the
+ * request), while its updates compare the lease with the time read on entry. So the last step
+ * before a completion returns, after its last write, checks the lease once more on the database
+ * clock: an attempt whose lease ran out meanwhile completes nothing, as the error rolls the
+ * transaction back. The task row is locked from the first read, so its lease cannot have moved.
+ */
+async function assertLeaseStillLive(store: AgentTaskTransaction, current: { id: string; leaseExpiresAt: Date | null }) {
+  const leaseExpiresAt = current.leaseExpiresAt?.toISOString() ?? null;
+  const [lease] = await store.select({ live: sql<boolean>`coalesce(${leaseExpiresAt}::timestamptz > clock_timestamp(), false)` })
+    .from(agentTasks).where(eq(agentTasks.id, current.id));
+  if (!lease?.live) throw new Error("Task claim is invalid or expired");
 }
 
 function jsonRecord(value: unknown): Record<string, unknown> {
@@ -1193,7 +1221,7 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
   });
 }
 
-export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
+export async function cancelAgentTask(taskId: string, reason = CANCELLED_BY_ASSISTANT, now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt })
       .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1).for("update");
@@ -1204,6 +1232,8 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
     if (before) await cancelSigninCleanup(store, before, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
+    // The job seeker's timeline leaves out task bookkeeping, but it says a search was queued, so it also says it was stopped.
+    if (updated.kind === "search") await store.insert(activityLog).values({ actor: "owner", type: "search_cancelled", payload: { task_id: updated.id }, message: "Cancelled a job search." });
     return publicTask(updated);
   });
 }

@@ -6,8 +6,9 @@ import { getDb, hasDatabase } from "@/db";
 import { activityLog, agentTasks, agentWorkerContacts, linkedinConnection, linkedinSearchPages } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
-import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
-import { linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
+import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, readLinkedinConnectionTask, signinWindowSeconds } from "@/lib/linkedin-connection-store";
+import { linkedinCardShown, linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
+import { CANCELLED_SIGNIN } from "@/lib/owner-cancel";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 
@@ -51,11 +52,10 @@ async function settleStaleSignin(tx: Tx, now: Date) {
 
 export type LinkedinCard = { state: LinkedinCardState; assistantLabel: string };
 
-/** The Settings card's state. Returns null while LinkedIn is not a search source. */
+/** The Settings card's state. Returns null while LinkedIn is not a search source and no sign-in is open. */
 export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | null> {
   if (!hasDatabase()) return null;
   const execution = await getAgentExecutionSettings();
-  if (!execution.searchSources.includes("linkedin")) return null;
   await eraseExpiredSigninLink(getDb());
   return getDb().transaction(async (tx) => {
     await settleStaleSignin(tx, now);
@@ -63,15 +63,10 @@ export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | 
       getWorkspace(tx),
       tx.select({ at: sql<Date | null>`max(${linkedinSearchPages.createdAt})`.mapWith(linkedinSearchPages.createdAt) }).from(linkedinSearchPages),
     ]);
-    // The connection and its task in one statement, so a finish committed in
-    // between cannot leave an old link beside a still-running task.
-    const [joined] = await tx.select({ row: linkedinConnection, taskId: agentTasks.id, taskStatus: agentTasks.status, taskLease: agentTasks.leaseExpiresAt })
-      .from(linkedinConnection).leftJoin(agentTasks, eq(agentTasks.id, linkedinConnection.signinTaskId))
-      .where(eq(linkedinConnection.id, WORKSPACE_ID)).limit(1);
-    const row = joined?.row ?? null;
-    const task = joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease } : null;
+    const { row, task } = await readLinkedinConnectionTask(tx);
     // Decide visibility at the end of the reads, not when the request began.
-    return { state: linkedinCardState({ row, task, lastReadAt: read?.at ?? null, now: new Date() }), assistantLabel: workspace.assistantLabel };
+    const state = linkedinCardState({ row, task, lastReadAt: read?.at ?? null, now: new Date() });
+    return linkedinCardShown(state, execution.searchSources.includes("linkedin")) ? { state, assistantLabel: workspace.assistantLabel } : null;
   });
 }
 
@@ -139,7 +134,7 @@ export async function cancelLinkedinSignin(taskId: string, now = new Date()) {
   return getDb().transaction(async (tx) => {
     const { task, current } = await lockSession(tx, taskId);
     if (!current || !task) return false;
-    if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Cancelled the LinkedIn sign-in", now, tx);
+    if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, CANCELLED_SIGNIN, now, tx);
     await endLinkedinSignin(tx, task.id, "cancelled", now);
     await tx.insert(activityLog).values({ actor: "owner", type: "linkedin_signin_cancelled", payload: { task_id: task.id }, message: "Cancelled the LinkedIn sign-in." });
     return true;

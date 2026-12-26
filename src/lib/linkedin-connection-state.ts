@@ -1,5 +1,6 @@
 // Pure rules for the owner's LinkedIn connection. The database code lives in
 // linkedin-connection.ts; everything here is deterministic and unit-tested.
+import { LINKEDIN_PLACE } from "./executor-options";
 
 export const LINKEDIN_CONNECTION_STATUSES = ["not_connected", "connected", "signed_out"] as const;
 export type LinkedinConnectionStatus = (typeof LINKEDIN_CONNECTION_STATUSES)[number];
@@ -117,6 +118,11 @@ export function linkedinCardState(input: { row: LinkedinConnectionRow | null; ta
   return { kind: "not_connected", attemptFailed };
 }
 
+/** Settings shows the card while LinkedIn is a search source, and until an open sign-in ends when it no longer is. */
+export function linkedinCardShown(state: LinkedinCardState, isSource: boolean) {
+  return isSource || state.kind === "opening" || state.kind === "ready" || (state.kind === "window_closed" && state.settling === true);
+}
+
 /** Whether a sign-in session should be ended now, and why. */
 export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: SigninTaskRef | null, now: Date): LinkedinSigninOutcome | null {
   if (!row?.signinTaskId || row.signinOutcome !== null) return null;
@@ -164,8 +170,8 @@ export type LinkedinSkipReason = "signed_out" | "not_connected";
 /** What the owner is told when a search is cancelled because LinkedIn was its only source and could not be read. */
 export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
   return skipped === "signed_out"
-    ? "Skipped: LinkedIn signed you out. Sign in again in Settings → Search."
-    : "Skipped: LinkedIn is not connected. Connect it in Settings → Search.";
+    ? `Skipped: LinkedIn signed you out. Sign in again in ${LINKEDIN_PLACE}.`
+    : `Skipped: LinkedIn is not connected. Connect it in ${LINKEDIN_PLACE}.`;
 }
 
 /**

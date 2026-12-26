@@ -1,4 +1,4 @@
-import { calendarDayDiff, getNextScheduledSearch, resolveScheduledInstant, shiftIsoDate } from "./assistant-status";
+import { calendarDayDiff, getNextScheduledSearch, isInterruptedTask, resolveScheduledInstant, shiftIsoDate } from "./assistant-status";
 import { daysAgo, formatTime, formatWeekday } from "./format";
 import type { SearchSchedule } from "./settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
@@ -62,7 +62,9 @@ export function nextSearchLabel(schedule: SearchSchedule, now: Date, timeZone: s
 
 /**
  * When a site checked successfully at `lastGood` is checked next: the first
- * scheduled search on or after its due date, or the due date itself without a schedule.
+ * scheduled search on or after its due date. Without a schedule only a search
+ * checks it, so a later due date reads "at a search from tomorrow": a bare
+ * "tomorrow" left a tester unsure whether a check would happen without one.
  */
 export function nextCheckLabel(lastGood: Date, cadence: WatchlistCadence, schedule: SearchSchedule, now: Date, timeZone: string) {
   const tz = zone(timeZone);
@@ -70,7 +72,7 @@ export function nextCheckLabel(lastGood: Date, cadence: WatchlistCadence, schedu
   const dueStart = resolveScheduledInstant(dueDate, "00:00", tz);
   if (dueStart.getTime() <= now.getTime()) return nextSearchLabel(schedule, now, tz);
   const next = getNextScheduledSearch(schedule, tz, new Date(dueStart.getTime() - 1));
-  return next ? relativeDay(next.dueAt, now, tz) : relativeLocalDate(dueDate, now, tz);
+  return next ? relativeDay(next.dueAt, now, tz) : `at a search from ${relativeLocalDate(dueDate, now, tz)}`;
 }
 
 export type WatchlistCheckView = {
@@ -85,6 +87,27 @@ export type WatchlistCheckView = {
   error: string | null;
   noteMd: string | null;
 };
+
+/** What a search that reads Watchlist sites is doing now: at work, waiting to start, or nothing to wait for. */
+export type WatchlistSearchState = "running" | "queued" | null;
+
+/**
+ * `searches` are the unfinished searches that read Watchlist sites. Only one a worker is at work on
+ * counts as running. One that waits to start, or whose worker stopped before finishing, is queued, the
+ * word Home and Activity use for it. One on hold does not carry on by itself, so it counts for nothing.
+ */
+export function watchlistSearchState(searches: ReadonlyArray<{ status: string; leaseExpiresAt: Date | null }>, now = new Date()): WatchlistSearchState {
+  if (searches.some((task) => task.status === "running" && !isInterruptedTask(task, now))) return "running";
+  if (searches.some((task) => task.status === "queued" || task.status === "running")) return "queued";
+  return null;
+}
+
+/** When the roles still to look at get looked at: by the search at work, by the one waiting to start, or by the next one. */
+function pendingWait(search: WatchlistSearchState, assistantLabel: string, nextSearch: string) {
+  if (search === "running") return `${assistantLabel} is searching now`;
+  if (search === "queued") return "search queued";
+  return `${assistantLabel} continues ${nextSearch}`;
+}
 
 export type WatchlistRowInput = {
   cadence: WatchlistCadence;
@@ -103,6 +126,8 @@ export type WatchlistRowInput = {
   pending: number;
   linkedIn: boolean;
   enabled: boolean;
+  /** What a search that reads Watchlist sites is doing now (see watchlistSearchState). */
+  search: WatchlistSearchState;
   assistantLabel: string;
   schedule: SearchSchedule;
   timeZone: string;
@@ -139,9 +164,9 @@ function checkedWhen(check: WatchlistCheckView, now: Date, timeZone: string) {
 
 function coverageText(check: WatchlistCheckView | null, assistantLabel: string) {
   if (!check) return null;
-  // A list read only in part is not called a full list, and says what was missed.
+  // Only a list read whole says "Read in full" (a statement: "Full list of …" was tapped as a link); one read in part says what was missed.
   if (check.method === "full_list") return check.complete
-    ? `Full list of ${plural(check.openCount ?? 0, "open role")}`
+    ? `Read in full · ${plural(check.openCount ?? 0, "open role")}`
     : `${plural(check.openCount ?? 0, "open role")} read${check.error ? ` · ${check.error}` : ""}`;
   return `Read by ${assistantLabel} · may miss roles`;
 }
@@ -154,13 +179,14 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
     if (input.linkedIn && !input.legacy.checkedAt) return { kind: "legacy", meta: "skipped · LinkedIn has its own search", findingsMd: null, emptyText: "Searches skip LinkedIn links here: LinkedIn has its own search." };
     return {
       kind: "legacy",
-      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : "not checked yet",
+      // A site just added is checked by the next search, not from its row; "not checked yet" sent a tester looking for a way to check it.
+      meta: input.legacy.checkedAt ? `checked ${daysAgo(input.legacy.checkedAt, now)}` : input.enabled ? "waits for the next search" : "not checked yet",
       findingsMd: input.legacy.findingsMd,
     };
   }
 
   const pending = input.pending > 0
-    ? `${input.pending} still to look at${input.enabled ? ` · ${assistantLabel} continues ${nextSearchLabel(input.schedule, now, timeZone)}` : ""}`
+    ? `${input.pending} still to look at${input.enabled ? ` · ${pendingWait(input.search, assistantLabel, nextSearchLabel(input.schedule, now, timeZone))}` : ""}`
     : null;
 
   if (latest.outcome !== "checked") {
@@ -194,8 +220,10 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
   let meta: string;
   let headline: string;
   if (first) {
-    meta = `first check ${day}${savedCount ? ` · ${savedCount} saved` : fresh ? ` · ${fresh} new` : " · nothing open"}`;
-    headline = open === 0 ? (latest.complete || latest.method === "assistant" ? "First check: no open roles" : "First check: no roles could be read")
+    // A list read only in part that yielded no role is not an empty site.
+    const unread = open === 0 && !latest.complete && latest.method !== "assistant";
+    meta = `first check ${day}${savedCount ? ` · ${savedCount} saved` : fresh ? ` · ${fresh} new` : unread ? " · nothing could be read" : " · nothing open"}`;
+    headline = open === 0 ? (unread ? "First check: no roles could be read" : "First check: no open roles")
       : fresh === open ? `First check: all ${open} are new` : `First check: ${fresh} of ${open} are new`;
   } else if (fresh > 0) {
     meta = `checked ${day} · ${fresh} new${savedCount ? `, ${savedCount} saved` : ""}`;

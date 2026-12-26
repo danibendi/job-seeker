@@ -437,15 +437,56 @@ function listText(field: ReviewField, value: unknown): string[] {
   return value.map(String);
 }
 
-/** What the proposal card shows: list fields as kept/added/removed chips, scalars as before → after. */
+export type ReviewTextBlock = { text: string; tone: "keep" | "add" | "drop" };
+
+/** Blank lines at a block's edges would only draw an empty coloured band; lines are compared, and so shown, without trailing white space. */
+function textBlock(lines: string[], tone: ReviewTextBlock["tone"]): ReviewTextBlock[] {
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start].trim()) start += 1;
+  while (end > start && !lines[end - 1].trim()) end -= 1;
+  return start < end ? [{ text: lines.slice(start, end).map((line) => line.trimEnd()).join("\n"), tone }] : [];
+}
+
+/**
+ * A changed free text by lines, like the list chips: the lines both texts start
+ * with and end with stay, the rest of the old text goes and the rest of the new
+ * text is added. Null when no line is kept, so the card shows both texts whole,
+ * and when the texts differ only in spacing (line ends, blank lines, spaces at a
+ * line's end), which would leave a card with nothing marked as going or added.
+ */
+export function describeTextChange(from: string, to: string): ReviewTextBlock[] | null {
+  const before = from.split(/\r?\n/);
+  const after = to.split(/\r?\n/);
+  const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
+  let head = 0;
+  while (head < before.length && head < after.length && same(before[head], after[head])) head += 1;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && same(before[before.length - 1 - tail], after[after.length - 1 - tail])) tail += 1;
+  const keptBefore = textBlock(after.slice(0, head), "keep");
+  const removed = textBlock(before.slice(head, before.length - tail), "drop");
+  const added = textBlock(after.slice(head, after.length - tail), "add");
+  const keptAfter = textBlock(after.slice(after.length - tail), "keep");
+  if ((!keptBefore.length && !keptAfter.length) || (!removed.length && !added.length)) return null;
+  return [...keptBefore, ...removed, ...added, ...keptAfter];
+}
+
+/** What the proposal card shows: list fields as kept/added/removed chips, free text as kept/removed/added lines, scalars as before → after. */
 export function describeReviewChange(change: Pick<ReviewChange, "field" | "current" | "proposed">):
   | { kind: "list"; chips: ReviewChip[] }
   | { kind: "score"; from: number; to: number }
   | { kind: "text"; from: string | null; to: string | null }
+  | { kind: "lines"; blocks: ReviewTextBlock[] }
   | { kind: "switch"; from: string; to: string } {
   const { field } = change;
   if (field === "minimumFitScore") return { kind: "score", from: Number(change.current), to: Number(change.proposed) };
-  if (field === "notesMd") return { kind: "text", from: (change.current as string | null) ?? null, to: (change.proposed as string | null) ?? null };
+  if (field === "notesMd") {
+    const from = (change.current as string | null) ?? null;
+    const to = (change.proposed as string | null) ?? null;
+    // Cleared text keeps the struck old text over "No additional preferences".
+    const blocks = from?.trim() && to?.trim() ? describeTextChange(from, to) : null;
+    return blocks ? { kind: "lines", blocks } : { kind: "text", from, to };
+  }
   if (typeof change.proposed === "boolean") {
     const word = (value: unknown) => field === "remoteEnabled" ? (value ? "Allowed" : "Not allowed") : (value ? "Included" : "Not included");
     return { kind: "switch", from: word(change.current), to: word(change.proposed) };

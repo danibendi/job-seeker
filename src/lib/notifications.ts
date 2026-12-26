@@ -23,6 +23,7 @@ import {
   type NotificationSwitches,
 } from "@/lib/notification-messages";
 import { activityOffersResume } from "@/lib/assistant-status";
+import type { StoredPreferences } from "@/lib/notification-actions";
 import { supportedExecutor } from "@/lib/executor-options";
 import { workerRegistry } from "@/lib/worker-auth";
 import { getWorkspace } from "@/lib/workspace";
@@ -322,6 +323,26 @@ export async function sendTestNotification(endpoint: string, fetcher?: typeof fe
   if (!device) return { ok: false as const, gone: true };
   const outcome = await deliverTo([device], TEST_NOTIFICATION, "test", fetcher);
   return outcome.delivered.length ? { ok: true as const, gone: false } : { ok: false as const, gone: outcome.gone.length > 0 };
+}
+
+/** What the What to send row holds, as the Settings page and the actions that write it report it. */
+export function storedReport(row: typeof notificationPreferences.$inferSelect): StoredPreferences {
+  return { savedAt: row.updatedAt.toISOString(), switches: ALL_NOTIFICATION_SWITCHES.map((key) => (row[key] ? "1" : "0")).join(""), minimumFitScore: row.minimumFitScore, interviewReminderHours: row.interviewReminderHours };
+}
+
+/**
+ * Writes the What to send row and returns it as stored. The database sets the row's time while it
+ * holds the row, always later than the time the row held before. A page shows the newest report of
+ * the row it has seen, and two saves can be stored in the other order than they started: with a time
+ * taken before the write, the save stored last could carry the earlier time and a page would never
+ * show it.
+ */
+export async function writePreferences(store: Store, values: Partial<Omit<typeof notificationPreferences.$inferInsert, "id" | "updatedAt">>) {
+  const [row] = await store.insert(notificationPreferences)
+    .values({ id: WORKSPACE_ID, ...values, updatedAt: sql`clock_timestamp()` })
+    .onConflictDoUpdate({ target: notificationPreferences.id, set: { ...values, updatedAt: sql`greatest(clock_timestamp(), ${notificationPreferences.updatedAt} + interval '1 millisecond')` } })
+    .returning();
+  return row;
 }
 
 export async function otherDeviceCount(store: Store, endpoint: string) {
