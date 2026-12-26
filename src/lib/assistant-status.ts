@@ -25,6 +25,8 @@ export type AssistantStatus = {
    * seeker may lift from Activity. A missing sign-in needs the operator.
    */
   resumable: boolean;
+  /** Where the owner does what the assistant waits for; Home's card opens it instead of Activity. */
+  ownerStepHref?: string;
 };
 
 export type ScheduledOccurrenceInfo = {
@@ -640,6 +642,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
       resumable: false,
+      ...(current.kind === "linkedin_signin" ? { ownerStepHref: "/settings?tab=search#linkedin" } : {}),
     };
   }
 

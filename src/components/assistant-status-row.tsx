@@ -11,6 +11,7 @@ export function AssistantStatusRow({
   action,
 }: {
   status: AssistantStatus;
+  /** Makes the row a link to here, or to the step the assistant waits for the owner to do. */
   href?: string;
   variant?: "home" | "activity";
   /** A button at the end of the row, such as Resume; only used on a row without a link. */
@@ -34,7 +35,7 @@ export function AssistantStatusRow({
     <div className={`card status-card${variant === "activity" ? " act" : ""}`}>
       <div className="list">
         {href ? (
-          <Link className="row interactive" href={href}>
+          <Link className="row interactive" href={status.ownerStepHref ?? href}>
             {content}
             <ChevronRight className="chev" aria-hidden />
           </Link>
