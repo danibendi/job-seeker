@@ -1,0 +1,184 @@
+[
+  {
+    "arguments": {
+      "attempt": 1,
+      "plan_hash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "reason": "source_backoff",
+      "task_id": "synthetic-linkedin-task",
+      "track": "fresh",
+      "trouble": "refused"
+    },
+    "call": "record_linkedin_scan_stop"
+  },
+  {
+    "arguments": {
+      "attempt": 1,
+      "plan_hash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "reason": "authentication_required",
+      "task_id": "synthetic-linkedin-task",
+      "track": "fresh",
+      "trouble": "challenge"
+    },
+    "call": "record_linkedin_scan_stop"
+  },
+  {
+    "arguments": {
+      "attempt": 1,
+      "plan_hash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "reason": "authentication_required",
+      "task_id": "synthetic-linkedin-task",
+      "track": "backfill",
+      "trouble": "challenge"
+    },
+    "call": "record_linkedin_scan_stop"
+  },
+  {
+    "arguments": {
+      "result": {
+        "active_phase": "daily_1d",
+        "block_reason": "authentication_required",
+        "browser_cost": {
+          "browser_usd": null,
+          "measured_total_usd": null,
+          "network_mb": null,
+          "network_usd": null
+        },
+        "browser_usage": {},
+        "collection": {
+          "detail_acknowledgements": 0,
+          "details": 0,
+          "known": 0,
+          "model_calls": 0,
+          "observed": 0,
+          "page_receipts": 0,
+          "pages": 1,
+          "terminal_gap_receipts": 0
+        },
+        "gap_recorded": true,
+        "pace": {
+          "allowance": {
+            "jobPages": 20,
+            "resultPages": 10,
+            "seconds": 300
+          },
+          "browser": {
+            "languages": [
+              "en"
+            ],
+            "timeZone": "Etc/UTC",
+            "window": {
+              "height": 800,
+              "width": 1280
+            }
+          },
+          "browserClosed": true,
+          "browserOpened": true,
+          "connection": {
+            "addressStable": null,
+            "addressTag": null,
+            "country": null,
+            "held": null,
+            "mode": "local"
+          },
+          "earlierTrouble": "refused",
+          "finalCheck": "trouble",
+          "gaps": {
+            "count": 0,
+            "maxSeconds": 0,
+            "minSeconds": 0,
+            "totalSeconds": 0
+          },
+          "jobPages": 0,
+          "jobsByAddress": 0,
+          "jobsFromList": 0,
+          "left": null,
+          "longPauses": {
+            "count": 0,
+            "skipped": 0,
+            "totalSeconds": 0
+          },
+          "onPage": {
+            "accountMenus": 0,
+            "clicks": 0,
+            "commands": 3,
+            "pointerMoves": 1,
+            "scriptClicks": 0,
+            "scriptScrolls": 0,
+            "waitGroups": [
+              2,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0
+            ],
+            "waits": {
+              "count": 3,
+              "maxMs": 2507,
+              "minMs": 9,
+              "totalMs": 2533
+            },
+            "wheelBackNotches": 0,
+            "wheelNotches": 0
+          },
+          "responses": {
+            "errors": 0,
+            "pages": 0,
+            "refused": 1,
+            "slow": 0
+          },
+          "resultPages": 1,
+          "schemaVersion": 1,
+          "seconds": 0,
+          "startSeconds": null,
+          "startWaitSeconds": null,
+          "stopReason": "authentication_required",
+          "trouble": "challenge"
+        },
+        "provider_blocked": true,
+        "provider_limits": {
+          "max_pages_per_lane": 40,
+          "page_size": 25,
+          "visible_result_cap_per_lane": 1000
+        },
+        "resume_required": false,
+        "status": "partial",
+        "stops": [
+          {
+            "detail": "refused",
+            "reason": "source_backoff",
+            "track": "fresh"
+          },
+          {
+            "authenticated": false,
+            "challenge": true,
+            "identityCount": 1,
+            "identityMatched": true,
+            "pathname": "/checkpoint/challenge/fixture",
+            "reason": "authentication_required",
+            "schemaVersion": 1,
+            "title": "Jobs",
+            "track": "fresh"
+          },
+          {
+            "reason": "authentication_required",
+            "track": "backfill"
+          }
+        ],
+        "summary": "LinkedIn signed you out or asked for a check. Searches skip LinkedIn until you sign in again in Settings \u2192 Search.",
+        "tracks": {
+          "backfill": {
+            "details": 0,
+            "pages": 0
+          },
+          "fresh": {
+            "details": 0,
+            "pages": 1
+          }
+        }
+      }
+    },
+    "call": "complete"
+  }
+]

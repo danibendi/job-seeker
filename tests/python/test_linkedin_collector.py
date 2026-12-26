@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import os
+import random
 from urllib.parse import parse_qs, urlsplit
 import unittest
 from unittest.mock import MagicMock, patch
@@ -12,10 +13,15 @@ from scripts.compass_worker import linkedin as linkedin_module
 from scripts.compass_worker.browser import LinkedInBrowser
 from scripts.compass_worker.client import TaskClaim
 from scripts.compass_worker.linkedin import LinkedInCollector, SearchRoutingAdapter, page_url
+from scripts.compass_worker.linkedin_pace import Pacer
 from scripts.compass_worker.runner import AdapterResult
 
 
 EXPECTED_NAME = "Alex Example"
+# How far back the synthetic app's first pass looks: 14 days, as the real app
+# does unless an installation chose another length. The worker assumes none; it
+# uses the length each lane is sent with.
+FIRST_PASS_LOOKBACK_SECONDS = 14 * 24 * 60 * 60
 AUTHENTICATED = {
     "authenticated": True,
     "challenge": False,
@@ -30,6 +36,7 @@ def claim(
     max_seconds: int = 300,
     attempt: int = 2,
     sources: list[str] | None = None,
+    pace: dict | None = None,
 ) -> TaskClaim:
     return TaskClaim(
         task={
@@ -45,6 +52,7 @@ def claim(
                     "maxDetailFetches": max_details,
                     "maxDurationSeconds": max_seconds,
                 },
+                **({"linkedinPace": pace} if pace is not None else {}),
             },
             "checkpoint": {},
         },
@@ -121,6 +129,9 @@ class SyntheticScanBackend:
         self.pending_window = None
         self.roles = ["Technical Program Manager"]
         self.backfill_exhausted = True
+        # Whether the app says itself if a reading could still do anything for
+        # a track (``actionable``), as the current app does. An older app does not.
+        self.reports_actionable = True
 
     def factory(self, _app_url, _claim):
         backend = self
@@ -156,6 +167,14 @@ class SyntheticScanBackend:
                 "pagination_unverified", "detail_unavailable",
             }
         )
+        if self.reports_actionable:
+            # As the app works it out: a lane neither read to its end nor
+            # stopped for good, or a description still waiting on this track.
+            state["actionable"] = bool(pending) or bool(self.older_pending if track == "fresh" else []) or any(
+                not lane["exhausted"] and lane.get("stop_reason") not in {"source_cap", "pagination_unverified"}
+                for lane in state["lanes"])
+        else:
+            state.pop("actionable", None)
         if self.pending_window:
             return {
                 **state,
@@ -182,15 +201,15 @@ class SyntheticScanBackend:
                     "scan_started_at": "2026-09-13T08:00:00.000Z",
                     "lookback_seconds_at_start": (
                         linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS if track == "fresh"
-                        else linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS),
+                        else FIRST_PASS_LOOKBACK_SECONDS),
                     "lookback_seconds": (
                         linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS if track == "fresh"
-                        else linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS),
+                        else FIRST_PASS_LOOKBACK_SECONDS),
                     "lanes": [{**lane, "next_page": 1, "next_cursor": None,
                                "last_page_job_ids": [], "exhausted": track == "backfill" and self.backfill_exhausted,
                                "lookback_seconds_at_start": (
                                    linkedin_module.LINKEDIN_DAILY_LOOKBACK_SECONDS if track == "fresh"
-                                   else linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS)}
+                                   else FIRST_PASS_LOOKBACK_SECONDS)}
                               for lane in arguments["lanes"]], "pending_detail_job_ids": []}
             if track == "fresh": self.state = self.states[track]
             return self._refresh(track)
@@ -240,14 +259,33 @@ class SyntheticScanBackend:
         raise AssertionError(f"Unexpected MCP call: {name}")
 
 
+class Ticker:
+    """A clock that moves only when something waits on it: tests never wait."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
 class ScriptedBrowser:
-    def __init__(self, *, searches=(), details=None) -> None:
+    def __init__(self, *, searches=(), details=None, responses=(), seconds_per_page=0.0, ticker=None) -> None:
         self.searches = list(searches)
         self.details = dict(details or {})
         self.commands: list[tuple[str, dict]] = []
         self.factory_calls: list[dict] = []
         self.usage = {"status": "stopped", "browserCost": 0}
         self.exited = False
+        # How LinkedIn answered each page in turn (status, time to arrive), as the transport reports it.
+        self.responses = list(responses)
+        self.last_response = None
+        self.seconds_per_page, self.ticker = seconds_per_page, ticker
 
     def factory(self, **kwargs):
         self.factory_calls.append(kwargs)
@@ -261,6 +299,9 @@ class ScriptedBrowser:
 
     def command(self, op: str, **arguments):
         self.commands.append((op, arguments))
+        self.last_response = self.responses.pop(0) if self.responses else None
+        if self.ticker:
+            self.ticker.now += self.seconds_per_page
         if op == "search":
             if not self.searches:
                 raise AssertionError("Unexpected search")
@@ -305,18 +346,38 @@ def detail(job_id: str, *, source_job_id: str | None = None, auth=AUTHENTICATED)
     }
 
 
-class LinkedInCollectorBoundaryTest(unittest.TestCase):
-    def run_collector(self, backend, browser, task_claim=None):
+class CollectorHarness:
+    def run_collector(self, backend, browser, task_claim=None, *, ticker=None, control=None, wall_clock=None):
+        """Runs one sitting. The waits between pages are counted, never waited.
+
+        Without ``ticker`` the waits do not use up the sitting's time, so a test
+        about pages and budgets is not cut short by them. With one, the sitting
+        runs on that clock: waits and ``seconds_per_page`` move it forward.
+        ``wall_clock`` is the time of day the sitting compares with the moment
+        the app said it must end.
+        """
+        waits = ticker or Ticker()
+        self.pacers = []
+
+        def pacer(allowance):
+            self.pacers.append(Pacer(allowance, rng=random.Random(7), sleep=waits.sleep, clock=waits.clock))
+            return self.pacers[-1]
+
         collector = LinkedInCollector(
             "https://compass.example",
             browser_factory=browser.factory,
             mcp_factory=backend.factory,
+            pacer_factory=pacer,
+            **({"clock": ticker.clock} if ticker else {}),
+            **({"wall_clock": wall_clock} if wall_clock else {}),
         )
         with patch.dict(
             os.environ, {"COMPASS_LINKEDIN_EXPECTED_NAME": EXPECTED_NAME}, clear=False
         ):
-            return collector.run(task_claim or claim(), Control())
+            return collector.run(task_claim or claim(), control or Control())
 
+
+class LinkedInCollectorBoundaryTest(CollectorHarness, unittest.TestCase):
     def test_missing_expected_account_stops_before_mcp_or_browser(self) -> None:
         backend = SyntheticScanBackend()
         browser = ScriptedBrowser()
@@ -331,8 +392,9 @@ class LinkedInCollectorBoundaryTest(unittest.TestCase):
         self.assertEqual(backend.calls, [])
         self.assertEqual(browser.commands, [])
 
-    def test_media_blocking_is_an_explicit_collector_only_option(self) -> None:
-        for configured, expected in ((None, False), ("1", True)):
+    def test_media_is_never_blocked_whatever_the_retired_setting_says(self) -> None:
+        # Pages load whole, as in a person's browser. The old opt-in no longer does anything.
+        for configured, expected in ((None, False), ("1", False)):
             with self.subTest(configured=configured):
                 backend = SyntheticScanBackend()
                 browser = ScriptedBrowser(searches=[search_page([])])
@@ -625,8 +687,9 @@ class LinkedInCollectorBoundaryTest(unittest.TestCase):
             backend, browser, claim(max_pages=4, max_details=4)
         )
 
+        # New roles are looked for first; what earlier sittings left is read after.
         self.assertEqual(
-            [command[0] for command in browser.commands], ["details", "search"]
+            [command[0] for command in browser.commands], ["search", "details"]
         )
         self.assertEqual(backend.completed_details, {old_id})
         self.assertTrue(backend.states["fresh"]["lanes"][1]["exhausted"])
@@ -671,28 +734,35 @@ class LinkedInCollectorBoundaryTest(unittest.TestCase):
         self.assertTrue(result.result["resume_required"])
         self.assertFalse(result.result["provider_blocked"])
 
-    def test_bootstrap_receives_the_whole_explicit_page_budget(self):
-        backend = SyntheticScanBackend()
-        backend.backfill_exhausted = False
-        pages = [search_page([str(100000100 + index)], exhausted=False)
-                 for index in range(32)]
-        browser = ScriptedBrowser(searches=pages)
+    def test_bootstrap_receives_the_whole_sitting_allowance_and_never_more(self):
+        # A budget of 32 pages used to be read in one go. One sitting now reads
+        # at most its allowance: 10 pages unless the app sends another figure,
+        # and never above the worker's own limit of 15, whatever is asked for.
+        for pace, expected in ((None, 10), ({"maxResultPages": 15}, 15), ({"maxResultPages": 400}, 15)):
+            with self.subTest(pace=pace):
+                backend = SyntheticScanBackend()
+                backend.backfill_exhausted = False
+                pages = [search_page([str(100000100 + index)], exhausted=False)
+                         for index in range(32)]
+                browser = ScriptedBrowser(searches=pages)
 
-        result = self.run_collector(
-            backend, browser, claim(max_pages=32, max_details=0)
-        )
+                result = self.run_collector(
+                    backend, browser, claim(max_pages=32, max_details=0, pace=pace)
+                )
 
-        receipts = [arguments for name, arguments in backend.calls
-                    if name == "record_linkedin_scan_page"]
-        self.assertEqual(result.result["collection"]["pages"], 32)
-        self.assertEqual(result.result["tracks"]["fresh"]["pages"], 0)
-        self.assertEqual(result.result["tracks"]["backfill"]["pages"], 32)
-        self.assertEqual(
-            [row["track"] for row in receipts], ["backfill"] * 32
-        )
-        self.assertEqual(
-            len([command for command in browser.commands if command[0] == "search"]), 32
-        )
+                receipts = [arguments for name, arguments in backend.calls
+                            if name == "record_linkedin_scan_page"]
+                self.assertEqual(result.result["collection"]["pages"], expected)
+                self.assertEqual(result.result["tracks"]["fresh"]["pages"], 0)
+                self.assertEqual(result.result["tracks"]["backfill"]["pages"], expected)
+                self.assertEqual(
+                    [row["track"] for row in receipts], ["backfill"] * expected
+                )
+                self.assertEqual(
+                    len([command for command in browser.commands if command[0] == "search"]), expected
+                )
+                self.assertEqual(result.result["pace"]["stopReason"], "page_allowance")
+                self.assertTrue(result.result["resume_required"])
 
     def test_bootstrap_stops_at_verified_exhaustion_without_spending_extra_budget(self):
         backend = SyntheticScanBackend()
@@ -735,7 +805,7 @@ class LinkedInCollectorBoundaryTest(unittest.TestCase):
             if op == "search"
         )
         lookback = int(parse_qs(urlsplit(search_url).query)["f_TPR"][0][1:])
-        self.assertGreaterEqual(lookback, linkedin_module.LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS)
+        self.assertGreaterEqual(lookback, FIRST_PASS_LOOKBACK_SECONDS)
 
     def test_daily_starts_only_on_a_following_task_after_bootstrap_completion(self):
         backend = SyntheticScanBackend()
@@ -766,18 +836,40 @@ class LinkedInCollectorBoundaryTest(unittest.TestCase):
         self.assertEqual(backend.full_snapshots, {ids[0], ids[2]})
         self.assertEqual(result.result["collection"]["details"], 2)
 
-    def test_compatible_daily_backlog_is_drained_before_new_details(self):
+    def test_new_daily_roles_are_read_before_the_older_backlog(self):
+        # The backlog used to be read first. Newly posted roles now come first,
+        # top of the list down, and the older leftover waits for the allowance left.
         backend = SyntheticScanBackend()
         old_id = "100000030"
         fresh_ids = ["100000031", "100000032", "100000033", "100000034", "100000035"]
         backend.older_pending = [old_id]
         browser = ScriptedBrowser(searches=[search_page(fresh_ids)],
                                   details={job_id: detail(job_id) for job_id in [old_id, *fresh_ids]})
-        self.run_collector(backend, browser, claim(max_details=5))
+        result = self.run_collector(backend, browser, claim(max_details=5))
         reads = [arguments["jobId"] for op, arguments in browser.commands if op == "details"]
-        self.assertEqual(reads, [old_id, *fresh_ids[:4]])
-        self.assertIn(fresh_ids[-1], backend.state["pending_detail_job_ids"])
+        self.assertEqual(reads, fresh_ids)
+        self.assertEqual(backend.state["pending_detail_job_ids"], [])
+        self.assertEqual(backend.older_pending, [old_id])
+        # The app plans the next sitting from what is left unread.
+        self.assertEqual(result.result["pace"]["left"], {"jobPages": 1, "searches": 0})
+        self.assertEqual(result.result["pace"]["stopReason"], "job_allowance")
+
+        following = ScriptedBrowser(searches=[search_page([])], details={old_id: detail(old_id)})
+        self.run_collector(backend, following, claim(max_details=5, attempt=3))
+        self.assertEqual([op for op, _arguments in following.commands], ["details"])
         self.assertEqual(backend.older_pending, [])
+
+    def test_leftover_roles_are_read_newest_first(self):
+        backend = SyntheticScanBackend()
+        leftovers = ["99999999", "100000052", "100000051", "100000053"]
+        backend.older_pending = list(leftovers)
+        browser = ScriptedBrowser(searches=[search_page([])],
+                                  details={job_id: detail(job_id) for job_id in leftovers})
+        self.run_collector(backend, browser, claim(max_details=3))
+        reads = [arguments["jobId"] for op, arguments in browser.commands if op == "details"]
+        # By number, not by text: an eight-digit job is older than any nine-digit one.
+        self.assertEqual(reads, ["100000053", "100000052", "100000051"])
+        self.assertEqual(backend.older_pending, ["99999999"])
 
     def test_pending_transport_windows_do_not_create_a_300_job_ingestion_cap(self):
         backend = SyntheticScanBackend()
@@ -952,8 +1044,13 @@ class BrowserBoundaryTest(unittest.TestCase):
         argv = popen.call_args.args[0]
         child_env = popen.call_args.kwargs["env"]
         self.assertNotIn(endpoint, argv)
-        self.assertEqual(command.call_args.kwargs["endpoint"], endpoint)
-        self.assertFalse(command.call_args.kwargs["blockMedia"])
+        # The endpoint goes to the first command only; the second asks the
+        # browser what timezone, languages and window it reports, with nothing sent.
+        connect, environment = command.call_args_list
+        self.assertEqual(connect.args, ("connect",))
+        self.assertEqual(connect.kwargs["endpoint"], endpoint)
+        self.assertFalse(connect.kwargs["blockMedia"])
+        self.assertEqual((environment.args, environment.kwargs), (("environment",), {}))
         for name in sensitive:
             self.assertNotIn(name, child_env)
 

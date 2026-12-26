@@ -1,6 +1,7 @@
 import {
   boolean,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -654,8 +655,73 @@ export const linkedinConnection = pgTable("linkedin_connection", {
   // Latest time a hosted browser from the last session can still be running.
   // No new session starts before it, unless the worker confirmed the stop.
   signinCleanupUntil: timestamp("signin_cleanup_until", { withTimezone: true }),
+  // Latest time the browser of a claimed sign-in can still be running, as fixed
+  // when it was claimed. An owner Cancel does not shorten it: nothing is read
+  // before it unless the worker confirmed the browser stopped.
+  signinBrowserUntil: timestamp("signin_browser_until", { withTimezone: true }),
+  // The same for the browser of an earlier sign-in that was still unsettled
+  // when the next one was claimed. Only a worker that swept the profile for
+  // browsers left behind clears it; otherwise it runs out by itself.
+  signinEarlierBrowserUntil: timestamp("signin_earlier_browser_until", { withTimezone: true }),
+  // The country of the home-type connection the worker confirmed for the
+  // sign-in that made this connection. Null on a connection made before
+  // readings were paced: such a connection is not read until the owner signs
+  // in again.
+  signinConnection: varchar("signin_connection", { length: 8 }),
+  // No LinkedIn reading before this time, and why: "check" (LinkedIn asked for
+  // a check or showed another account), "signed_out" or "refused".
+  restUntil: timestamp("rest_until", { withTimezone: true }),
+  restCause: varchar("rest_cause", { length: 20 }),
+  // When the next planned reading may start: a time drawn at random inside the
+  // owner's waking hours. Null until the scheduler tick draws one.
+  nextReadAt: timestamp("next_read_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * One row per LinkedIn reading ("sitting"): what it was allowed, what it did
+ * and why it stopped. Numbers only: no page content, no address, no account.
+ * The day's allowance, the rest after trouble and the next reading are all
+ * decided from these rows.
+ */
+export const linkedinReadSessions = pgTable("linkedin_read_sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  taskId: uuid("task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+  attempt: integer("attempt").notNull().default(1),
+  // "planned" (the daily reading) or "search_now".
+  purpose: varchar("purpose", { length: 20 }).notNull().default("planned"),
+  // The owner's calendar day the reading started on.
+  localDate: date("local_date").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+  allowedResultPages: integer("allowed_result_pages").notNull(),
+  allowedJobPages: integer("allowed_job_pages").notNull(),
+  allowedSeconds: integer("allowed_seconds").notNull(),
+  // Null until the worker reports; a reading that never reports counts as its whole allowance.
+  resultPages: integer("result_pages"),
+  jobPages: integer("job_pages"),
+  seconds: integer("seconds"),
+  stopReason: varchar("stop_reason", { length: 40 }),
+  trouble: varchar("trouble", { length: 30 }),
+  // The worst trouble a reading met decides how it ended. When it met a second
+  // kind (a refusal before a check), the milder one is kept here.
+  earlierTrouble: varchar("earlier_trouble", { length: 30 }),
+  leftJobPages: integer("left_job_pages"),
+  leftSearches: integer("left_searches"),
+  connectionCountry: varchar("connection_country", { length: 2 }),
+  // What the browser provider reported for this reading's browser; null when it never arrived.
+  trafficMb: doublePrecision("traffic_mb"),
+  costUsd: doublePrecision("cost_usd"),
+  // Whether the worker confirmed that the reading's browser stopped. Until it
+  // is true the browser profile counts as in use for the reading's time and a
+  // little longer.
+  browserClosed: boolean("browser_closed"),
+  record: jsonb("record").$type<Record<string, unknown>>(),
+}, (table) => [
+  index("linkedin_read_sessions_day_idx").on(table.localDate),
+  index("linkedin_read_sessions_started_idx").on(table.startedAt),
+  uniqueIndex("linkedin_read_sessions_task_attempt_idx").on(table.taskId, table.attempt),
+]);
 
 export const agentScheduleOccurrences = pgTable("agent_schedule_occurrences", {
   occurrenceKey: varchar("occurrence_key", { length: 240 }).primaryKey(),

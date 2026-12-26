@@ -11,12 +11,40 @@ if (!sourcePath || !chromeBin) throw new Error('usage: verify-linkedin-dom.mjs S
 const source = await readFile(sourcePath, 'utf8');
 const generatedTemplates = [...source.matchAll(/String\.raw`[\s\S]*?`/g)];
 if (generatedTemplates.length < 5) throw new Error('generated_template_inventory_incomplete');
+// The job-reading templates take the part of the page that holds the job
+// (`root`) and the test that it is the requested job (`selected`), so one
+// template reads both a job's own page and the pane beside the result list.
+// These are the values the reader uses for a job's own page.
+const jobId = '4455695536';
+const pageRoot = "document.querySelector('main')";
+const pageSelected = `window.location.pathname === '/jobs/view/${jobId}/'`;
+if (!source.includes(`const PAGE_ROOT = "${pageRoot}";`) ||
+    !source.includes("const pageSelected = id => `window.location.pathname === '/jobs/view/${id}/'`;")) {
+  throw new Error('job_page_scope_changed');
+}
+const jobScope = { root: pageRoot, selected: pageSelected, point: null };
+// What makes a page a sign-in page or a check is written once in the reader
+// and put into both the full look at a page and the quick look before every
+// pointer or wheel event. The same pieces are put together here.
+const checkPathMatch = source.match(/\nconst CHECK_PATH = (\/[^\n]+\/);\n/);
+if (!checkPathMatch) throw new Error('check_path_missing');
+const CHECK_PATH = vm.runInNewContext(checkPathMatch[1]);
+const pageCheckMatch = source.match(/\nconst PAGE_CHECK = (String\.raw`[\s\S]*?`);\n/);
+if (!pageCheckMatch) throw new Error('page_check_template_missing');
+const PAGE_CHECK = vm.runInNewContext(pageCheckMatch[1], { CHECK_PATH });
+const shared = { CHECK_PATH, PAGE_CHECK };
 for (const match of generatedTemplates) {
   const generated = vm.runInNewContext(match[0], {
-    id: '4455695536',
+    ...shared,
+    ...jobScope,
     expansion: { boundaryKnown: true, expansionAmbiguous: false },
   });
   new vm.Script(generated);
+}
+// Nothing in the reader presses or scrolls a page by script: every press and
+// every scroll is pointer or wheel input sent to the browser.
+for (const scripted of [/\.click\(\)/, /\.scrollTop\s*[+-]?=/, /\.scroll(?:To|By|IntoView)\(/, /dispatchEvent\(/]) {
+  if (scripted.test(source)) throw new Error(`scripted_input_in_reader:${scripted.source}`);
 }
 const template = (pattern, name) => {
   const match = source.match(pattern);
@@ -24,7 +52,7 @@ const template = (pattern, name) => {
   return match[1];
 };
 const authTemplate = template(
-  /const AUTH = (String\.raw`[\s\S]*?`);\n\nfunction shouldRetryMissingAuth/,
+  /\nconst AUTH = (`[\s\S]*?`);\n\nfunction shouldRetryMissingAuth/,
   'auth',
 );
 const retryFunctionMatch = source.match(
@@ -71,15 +99,34 @@ if (!explicitZeroMatch ||
   throw new Error('delayed_zero_finalizer_missing');
 }
 const explicitZeroResult = vm.runInNewContext(`(${explicitZeroMatch[0]})`);
-const jobId = '4455695536';
 const generate = (taggedTemplate, context = {}) =>
-  vm.runInNewContext(taggedTemplate, context);
+  vm.runInNewContext(taggedTemplate, { ...shared, ...context });
 const authExpression = generate(authTemplate);
-const expansionExpression = generate(expansionTemplate, { id: jobId });
-const detailExpression = expansion => generate(detailTemplate, { id: jobId, expansion });
+// The look before every event and every page, where the account button is,
+// and the one place they and the full look take their answer from.
+const quickLookExpression = generate(template(/\nconst LOOK = (`[\s\S]*?`);\n/, 'quick-look'));
+const accountButtonExpression = generate(
+  template(/\nconst meButton = \(point = null\) => (`[\s\S]*?`);\n/, 'account-button'), { point: null });
+for (const expression of [authExpression, quickLookExpression, accountButtonExpression]) {
+  if (expression.split(PAGE_CHECK).length !== 2) throw new Error('page_check_not_shared');
+}
+// The fixture page is served from this machine over plain http. For the checks
+// of who is signed in, the expression's own-site test is pointed at it, the
+// way the reader points it at a test host; everything else is as written.
+const ownSiteTest = "location.protocol === 'https:' && location.hostname === 'www.linkedin.com'";
+if (authExpression.split(ownSiteTest).length !== 2) throw new Error('auth_own_site_test_changed');
+const onOwnSite = expression => expression
+  .replace(ownSiteTest, "location.protocol === 'http:' && location.hostname === '127.0.0.1'")
+  .replaceAll('https://www.linkedin.com', 'https://own-site-fixture.test');
+const authOnOwnSite = onOwnSite(authExpression);
+const quickLookOnOwnSite = onOwnSite(quickLookExpression);
+const accountButtonOnOwnSite = onOwnSite(accountButtonExpression);
+const expansionExpression = generate(expansionTemplate, jobScope);
+const detailExpression = expansion => generate(detailTemplate, { ...jobScope, expansion });
 const zeroExpression = generate(zeroTemplate);
 const footerExpression = generate(footerTemplate);
-for (const expression of [authExpression, expansionExpression, detailExpression({boundaryKnown: true})]) {
+for (const expression of [authExpression, quickLookExpression, accountButtonExpression, expansionExpression,
+  detailExpression({boundaryKnown: true})]) {
   new vm.Script(expression);
 }
 
@@ -148,7 +195,8 @@ try {
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
-    message.error ? request.reject(new Error('cdp_failed')) : request.resolve(message.result);
+    if (message.error) request.reject(new Error('cdp_failed'));
+    else request.resolve(message.result);
   });
   // A closed connection fails every outstanding and later call at once.
   socket.addEventListener('close', () => {
@@ -199,11 +247,70 @@ try {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 
-  const expansion = await evaluate(expansionExpression);
-  if (!expansion.expanded || !expansion.boundaryKnown || expansion.expansionAmbiguous) {
+  // The reader no longer presses "… more" by script. The expression says where
+  // the one known expander is, and whether it is what lies under a point; the
+  // press itself is a real mouse press there, as the reader makes it.
+  const located = await evaluate(expansionExpression);
+  const moreBox = await evaluate(`(() => { const box = document.querySelector('#more').getBoundingClientRect();
+    return {x: box.x, y: box.y, width: box.width, height: box.height}; })()`);
+  if (!located.boundaryKnown || located.expansionAmbiguous || located.expanded !== false || !located.expander ||
+      ['x', 'y', 'width', 'height'].some(side => Math.abs(located.expander[side] - moreBox[side]) > 0.5)) {
+    throw new Error('known_expander_not_located');
+  }
+  // When the pointer cannot press it, nothing else does: the reader reads the
+  // description with the state above. It takes a description only when the
+  // page already holds the rest of the text, and never a part of one.
+  const unpressed = async () => await evaluate(detailExpression(await evaluate(expansionExpression)));
+  const partial = await unpressed();
+  if (partial.description !== '' || partial.readCollapsed !== false || partial.title !== 'Technical Program Manager') {
+    throw new Error('collapsed_part_taken_as_description');
+  }
+  await evaluate(`document.querySelector('#job-details').insertAdjacentHTML('afterend',
+    '<span id="label" hidden>Opens in a new window</span>')`);
+  if ((await unpressed()).description !== '') throw new Error('hidden_label_taken_as_the_rest');
+  const rest = 'Hidden remainder: budget ownership, vendor coordination and quarterly reporting to the steering group.';
+  await evaluate(`document.querySelector('#label').outerHTML = '<div id="rest" hidden><p>${rest}</p></div>'`);
+  const hiddenRest = await unpressed();
+  if (hiddenRest.readCollapsed !== true || !hiddenRest.description.includes(rest) ||
+      !hiddenRest.description.includes('Required experience with cross-functional programs') ||
+      hiddenRest.description.includes('Recommendation text') || hiddenRest.description.includes('… more')) {
+    throw new Error('hidden_rest_not_read');
+  }
+  await evaluate(`document.querySelector('#rest').remove();
+    document.querySelector('#job-details').style.cssText = 'max-height:18px;overflow:hidden'`);
+  const clipped = await unpressed();
+  if (clipped.readCollapsed !== true || !clipped.description.includes('clear communication across engineering and business teams')) {
+    throw new Error('clipped_rest_not_read');
+  }
+  await evaluate(`document.querySelector('#job-details').style.cssText = ''`);
+  if ((await unpressed()).description !== '' ||
+      (await evaluate(`document.querySelector('#more').textContent`)) !== '… more') {
+    throw new Error('collapsed_fixture_not_restored');
+  }
+
+  const press = { x: Math.round(moreBox.x + moreBox.width / 2), y: Math.round(moreBox.y + moreBox.height / 2) };
+  const aimed = await evaluate(generate(expansionTemplate, { ...jobScope, point: press }));
+  const missed = await evaluate(generate(expansionTemplate, { ...jobScope, point: { x: press.x, y: Math.round(moreBox.y + moreBox.height + 40) } }));
+  if (aimed.expander?.hit !== true || missed.expander?.hit !== false) throw new Error('expander_hit_test_failed');
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await cdp('Input.dispatchMouseEvent', { type, x: press.x, y: press.y, pointerType: 'mouse',
+      ...(type === 'mouseMoved' ? { button: 'none', buttons: 0 } :
+        { button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }) }, sessionId);
+  }
+  const pressed = await evaluate(expansionExpression);
+  if (pressed.boundaryKnown !== true || pressed.expander ||
+      (await evaluate(`document.querySelector('#more').textContent`)) !== '… less') {
     throw new Error('known_expander_not_used');
   }
+  // The reader's own rule after a real press: the boundary is still known and
+  // no "more" control is left, so the description counts as opened. The page
+  // is still looked at again for anything left collapsed.
+  if (!source.includes("if (!after.expander) return { boundaryKnown: true, expanded: true };")) {
+    throw new Error('expansion_rule_changed');
+  }
+  const expansion = !pressed.expander ? { boundaryKnown: true, expanded: true } : pressed;
   const evidence = await evaluate(detailExpression(expansion));
+  if (evidence.readCollapsed !== false) throw new Error('expanded_description_marked_collapsed');
   if (evidence.title !== 'Technical Program Manager' || evidence.company !== 'Example Corp' ||
       evidence.location !== 'Prague, Czechia' || evidence.closed !== false) {
     throw new Error('summary_extraction_failed');
@@ -218,18 +325,154 @@ try {
     throw new Error('description_boundary_failed');
   }
 
+  // Whether the page is a check: what the full look says, which the quick
+  // look the reader takes before every pointer or wheel event must say too.
+  const challengeSeen = async () => {
+    const auth = await evaluate(authExpression);
+    const quick = await evaluate(quickLookExpression);
+    if (quick.signInCheck !== auth.challenge || quick.pathname !== auth.pathname) {
+      throw new Error(`quick_look_disagrees:${JSON.stringify({ quick, challenge: auth.challenge, pathname: auth.pathname })}`);
+    }
+    return auth.challenge;
+  };
   // Security-domain language in an ordinary job description must not become
   // an account challenge when the authenticated navigation is present.
   await evaluate(`document.body.insertAdjacentHTML('afterbegin',
     '<nav class="global-nav"></nav><p id="security-domain-copy">Lead unusual activity and security verification programs.</p>')`);
-  if ((await evaluate(authExpression)).challenge) throw new Error('job_description_challenge_false_positive');
+  if (await challengeSeen()) throw new Error('job_description_challenge_false_positive');
   await evaluate(`const alert = document.createElement('div'); alert.id = 'restriction-alert';
     alert.setAttribute('role', 'alert'); alert.textContent = 'Too many requests'; document.body.append(alert)`);
-  if (!(await evaluate(authExpression)).challenge) throw new Error('visible_restriction_alert_not_detected');
+  if (!await challengeSeen()) throw new Error('visible_restriction_alert_not_detected');
   await evaluate(`document.querySelector('#restriction-alert').remove(); document.querySelector('.global-nav').remove()`);
-  if (!(await evaluate(authExpression)).challenge) throw new Error('no_nav_restriction_not_detected');
+  if (!await challengeSeen()) throw new Error('no_nav_restriction_not_detected');
   await evaluate(`document.querySelector('#security-domain-copy').remove();
     document.body.insertAdjacentHTML('afterbegin', '<nav class="global-nav"></nav>')`);
+
+  // Signed in means this page shows LinkedIn's English navigation and names
+  // exactly one account. Anything less is not signed in. All names are made up.
+  const showNavigation = html => evaluate(`(() => {
+    document.querySelectorAll('body > nav, body > header, body > [role="menu"]').forEach(element => element.remove());
+    document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify(html)});
+  })()`);
+  const english = ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications'];
+  const translated = ['Startseite', 'Ihr Netzwerk', 'Jobs', 'Nachrichten', 'Mitteilungen'];
+  const links = labels => labels.map(label => `<a href="#">${label}</a>`).join('');
+  const photo = (name, style = '') =>
+    `<img class="global-nav__me-photo" alt="${name}" width="24" height="24" style="display:inline-block;${style}">`;
+  const legacy = (labels, me, names) =>
+    `<nav class="global-nav">${links(labels)}<button class="global-nav__me">${me}${names.map(name => photo(name)).join('')}</button></nav>`;
+  const modern = (labels, me) => `<header><nav>${links(labels)}<button>${me}</button></nav></header>`;
+  const profileLink = (name, site = 'https://own-site-fixture.test') =>
+    `<a href="${site}/in/${name.toLowerCase().replace(/\W+/g, '-')}/">${name}<br>View profile</a>`;
+  const menu = entries =>
+    `<div role="menu">${entries.map(entry => `<div>${entry}</div>`).join('')}<div><a href="#">Sign out</a></div></div>`;
+  // `shell` is what the look before every event asks for: the one navigation
+  // bar a person can see, its one account button and, in the older layout,
+  // the one photo in it. `button` says whether the reader would find an
+  // account button to press.
+  const authCase = async (code, html, expected, ownSite = true) => {
+    await showNavigation(html);
+    const auth = await evaluate(ownSite ? authOnOwnSite : authExpression);
+    const quick = await evaluate(ownSite ? quickLookOnOwnSite : quickLookExpression);
+    // The look before an event says the same as the full look.
+    if (quick.signInCheck !== auth.challenge || quick.shell !== auth.shell || quick.pathname !== auth.pathname ||
+        JSON.stringify(quick.names) !== JSON.stringify(auth.identities) || JSON.stringify(auth.names) !== JSON.stringify(auth.identities)) {
+      throw new Error(`quick_look_disagrees:${code}:${JSON.stringify({ quick, auth })}`);
+    }
+    // A page that names one account shows whose session it is, never the other way round.
+    if (auth.authenticated && !auth.shell) throw new Error(`signed_in_without_the_evidence:${code}`);
+    const button = await evaluate(ownSite ? accountButtonOnOwnSite : accountButtonExpression);
+    const seen = { authenticated: auth.authenticated, challenge: auth.challenge, shell: auth.shell,
+      identities: auth.identities.join('|'), needsAccountMenu: auth.needsAccountMenu, button: button !== null };
+    for (const [key, value] of Object.entries(expected)) {
+      if (seen[key] !== value) throw new Error(`auth_evidence_wrong:${code}:${key}:${JSON.stringify(seen)}`);
+    }
+  };
+  const signedOut = { authenticated: false, challenge: false };
+  const noEvidence = { ...signedOut, shell: false, needsAccountMenu: false };
+  await authCase('legacy_english', legacy(english, 'Me', ['Avery Example']),
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false, shell: true, button: true });
+  // The same page anywhere but on LinkedIn's own site is not a signed-in page.
+  await authCase('other_site', legacy(english, 'Me', ['Avery Example']), { ...signedOut, shell: false }, false);
+  await authCase('legacy_translated', legacy(translated, 'Sie', ['Avery Example']),
+    { ...noEvidence, identities: '', button: false });
+  await authCase('legacy_nameless', legacy(english, 'Me', []), { ...noEvidence, identities: '' });
+  await authCase('legacy_two_names', legacy(english, 'Me', ['Avery Example', 'Robin Sample']),
+    { ...noEvidence, identities: 'Avery Example|Robin Sample' });
+  // The newer navigation names the account only inside its account menu.
+  await authCase('modern_menu_closed', modern(english, 'Me'),
+    { ...signedOut, identities: '', needsAccountMenu: true, shell: true, button: true });
+  await authCase('modern_menu_open', modern(english, 'Me') + menu([profileLink('Avery Example')]),
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false, shell: true, button: true });
+  await authCase('modern_translated', modern(translated, 'Sie') + menu([profileLink('Avery Example')]),
+    { ...noEvidence, button: false });
+  await authCase('modern_two_names', modern(english, 'Me') + menu([profileLink('Avery Example'), profileLink('Robin Sample')]),
+    { ...signedOut, identities: 'Avery Example|Robin Sample', needsAccountMenu: false });
+  await authCase('modern_name_from_elsewhere',
+    modern(english, 'Me') + menu([profileLink('Avery Example', 'https://elsewhere-fixture.test')]),
+    { ...signedOut, identities: '' });
+  // Exactly one account button, also when a name is already on the page: with
+  // two, nobody can say whose name it is.
+  const twoButtons = `<header><nav>${links(english)}<button>Me</button><button>Me</button></nav></header>`;
+  await authCase('modern_two_buttons_menu_closed', twoButtons, { ...noEvidence, identities: '', button: false });
+  await authCase('modern_two_buttons_menu_open', twoButtons + menu([profileLink('Avery Example')]),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('legacy_two_buttons_one_name',
+    `<nav class="global-nav">${links(english)}${`<button class="global-nav__me">Me${photo('Avery Example')}</button>`.repeat(2)}</nav>`,
+    { ...noEvidence, identities: 'Avery Example', button: false });
+
+  // What a person cannot see is no evidence, and two of anything are not
+  // "one". These are the pages that were taken for signed-in pages before.
+  const meButton = (inside = '', style = '') => `<button class="global-nav__me" style="${style}">Me${inside}</button>`;
+  const legacyBar = (buttons, style = '') => `<nav class="global-nav" style="${style}">${links(english)}${buttons}</nav>`;
+  // Two account buttons a person can see, and one photo between them.
+  await authCase('legacy_two_buttons_one_photo', legacyBar(meButton(photo('Avery Example')) + meButton()),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('legacy_two_buttons_one_photo_reversed', legacyBar(meButton() + meButton(photo('Avery Example'))),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  // The account's photo is in the page and nobody can see it: it names nobody.
+  for (const [how, style] of Object.entries({ not_displayed: 'display:none', invisible: 'visibility:hidden',
+    transparent: 'opacity:0', no_size: 'width:0;height:0' })) {
+    await authCase(`legacy_hidden_photo:${how}`, legacyBar(meButton(photo('Avery Example', style))), { ...noEvidence, identities: '' });
+  }
+  for (const [how, style] of Object.entries({ not_displayed: 'display:none', invisible: 'visibility:hidden', transparent: 'opacity:0' })) {
+    // The photo's own style is fine; something around it hides it.
+    await authCase(`legacy_photo_in_a_hidden_wrapper:${how}`,
+      legacyBar(meButton(`<span style="${style}">${photo('Avery Example')}</span>`)), { ...noEvidence, identities: '' });
+    // The account button, or the whole bar, is hidden.
+    await authCase(`legacy_hidden_button:${how}`, legacyBar(meButton(photo('Avery Example'), style)),
+      { ...noEvidence, identities: '', button: false });
+    await authCase(`legacy_hidden_bar:${how}`, legacyBar(meButton(photo('Avery Example')), style),
+      { ...noEvidence, identities: '', button: false });
+    await authCase(`modern_hidden_button:${how}`,
+      `<header><nav>${links(english)}<button style="${style}">Me</button></nav></header>`, { ...noEvidence, button: false });
+    // A name in a menu nobody can see is not a name on the page.
+    await authCase(`modern_hidden_menu:${how}`,
+      modern(english, 'Me') + `<div style="${style}">${menu([profileLink('Avery Example')])}</div>`,
+      { ...signedOut, identities: '', needsAccountMenu: true, shell: true });
+  }
+  // A photo that is not inside the one account button is not that account's.
+  await authCase('legacy_photo_outside_the_button', legacyBar(meButton() + photo('Avery Example')), { ...noEvidence });
+  // Two navigation bars a person can see, in the newer and in the older layout.
+  await authCase('modern_two_bars', modern(english, 'Me') + modern(english, 'Me'), { ...noEvidence, identities: '', button: false });
+  await authCase('modern_two_bars_menu_open', modern(english, 'Me') + modern(english, 'Me') + menu([profileLink('Avery Example')]),
+    { ...noEvidence, button: false });
+  await authCase('legacy_two_bars', legacy(english, 'Me', ['Avery Example']) + legacy(english, 'Me', ['Avery Example']),
+    { ...noEvidence, button: false });
+  await authCase('one_bar_of_each_layout', legacy(english, 'Me', ['Avery Example']) + modern(english, 'Me'),
+    { ...noEvidence, button: false });
+  // A second bar that nobody can see does not count against the one they can.
+  await authCase('modern_second_bar_hidden',
+    modern(english, 'Me') + `<div style="display:none">${modern(english, 'Me')}</div>`,
+    { ...signedOut, needsAccountMenu: true, shell: true, button: true });
+  await authCase('legacy_second_bar_hidden',
+    legacy(english, 'Me', ['Avery Example']) + `<div style="display:none">${legacy(english, 'Me', ['Robin Sample'])}</div>`,
+    { authenticated: true, identities: 'Avery Example', shell: true, button: true });
+  // The older layout nests one bar in another: that is one bar.
+  await authCase('legacy_nested_bar',
+    `<header><nav class="global-nav">${links(english)}${meButton(photo('Avery Example'))}</nav></header>`,
+    { authenticated: true, identities: 'Avery Example', shell: true, button: true });
+  await showNavigation('<nav class="global-nav"></nav>');
 
   await evaluate(`document.querySelector('#more').textContent = 'Expand hidden text';
     document.querySelector('#more').setAttribute('aria-expanded', 'false')`);
@@ -256,11 +499,11 @@ try {
   await evaluate(`const frame = document.createElement('iframe');
     frame.id = 'captcha-test'; frame.src = '/captcha'; frame.style.display = 'none';
     document.body.append(frame)`);
-  if ((await evaluate(authExpression)).challenge) throw new Error('hidden_captcha_false_positive');
+  if (await challengeSeen()) throw new Error('hidden_captcha_false_positive');
   await evaluate(`document.querySelector('#captcha-test').style.cssText = 'display:block;border:0;width:0;height:0'`);
-  if ((await evaluate(authExpression)).challenge) throw new Error('zero_size_captcha_false_positive');
+  if (await challengeSeen()) throw new Error('zero_size_captcha_false_positive');
   await evaluate(`document.querySelector('#captcha-test').style.cssText = 'display:block;width:300px;height:150px'`);
-  if (!(await evaluate(authExpression)).challenge) throw new Error('visible_captcha_not_detected');
+  if (!await challengeSeen()) throw new Error('visible_captcha_not_detected');
 
   // The familiar outer wrapper is inert; the nested anonymous scroll container
   // lazily supplies titles only as its cards enter view, like the live search UI.
@@ -275,7 +518,17 @@ try {
       if (bounds.bottom>=viewport.top && bounds.top<=viewport.bottom) card.textContent='Job '+i;
     });
     list.addEventListener('scroll',populate); populate();`);
+  // The expression only looks: it says where the list is, how far it has
+  // moved and whether it is at its end. The list itself is moved by the wheel,
+  // with the pointer over the part the expression names, as the reader does
+  // it (verify-linkedin-pace.mjs checks that with the real reader).
   const scrollExpression = generate(scrollTemplate);
+  const before = await evaluate(`document.querySelector('#actual-list').scrollTop`);
+  const looked = await evaluate(scrollExpression);
+  if (!looked.boundaryKnown || looked.atEnd !== false || looked.top !== 0 || !(looked.area?.height > 40) ||
+      (await evaluate(`document.querySelector('#actual-list').scrollTop`)) !== before) {
+    throw new Error('list_look_moved_the_list');
+  }
   const rowsExpression = generate(rowsTemplate);
   // Cards fill from scroll events, which Chrome dispatches once per rendered
   // frame. After each scroll, wait for two frames so its scroll event has run
@@ -286,16 +539,26 @@ try {
   const scrollDeadline = Date.now() + 15000;
   const scrollStep = expression => beforeDeadline(evaluate(expression), scrollDeadline, 'lazy_card_scrolling_timeout');
   let stable = 0, priorCount = -1, populated = 0;
-  for (let attempt=0; attempt<35; attempt++) {
+  const wheelAt = { x: Math.round(looked.area.x + looked.area.width / 2), y: Math.round(looked.area.y + looked.area.height / 2) };
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...wheelAt, button: 'none', buttons: 0, pointerType: 'mouse' }, sessionId);
+  let wheelTurns = 0;
+  for (let attempt=0; attempt<80; attempt++) {
     populated = await scrollStep(`[...document.querySelectorAll('[data-occludable-job-id]')].filter(card=>card.innerText).length`);
     const atEnd = await scrollStep(scrollExpression);
+    // Looking twice moves nothing.
+    if ((await scrollStep(scrollExpression)).top !== atEnd.top) throw new Error('list_look_moved_the_list');
     stable = atEnd.boundaryKnown && atEnd.atEnd && populated === priorCount ? stable + 1 : 0;
     priorCount = populated;
     if (stable >= 3) break;
+    if (!atEnd.atEnd) {
+      await beforeDeadline(cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wheelAt, deltaX: 0, deltaY: 100, pointerType: 'mouse' }, sessionId),
+        scrollDeadline, 'lazy_card_scrolling_timeout');
+      wheelTurns += 1;
+    }
     await scrollStep(nextFrames);
   }
   const scrollPositions = await evaluate(`({outer:document.querySelector('.scaffold-layout__list').scrollTop,inner:document.querySelector('#actual-list').scrollTop})`);
-  if (populated !== 25 || stable < 3 || scrollPositions.outer !== 0 || scrollPositions.inner <= 0) {
+  if (populated !== 25 || stable < 3 || scrollPositions.outer !== 0 || scrollPositions.inner <= 0 || wheelTurns < 10) {
     throw new Error('lazy_card_scrolling_incomplete');
   }
 

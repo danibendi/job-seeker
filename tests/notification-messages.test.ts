@@ -47,6 +47,9 @@ describe("search notifications", () => {
       category: "summary", title: "Search finished: 2 new roles", body: "Best fit: Design Operations Partner at Mossline Analytics (79).",
     });
     expect(searchNotification([], { ...off, dailySummary: true })).toEqual({ category: "summary", title: "Search finished: no new roles", body: null, url: "/pipeline?stage=sourced" });
+    // A planned LinkedIn reading is one of several short sittings: empty, it sends nothing; with roles it reads as any search.
+    expect(searchNotification([], { ...off, highFitJobs: true, dailySummary: true }, { quietWhenEmpty: true })).toBeNull();
+    expect(searchNotification([role("a", 70)], { ...off, dailySummary: true }, { quietWhenEmpty: true })).toEqual(searchNotification([role("a", 70)], { ...off, dailySummary: true }));
   });
 
   it("does not call an unscored role the best fit", () => {

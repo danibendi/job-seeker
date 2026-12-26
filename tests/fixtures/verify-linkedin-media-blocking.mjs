@@ -188,11 +188,15 @@ try {
   if (state.ready !== 'complete' || !state.script || !state.fetched || state.color !== 'rgb(1, 2, 3)') {
     throw new Error('functional_resources_failed');
   }
-  const expansionExpression = vm.runInNewContext(expansionTag, { id: jobId });
+  // The templates take the part of the page that holds the job and the test
+  // that it is the requested job; these are the reader's values for a job page.
+  const jobScope = { root: "document.querySelector('main')",
+    selected: `window.location.pathname === '/jobs/view/${jobId}/'`, point: null };
+  const expansionExpression = vm.runInNewContext(expansionTag, jobScope);
   const expansion = (await cdp('Runtime.evaluate', {
     expression: expansionExpression, returnByValue: true,
   }, sessionId)).result.value;
-  const detailExpression = vm.runInNewContext(detailTag, { id: jobId, expansion });
+  const detailExpression = vm.runInNewContext(detailTag, { ...jobScope, expansion });
   const evidence = (await cdp('Runtime.evaluate', {
     expression: detailExpression, returnByValue: true,
   }, sessionId)).result.value;
@@ -212,6 +216,9 @@ try {
   browserSocket.close();
 } finally {
   browserSocket?.close();
+  // The reader ends when its input does. A signal alone only tells it to stop
+  // acting and to wait a while for the worker's last words.
+  transport?.stdin.end();
   if (transport?.exitCode === null) transport.kill('SIGTERM');
   if (transportExited) await transportExited;
   chrome.kill('SIGTERM');

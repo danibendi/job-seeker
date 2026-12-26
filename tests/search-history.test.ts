@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_EVALUATIONS, formatSearchWhen, searchListLength, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
+import { NO_EVALUATIONS, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
 
 const now = new Date("2026-11-29T15:00:00Z");
 const task = (overrides: Partial<SearchRowTask> = {}): SearchRowTask => ({
@@ -15,6 +15,9 @@ describe("Activity search rows", () => {
     expect(searchOutcome(task(), { total: 3, active: 0, succeeded: 0 }, null, now).label).toBe("Done · 0 of 3 roles checked");
     expect(searchOutcome(task(), { total: 14, active: 8, succeeded: 6 }, null, now)).toMatchObject({ kind: "checking", label: "Checking roles · 6 of 14" });
     expect(searchOutcome(task({ result: { status: "partial", linkedin_continuation: { resume: true } } }), NO_EVALUATIONS, null, now).label).toBe("Partly done · continues next search");
+    // A paced reading leaves the rest to the next one instead of queueing a follow-up task.
+    expect(searchOutcome(task({ result: { status: "partial", linkedin_continuation: { resume: false, reason: "next_sitting" } } }), NO_EVALUATIONS, null, now).label).toBe("Partly done · continues next search");
+    expect(searchOutcome(task({ result: { status: "partial", linkedin_continuation: { resume: false, reason: "source_gap" } } }), NO_EVALUATIONS, null, now).label).toBe("Partly done");
     expect(searchOutcome(task({ status: "failed" }), NO_EVALUATIONS, null, now)).toMatchObject({ tone: "bad", label: "Didn’t finish" });
     expect(searchOutcome(task({ status: "cancelled" }), NO_EVALUATIONS, null, now).label).toBe("Cancelled");
     expect(searchOutcome(task({ status: "waiting_for_user" }), NO_EVALUATIONS, "Orbit is paused", now).label).toBe("On hold");
@@ -42,5 +45,17 @@ describe("Activity search rows", () => {
     expect(searchListLength("33")).toBe(40);
     expect(searchListLength("-5")).toBe(20);
     expect(searchListLength("100000")).toBe(500);
+  });
+
+  it("hides Search now for a search the owner waits for, never for a reading the app planned", () => {
+    expect(ownerSearchInProgress({ purpose: "search_now", status: "open", payload: {} })).toBe(true);
+    expect(ownerSearchInProgress({ purpose: "scheduled_search", status: "in_progress", payload: null })).toBe(true);
+    // The planned LinkedIn reading may wait hours for its drawn start.
+    expect(ownerSearchInProgress({ purpose: "scheduled_search", status: "open", payload: { linkedinSitting: true } })).toBe(false);
+    expect(ownerSearchInProgress({ purpose: "scheduled_search", status: "in_progress", payload: { linkedinSitting: true } })).toBe(false);
+    // Only the exact marker the app writes counts.
+    expect(ownerSearchInProgress({ purpose: "search_now", status: "open", payload: { linkedinSitting: "true" } })).toBe(true);
+    expect(ownerSearchInProgress({ purpose: "search_now", status: "answered", payload: {} })).toBe(false);
+    expect(ownerSearchInProgress({ purpose: "question", status: "open", payload: {} })).toBe(false);
   });
 });

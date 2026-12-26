@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { stableJsonHash } from "./agent-task-contract";
+import { LINKEDIN_TROUBLES } from "./linkedin-pacing";
 
 export const LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 export const LINKEDIN_DAILY_LOOKBACK_SECONDS = 24 * 60 * 60;
@@ -85,7 +86,9 @@ export const linkedinScanDetailsSchema = z.object({
 // authentication_required means LinkedIn signed the account out (or showed another
 // account); it marks the connection Signed out. A worker that cannot plan its scan
 // (no target roles, no place) records configuration_required instead.
-export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget"] as const;
+// source_backoff means LinkedIn refused a page, answered slowly or with errors:
+// the worker stopped reading at once and nothing more is read that day.
+export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget", "source_backoff"] as const;
 export const linkedinScanStopSchema = z.object({
   track: linkedinScanTrackSchema.default("backfill"),
   plan_hash: z.string().length(64),
@@ -93,11 +96,37 @@ export const linkedinScanStopSchema = z.object({
   detail_job_id: linkedinJobIdSchema.optional(),
   pending_detail_job_ids: z.array(linkedinJobIdSchema).max(300).default([]),
   reason: z.enum(LINKEDIN_SCAN_STOP_REASONS),
+  // What kind of trouble ended the reading, said the moment it is seen:
+  // challenge, different_account or signed_out with authentication_required;
+  // refused, slow or errors with source_backoff.
+  trouble: z.enum(LINKEDIN_TROUBLES).optional(),
 }).superRefine((input, context) => {
+  const kinds: readonly string[] = input.reason === "authentication_required" ? ["challenge", "different_account", "signed_out"]
+    : input.reason === "source_backoff" ? ["refused", "slow", "errors"] : [];
+  if (input.trouble && !kinds.includes(input.trouble)) context.addIssue({ code: "custom", path: ["trouble"], message: "This kind of trouble does not go with this stop reason" });
   if (new Set(input.pending_detail_job_ids).size !== input.pending_detail_job_ids.length) context.addIssue({ code: "custom", path: ["pending_detail_job_ids"], message: "Pending detail job IDs must be unique" });
   if (input.pending_detail_job_ids.length && !input.lane_key) context.addIssue({ code: "custom", path: ["lane_key"], message: "A lane is required when preserving incomplete-page pending IDs" });
   if (input.reason === "detail_unavailable" && !input.detail_job_id) context.addIssue({ code: "custom", path: ["detail_job_id"], message: "An unavailable detail stop requires its job ID" });
   if (input.reason !== "detail_unavailable" && input.detail_job_id) context.addIssue({ code: "custom", path: ["detail_job_id"], message: "A detail job ID is only valid for unavailable detail evidence" });
+});
+
+/**
+ * How a sign-in session ended, as its worker reports it with
+ * `finish_linkedin_signin`. A connected sign-in names the one account LinkedIn
+ * showed and the connection it was made on: the two-letter country of the
+ * home-type connection the provider confirmed, or `local` for a local browser.
+ * Every report says what the worker confirmed about the profile's browsers:
+ * `browser_closed` when its own is gone (or it started none), `swept` when it
+ * completed its sweep of browsers earlier sessions may have left.
+ */
+export const linkedinSigninFinishSchema = z.object({
+  outcome: z.enum(["connected", "expired", "failed"]),
+  account_name: z.string().min(1).max(200).optional(),
+  connection: z.string().regex(/^([A-Za-z]{2}|local)$/).optional(),
+  // What the worker confirmed about the browsers on the profile. Without a
+  // confirmation the app keeps its hold on the profile until it runs out.
+  browser_closed: z.boolean().optional(),
+  swept: z.boolean().optional(),
 });
 
 export type LinkedinScanPlan = z.infer<typeof linkedinScanPlanSchema>;

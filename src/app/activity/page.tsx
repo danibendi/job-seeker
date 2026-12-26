@@ -16,7 +16,7 @@ import { retryRequest } from "@/lib/actions";
 import { getActivityData } from "@/lib/data";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -67,7 +67,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   // slowly.
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
   const hasAssistant = assistantStatus.state !== "none";
-  const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
+  // A LinkedIn reading the app planned itself never hides Search now.
+  const searchQueued = data.requests.some(({ request }) => ownerSearchInProgress(request));
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
@@ -93,7 +94,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const Icon = OUTCOME_ICONS[search.outcome.kind];
         const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
         // What the search read on LinkedIn, or why it left LinkedIn out, in the app's own words.
-        const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search)].filter((note): note is string => Boolean(note));
+        const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search, timeZone)].filter((note): note is string => Boolean(note));
         return <div className="run-row srow" key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
           <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}>{note}</span>)}</span>

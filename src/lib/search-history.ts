@@ -1,5 +1,6 @@
 import { isPartialSearchResult } from "./agent-tasks";
 import { isInterruptedTask } from "./assistant-status";
+import { linkedinContinuesLater } from "./linkedin-continuation";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
 
 /** How many searches Activity → Searches lists at first and adds per "Show more". */
@@ -28,6 +29,19 @@ export type SearchOutcome = {
 
 export const NO_EVALUATIONS: EvaluationCounts = { total: 0, active: 0, succeeded: 0 };
 
+/**
+ * Whether this request is a search the owner is waiting for, so Search now
+ * stays hidden until it ends. A LinkedIn reading the app planned itself is not
+ * one: it may wait hours for its drawn start, and whether a Search now may
+ * read LinkedIn is decided when a worker claims it. `isSearchQueued` in
+ * `data.ts` asks the database the same question.
+ */
+export function ownerSearchInProgress(request: { purpose: string; status: string; payload?: Record<string, unknown> | null }) {
+  return (request.purpose === "search_now" || request.purpose === "scheduled_search")
+    && (request.status === "open" || request.status === "in_progress")
+    && request.payload?.linkedinSitting !== true;
+}
+
 /** Parses the shown-row count from `?show=`, clamped to whole pages within the list bound. */
 export function searchListLength(value: string | undefined) {
   const requested = Number(value);
@@ -52,8 +66,7 @@ export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts
       return { kind: "checking", tone: "brand", label: `Checking roles · ${evaluations.total - evaluations.active} of ${evaluations.total}` };
     }
     if (isPartialSearchResult(task.result)) {
-      const continuation = task.result?.linkedin_continuation;
-      const continues = Boolean(continuation && typeof continuation === "object" && (continuation as Record<string, unknown>).resume === true);
+      const continues = linkedinContinuesLater(task.result);
       return { kind: "partly", tone: "warn", label: continues ? "Partly done · continues next search" : "Partly done" };
     }
     // Some checks failed or were cancelled: say how many of the roles were actually checked.

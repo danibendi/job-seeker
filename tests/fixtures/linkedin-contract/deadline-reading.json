@@ -1,0 +1,193 @@
+[
+  {
+    "arguments": {
+      "attempt": 1,
+      "plan_hash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "reason": "time_budget",
+      "task_id": "synthetic-linkedin-task",
+      "track": "fresh"
+    },
+    "call": "record_linkedin_scan_stop"
+  },
+  {
+    "arguments": {
+      "checkpoint": {
+        "linkedin_collection": {
+          "activePhase": "daily_1d",
+          "attempt": 1,
+          "collected": true,
+          "counters": {
+            "detail_acknowledgements": 0,
+            "details": 0,
+            "known": 24,
+            "model_calls": 0,
+            "observed": 25,
+            "page_receipts": 1,
+            "pages": 1,
+            "terminal_gap_receipts": 0
+          },
+          "phaseComplete": false,
+          "phaseSettled": false,
+          "planHash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "resumeRequired": true,
+          "stops": [
+            {
+              "reason": "time_budget",
+              "track": "fresh"
+            }
+          ],
+          "tracks": {
+            "backfill": {
+              "details": 0,
+              "pages": 0
+            },
+            "fresh": {
+              "details": 0,
+              "pages": 1
+            }
+          }
+        }
+      },
+      "message": "LinkedIn daily_1d scan incomplete; durable gaps retained: 1 pages, 25 observations, 0 detail reads. Evaluations may still be pending."
+    },
+    "call": "progress"
+  },
+  {
+    "arguments": {
+      "result": {
+        "active_phase": "daily_1d",
+        "browser_cost": {
+          "browser_usd": null,
+          "measured_total_usd": null,
+          "network_mb": null,
+          "network_usd": null
+        },
+        "browser_usage": {},
+        "collection": {
+          "detail_acknowledgements": 0,
+          "details": 0,
+          "known": 24,
+          "model_calls": 0,
+          "observed": 25,
+          "page_receipts": 1,
+          "pages": 1,
+          "terminal_gap_receipts": 0
+        },
+        "coverage_claim": "IDs observed on fetched LinkedIn pages; live offset changes and source caps prevent exhaustive coverage guarantees",
+        "gap_recorded": true,
+        "gaps": [],
+        "pace": {
+          "allowance": {
+            "jobPages": 20,
+            "resultPages": 10,
+            "seconds": 300
+          },
+          "browser": {
+            "languages": [
+              "en"
+            ],
+            "timeZone": "Etc/UTC",
+            "window": {
+              "height": 800,
+              "width": 1280
+            }
+          },
+          "browserClosed": true,
+          "browserOpened": true,
+          "connection": {
+            "addressStable": null,
+            "addressTag": null,
+            "country": null,
+            "held": null,
+            "mode": "local"
+          },
+          "finalCheck": "clear",
+          "gaps": {
+            "count": 0,
+            "maxSeconds": 0,
+            "minSeconds": 0,
+            "totalSeconds": 0
+          },
+          "jobPages": 0,
+          "jobsByAddress": 0,
+          "jobsFromList": 0,
+          "left": {
+            "jobPages": 1,
+            "searches": 0
+          },
+          "longPauses": {
+            "count": 0,
+            "skipped": 0,
+            "totalSeconds": 0
+          },
+          "onPage": {
+            "accountMenus": 0,
+            "clicks": 0,
+            "commands": 3,
+            "pointerMoves": 15,
+            "scriptClicks": 0,
+            "scriptScrolls": 0,
+            "waitGroups": [
+              22,
+              5,
+              3,
+              5,
+              0,
+              0,
+              0
+            ],
+            "waits": {
+              "count": 35,
+              "maxMs": 2635,
+              "minMs": 8,
+              "totalMs": 15735
+            },
+            "wheelBackNotches": 1,
+            "wheelNotches": 16
+          },
+          "responses": {
+            "errors": 0,
+            "pages": 0,
+            "refused": 0,
+            "slow": 0
+          },
+          "resultPages": 1,
+          "schemaVersion": 1,
+          "seconds": 60,
+          "startSeconds": null,
+          "startWaitSeconds": null,
+          "stopReason": "time_allowance",
+          "trouble": null
+        },
+        "phase_complete": false,
+        "phase_settled": false,
+        "provider_blocked": false,
+        "provider_limits": {
+          "max_pages_per_lane": 40,
+          "page_size": 25,
+          "visible_result_cap_per_lane": 1000
+        },
+        "resume_required": true,
+        "status": "partial",
+        "stops": [
+          {
+            "reason": "time_budget",
+            "track": "fresh"
+          }
+        ],
+        "summary": "LinkedIn daily_1d scan incomplete; durable gaps retained: 1 pages, 25 observations, 0 detail reads. Evaluations may still be pending.",
+        "tracks": {
+          "backfill": {
+            "details": 0,
+            "pages": 0
+          },
+          "fresh": {
+            "details": 0,
+            "pages": 1
+          }
+        }
+      }
+    },
+    "call": "complete"
+  }
+]

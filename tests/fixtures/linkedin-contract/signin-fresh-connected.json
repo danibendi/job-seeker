@@ -1,0 +1,14 @@
+[
+  {
+    "arguments": {
+      "account_name": "Avery Example",
+      "attempt": 1,
+      "browser_closed": true,
+      "connection": "zz",
+      "outcome": "connected",
+      "swept": true,
+      "task_id": "synthetic-linkedin-task"
+    },
+    "call": "finish_linkedin_signin"
+  }
+]

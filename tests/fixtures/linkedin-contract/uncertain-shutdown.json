@@ -1,0 +1,201 @@
+[
+  {
+    "arguments": {
+      "attempt": 1,
+      "plan_hash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "reason": "browser_unavailable",
+      "task_id": "synthetic-linkedin-task",
+      "track": "backfill"
+    },
+    "call": "record_linkedin_scan_stop"
+  },
+  {
+    "arguments": {
+      "attempt": 1,
+      "plan_hash": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "reason": "browser_unavailable",
+      "task_id": "synthetic-linkedin-task",
+      "track": "fresh"
+    },
+    "call": "record_linkedin_scan_stop"
+  },
+  {
+    "arguments": {
+      "checkpoint": {
+        "linkedin_collection": {
+          "activePhase": "daily_1d",
+          "attempt": 1,
+          "collected": false,
+          "counters": {
+            "detail_acknowledgements": 1,
+            "details": 1,
+            "known": 24,
+            "model_calls": 0,
+            "observed": 25,
+            "page_receipts": 1,
+            "pages": 1,
+            "terminal_gap_receipts": 0
+          },
+          "stops": [
+            {
+              "reason": "browser_unavailable",
+              "track": "backfill"
+            },
+            {
+              "reason": "browser_unavailable",
+              "track": "fresh"
+            },
+            {
+              "browserId": "session-123",
+              "reason": "cloud_lifecycle_uncertain"
+            }
+          ],
+          "tracks": {
+            "backfill": {
+              "details": 0,
+              "pages": 0
+            },
+            "fresh": {
+              "details": 1,
+              "pages": 1
+            }
+          }
+        },
+        "linkedin_collection_result": {
+          "active_phase": "daily_1d",
+          "block_reason": "browser_unavailable",
+          "browser_cost": {
+            "browser_usd": null,
+            "measured_total_usd": null,
+            "network_mb": null,
+            "network_usd": null
+          },
+          "browser_id": "session-123",
+          "browser_usage": {},
+          "collection": {
+            "detail_acknowledgements": 1,
+            "details": 1,
+            "known": 24,
+            "model_calls": 0,
+            "observed": 25,
+            "page_receipts": 1,
+            "pages": 1,
+            "terminal_gap_receipts": 0
+          },
+          "gap_recorded": true,
+          "pace": {
+            "allowance": {
+              "jobPages": 20,
+              "resultPages": 10,
+              "seconds": 300
+            },
+            "browser": {
+              "languages": [
+                "en"
+              ],
+              "timeZone": "Etc/UTC",
+              "window": {
+                "height": 800,
+                "width": 1280
+              }
+            },
+            "browserClosed": false,
+            "browserOpened": true,
+            "connection": {
+              "addressStable": true,
+              "addressTag": "79fd95b7cb40",
+              "country": "zz",
+              "held": true,
+              "mode": "managed"
+            },
+            "finalCheck": "clear",
+            "gaps": {
+              "count": 1,
+              "maxSeconds": 1.64,
+              "minSeconds": 1.64,
+              "totalSeconds": 1.6
+            },
+            "jobPages": 1,
+            "jobsByAddress": 0,
+            "jobsFromList": 1,
+            "left": null,
+            "longPauses": {
+              "count": 0,
+              "skipped": 0,
+              "totalSeconds": 0
+            },
+            "onPage": {
+              "accountMenus": 0,
+              "clicks": 1,
+              "commands": 4,
+              "pointerMoves": 45,
+              "scriptClicks": 0,
+              "scriptScrolls": 0,
+              "waitGroups": [
+                63,
+                14,
+                5,
+                8,
+                7,
+                0,
+                0
+              ],
+              "waits": {
+                "count": 97,
+                "maxMs": 7592,
+                "minMs": 8,
+                "totalMs": 57141
+              },
+              "wheelBackNotches": 1,
+              "wheelNotches": 42
+            },
+            "responses": {
+              "errors": 0,
+              "pages": 0,
+              "refused": 0,
+              "slow": 0
+            },
+            "resultPages": 1,
+            "schemaVersion": 1,
+            "seconds": 2,
+            "startSeconds": 0.0,
+            "startWaitSeconds": null,
+            "stopReason": "browser_unavailable",
+            "trouble": null
+          },
+          "provider_blocked": true,
+          "provider_limits": {
+            "max_pages_per_lane": 40,
+            "page_size": 25,
+            "visible_result_cap_per_lane": 1000
+          },
+          "resume_required": false,
+          "stops": [
+            {
+              "reason": "browser_unavailable",
+              "track": "backfill"
+            },
+            {
+              "reason": "browser_unavailable",
+              "track": "fresh"
+            }
+          ],
+          "tracks": {
+            "backfill": {
+              "details": 0,
+              "pages": 0
+            },
+            "fresh": {
+              "details": 1,
+              "pages": 1
+            }
+          }
+        }
+      },
+      "error": "Cloud browser stop was not confirmed; inspect it before another run Browser ID: session-123.",
+      "retryable": false,
+      "waiting_for_user": true
+    },
+    "call": "fail"
+  }
+]

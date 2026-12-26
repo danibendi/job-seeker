@@ -255,4 +255,20 @@ describe("LinkedIn scan contract", () => {
     expect(linkedinScanStopSchema.safeParse({ ...stop, detail_job_id: "123456789" }).success).toBe(true);
     expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "source_cap", detail_job_id: "123456789" }).success).toBe(false);
   });
+
+  it("accepts the kind of trouble only with the stop it belongs to", () => {
+    const stop = { track: "backfill", plan_hash: "e".repeat(64) };
+    for (const trouble of ["challenge", "different_account", "signed_out"]) {
+      expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "authentication_required", trouble }).success).toBe(true);
+      expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "source_backoff", trouble }).success).toBe(false);
+    }
+    for (const trouble of ["refused", "slow", "errors"]) {
+      expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "source_backoff", trouble }).success).toBe(true);
+      expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "authentication_required", trouble }).success).toBe(false);
+    }
+    // An earlier worker names no trouble; no other stop takes one, and no other word is one.
+    expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "source_backoff" }).success).toBe(true);
+    expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "source_cap", trouble: "refused" }).success).toBe(false);
+    expect(linkedinScanStopSchema.safeParse({ ...stop, reason: "source_backoff", trouble: "curious" }).success).toBe(false);
+  });
 });

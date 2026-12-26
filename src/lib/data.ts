@@ -38,6 +38,7 @@ import {
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { closedReviewTaskIds, reviewTaskTarget } from "@/lib/search-review";
+import { finishedLinkedinReadings } from "@/lib/linkedin-pacing-store";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { APPLY_PROMPT_STATUSES } from "@/lib/review";
@@ -125,6 +126,7 @@ async function loadAssistantStatus(
   const readExecution = () => store.select({
     searchExecutor: agentExecutionSettings.searchExecutor,
     evaluationExecutor: agentExecutionSettings.evaluationExecutor,
+    searchSources: agentExecutionSettings.searchSources,
   }).from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1).then((rows) => rows[0]);
   const readContacts = () => options.workerContacts
     ? Promise.resolve(options.workerContacts)
@@ -213,6 +215,8 @@ async function loadAssistantStatus(
   const lastSuccessfulSearchAt = searchDates.sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
   const searchExecutor = supportedExecutor(executionRow?.searchExecutor);
   const evaluationExecutor = supportedExecutor(executionRow?.evaluationExecutor);
+  const configuredSources = executionRow?.searchSources ?? [];
+  const linkedinIsOnlySource = configuredSources.length > 0 && configuredSources.every((source) => source === "linkedin");
 
   const status = computeAssistantStatus({
     assistantLabel,
@@ -227,7 +231,9 @@ async function loadAssistantStatus(
     waitingRequests,
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
-    hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
+    // LinkedIn is read at its own time each day, not at the scheduled one. With
+    // LinkedIn as the only source the scheduled time queues nothing, which is not a missed search.
+    hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0 || linkedinIsOnlySource,
   });
 
   return { status, lastSuccessfulSearchAt };
@@ -432,7 +438,10 @@ export async function getSettingsData() {
 
 export async function isSearchQueued() {
   if (!hasDatabase()) return false;
-  const [row] = await getDb().select({ id: requests.id }).from(requests).where(and(inArray(requests.purpose, ["search_now", "scheduled_search"]), inArray(requests.status, ["open", "in_progress"]))).limit(1);
+  // A reading of LinkedIn the app planned itself is not a search the owner is
+  // waiting for: it never hides Search now. Whether a Search now may read
+  // LinkedIn is decided when a worker claims it.
+  const [row] = await getDb().select({ id: requests.id }).from(requests).where(and(inArray(requests.purpose, ["search_now", "scheduled_search"]), inArray(requests.status, ["open", "in_progress"]), sql`${requests.payload}->'linkedinSitting' is distinct from 'true'::jsonb`)).limit(1);
   return Boolean(row);
 }
 
@@ -469,8 +478,10 @@ export type SearchHistoryRow = {
   createdAt: Date;
   leaseExpiresAt: Date | null;
   result: Record<string, unknown> | null;
-  /** Why this search left LinkedIn out ("signed_out", "not_connected"), if it did. */
+  /** Why this search left LinkedIn out ("signed_out", "resting" and so on), if it did. */
   linkedinSkipped: string | null;
+  /** What that reason needs to be put in words: when a rest ends and why, or how long the gap is. */
+  linkedinSkippedDetail: Record<string, unknown> | null;
   evaluations: { total: number; active: number; succeeded: number };
   /** Why this search waits when its executor is paused or offline, else null. */
   waitReason: string | null;
@@ -494,7 +505,8 @@ export async function getActivityData(searchLimit: number) {
     db.transaction(async (tx) => {
       const searchRows = await tx.select({ id: agentTasks.id, status: agentTasks.status, executor: agentTasks.executor, createdAt: agentTasks.createdAt, leaseExpiresAt: agentTasks.leaseExpiresAt, result: agentTasks.result,
         // Only the reason LinkedIn was left out; the rest of the payload stays with the operator.
-        linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'` })
+        linkedinSkipped: sql<string | null>`${agentTasks.payload}->>'linkedinSkipped'`,
+        linkedinSkippedDetail: sql<Record<string, unknown> | null>`${agentTasks.payload}->'linkedinSkippedDetail'` })
         .from(agentTasks).where(eq(agentTasks.kind, "search")).orderBy(desc(agentTasks.createdAt), desc(agentTasks.id)).limit(searchLimit + 1);
       const shown = searchRows.slice(0, searchLimit);
       const shownIds = shown.map((row) => row.id);
@@ -573,7 +585,7 @@ export async function getActivityData(searchLimit: number) {
  * pauses, and the legacy run log of automation runs reported from outside.
  */
 export async function getOperatorData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus(), linkedinReadings: {} as Awaited<ReturnType<typeof finishedLinkedinReadings>> };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -614,10 +626,12 @@ export async function getOperatorData() {
         workerPauses,
         workerContacts,
       });
-      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), assistantStatus };
+      // Every finished LinkedIn reading of the listed searches, so one stays on show after its task is taken up again.
+      const linkedinReadings = await finishedLinkedinReadings(tx, tasks.filter((task) => task.kind === "search").map((task) => task.id));
+      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), assistantStatus, linkedinReadings };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
-  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus } = snapshot;
+  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus, linkedinReadings } = snapshot;
   const registry = registeredWorkers();
   return {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
@@ -631,5 +645,6 @@ export async function getOperatorData() {
     registeredExecutors: [...new Set(registry.map((worker) => worker.executor as string))],
     timeZone,
     assistantStatus,
+    linkedinReadings,
   };
 }

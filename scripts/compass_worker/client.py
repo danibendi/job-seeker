@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from http.client import HTTPException, IncompleteRead
 from typing import Any
@@ -58,12 +59,39 @@ def encode_json_body(body: dict[str, Any]) -> bytes:
     return json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
+_READING_RECORD_HOLDERS = ("linkedin_collection", "linkedin_collection_result")
+
+
+def without_reading_record(checkpoint: Any) -> dict[str, Any]:
+    """A checkpoint without any LinkedIn reading record (``pace``) it holds.
+
+    A task taken up again arrives with the checkpoint of the attempt before,
+    and that can hold the earlier attempt's reading record. The record says
+    what that attempt read. This attempt must never send it back as its own,
+    so it is dropped wherever a checkpoint is handed on or merged: at the top
+    level and inside the two LinkedIn entries that carry one. Nothing else is
+    changed, and the checkpoint given is not modified.
+    """
+    if not isinstance(checkpoint, dict):
+        return {}
+    kept = {key: value for key, value in checkpoint.items() if key != "pace"}
+    for holder in _READING_RECORD_HOLDERS:
+        inner = kept.get(holder)
+        if isinstance(inner, dict) and "pace" in inner:
+            kept[holder] = {key: value for key, value in inner.items() if key != "pace"}
+    return kept
+
+
 @dataclass(frozen=True)
 class TaskClaim:
     task: dict[str, Any]
     claim_token: str
     lease_expires_at: str | None
     heartbeat_interval_seconds: float
+    # When this worker received the claim, on the monotonic clock. A reading
+    # with a time allowance counts it from here, whatever the worker does
+    # between receiving the task and starting it.
+    received_at: float | None = None
 
     @property
     def id(self) -> str:
@@ -86,11 +114,15 @@ class TaskClaim:
         interval = value.get("heartbeat_interval_seconds", 30)
         if not isinstance(interval, (int, float)) or isinstance(interval, bool):
             raise ApiError("Claim response contained an invalid heartbeat interval")
+        if isinstance(task.get("checkpoint"), dict):
+            # An earlier attempt's reading record is not this attempt's to repeat.
+            task = {**task, "checkpoint": without_reading_record(task["checkpoint"])}
         return cls(
             task=task,
             claim_token=token,
             lease_expires_at=value.get("lease_expires_at"),
             heartbeat_interval_seconds=max(1.0, min(float(interval), 300.0)),
+            received_at=time.monotonic(),
         )
 
 

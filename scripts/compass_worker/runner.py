@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
-from .client import ApiError, CompassClient, TaskClaim, encode_json_body
+from .client import ApiError, CompassClient, TaskClaim, encode_json_body, without_reading_record
 
 LOGGER = logging.getLogger("compass_worker")
 _MAX_COMPLETION_BODY_BYTES = 200_000
@@ -420,8 +420,12 @@ class WorkerRunner:
                     return True
                 # Recheck immediately before the request. The app's normal
                 # worker/token/attempt/lease checks remain the final fence.
-                previous_checkpoint = claim.task.get("checkpoint")
-                checkpoint = {**(previous_checkpoint if isinstance(previous_checkpoint, dict) else {}),
+                # What the attempt before left, without its LinkedIn reading
+                # record: that record is the earlier attempt's, and repeating
+                # it here would credit this attempt with reading it did not do.
+                # A record this attempt made is in ``result.checkpoint``.
+                previous_checkpoint = without_reading_record(claim.task.get("checkpoint"))
+                checkpoint = {**previous_checkpoint,
                               **(result.checkpoint or {}), "worker_shutdown": {
                     "signal_number": self._stop_signal, "cleanup_confirmed": True}}
                 if not keeper.authority_valid:

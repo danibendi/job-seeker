@@ -46,7 +46,10 @@ SECRET_FIELDS = {
 }
 # Phone-notification sender keys are optional; give both or neither.
 WEB_PUSH_SECRET_FIELDS = ("webPushPublicKeyFile", "webPushPrivateKeyFile")
-TASK_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate"}
+# What a stack file may list. A worker with LinkedIn enabled that runs searches
+# claims the owner's LinkedIn sign-ins as well, without being asked to: the
+# generated clock adds that kind itself. Naming it here is allowed, not needed.
+TASK_KINDS = {"question", "cv_tailor", "search", "linkedin_evaluate", "linkedin_signin"}
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -193,14 +196,20 @@ def validate(config: object) -> tuple[dict, list[str]]:
         fail("scheduler.nativeScriptName must be a file name")
 
     linkedin = object_at(config.get("linkedin"), "linkedin")
-    if type(linkedin.get("enabled")) is not bool or type(linkedin.get("blockMedia")) is not bool:
-        fail("linkedin.enabled and linkedin.blockMedia must be booleans")
+    if type(linkedin.get("enabled")) is not bool:
+        fail("linkedin.enabled must be a boolean")
     linkedin["browserUseApiKeyFile"] = absolute_path(linkedin.get("browserUseApiKeyFile"), "linkedin.browserUseApiKeyFile")
     linkedin["nodeExecutable"] = absolute_path(linkedin.get("nodeExecutable"), "linkedin.nodeExecutable")
     for name in ("profileId", "expectedAccountName", "proxyCountry"):
         linkedin[name] = string_at(linkedin.get(name), f"linkedin.{name}")
-    if linkedin["proxyCountry"] != "direct" and not re.fullmatch(r"[a-z]{2}", linkedin["proxyCountry"]):
-        fail("linkedin.proxyCountry must be direct or a two-letter country code")
+    # LinkedIn is opened only through a home-type connection in the user's own
+    # country. There is no default and no direct connection: the worker refuses
+    # to open LinkedIn without the country, so an enabled stack must name it.
+    if linkedin["enabled"] and not re.fullmatch(r"[a-z]{2}", linkedin["proxyCountry"]):
+        fail("linkedin.proxyCountry must be the two-letter code of the user's own country; LinkedIn is not opened without it")
+    # A worker that claims sign-ins must be able to open LinkedIn for them.
+    if "linkedin_signin" in kinds and not linkedin["enabled"]:
+        fail("worker.taskKinds may name linkedin_signin only when linkedin.enabled is true")
 
     warnings = [
         "The native job is rendered disabled; enable it only after real task-flow verification.",
@@ -208,6 +217,9 @@ def validate(config: object) -> tuple[dict, list[str]]:
     ]
     if not linkedin["enabled"]:
         warnings.append("LinkedIn browser collection is intentionally disabled.")
+    if "blockMedia" in linkedin:
+        # Accepted so an existing stack file still renders; it has no effect.
+        warnings.append("linkedin.blockMedia is no longer used: LinkedIn pages are loaded whole. Remove it from the stack file.")
     return config, warnings
 
 
@@ -336,7 +348,6 @@ def render(config: dict, output: Path, warnings: list[str]) -> dict:
                 "COMPASS_LINKEDIN_PROFILE_ID": config["linkedin"]["profileId"],
                 "COMPASS_LINKEDIN_EXPECTED_NAME": config["linkedin"]["expectedAccountName"],
                 "COMPASS_LINKEDIN_PROXY_COUNTRY": config["linkedin"]["proxyCountry"],
-                "COMPASS_LINKEDIN_BLOCK_MEDIA": "1" if config["linkedin"]["blockMedia"] else "0",
                 "COMPASS_NODE_BIN": config["linkedin"]["nodeExecutable"],
             })
         scheduler_values = {

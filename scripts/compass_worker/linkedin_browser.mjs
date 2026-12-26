@@ -1,15 +1,59 @@
-// Fixed read-only LinkedIn DOM transport. No cookies/storage/password inspection.
+// Fixed read-only LinkedIn DOM transport. No storage or password inspection,
+// and no cookie is set, changed, exported or kept. One cookie is looked at:
+// LinkedIn's session cookie, only to tell whether the browser is still signed
+// in to the same session as when the account name was read (see
+// sessionCookie). Its value and its hash stay inside this process. That same
+// cookie, and no other, is removed in one case: before a sign-in that has to
+// be seen to happen (forgetSession), so that a session left in the profile
+// cannot be taken for a new sign-in.
 // The signed CDP endpoint arrives on stdin and never appears in logs or argv.
+//
+// The reader opens job search and job pages only, the way one person browsing
+// jobs would: whole pages, no added request headers or injected page scripts,
+// real pointer and wheel input, and uneven waits (linkedin_pace.mjs). None of
+// that makes it undetectable. LinkedIn's terms forbid automated reading, and it
+// can still restrict the account.
+//
+// It presses and scrolls with the pointer and the wheel only. Where a control
+// cannot be reached that way, it does not act and reads less. In a reading it
+// looks at the page and at the session cookie before every pointer or wheel
+// event and before every page it opens itself (clearToAct). It acts only when
+// the page answered, shows no check, and still shows whose session it is: the
+// one navigation bar a person can see, its one account button, and the cookie
+// the account name was read with. The worker says at the start whose account
+// it expects, and a page that names another is never read. Once LinkedIn
+// refuses a request, or a page of a reading turns out to be a sign-in page, a
+// check or a page that does not show whose account it is, or the page stops
+// answering, it does nothing more for the rest of the session: no pointer or
+// wheel event and no new page. It never acts after the time the worker gave a
+// command. Before the worker ends the session it asks once more whether
+// anything of the kind was seen (`acknowledge`), and the reader closes its tab
+// and says whether the browser confirmed that and what it saw up to then
+// (`close`). A signal (SIGTERM, SIGINT, SIGHUP) tells it to end: it gives up
+// at once whatever it is waiting for, does nothing more on the page, still
+// answers those two, and closes its own tab if the worker never asks.
+import { createHash, randomBytes } from 'node:crypto';
 import readline from 'node:readline';
+import { between, clickHold, createRng, endOfListDelay, pointerPath, randomSeed, readingPlan,
+  settleDelay, summarize, targetPoint, thinkDelay, waitGroups, wheelBurst, whole } from './linkedin_pace.mjs';
 
 let socket, sessionId, targetId;
+// The reader's own tab. `tabAsked` is true from the moment the browser is
+// asked to open one, whether or not it answered. `tabMarker` is the address it
+// was asked to open: a blank page with a random tag that no other tab has, so
+// a tab whose creation was never confirmed can still be found in the browser's
+// list and closed. `tabNamed` is that tab's id when only the browser's own
+// notice named it. `tabDestroyed` is true once the browser said the tab is
+// gone, and `tabClosed` once its closing is confirmed.
+let tabAsked = false, tabMarker = null, tabNamed = null, tabDestroyed = false, tabClosed = false;
 let sequence = 0;
 const pending = new Map();
 const diagnosticMethods = new Set(['Target.getTargets', 'Target.createTarget',
-  'Target.attachToTarget', 'Target.closeTarget', 'Page.enable', 'Page.navigate',
-  'Network.enable', 'Network.setExtraHTTPHeaders', 'Emulation.setLocaleOverride',
-  'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest', 'Runtime.evaluate',
-  'Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride']);
+  'Target.attachToTarget', 'Target.closeTarget', 'Target.setDiscoverTargets', 'Page.enable', 'Page.navigate',
+  'Network.enable', 'Network.getCookies', 'Network.deleteCookies', 'Fetch.enable', 'Fetch.failRequest', 'Fetch.continueRequest',
+  'Runtime.evaluate',
+  'Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride',
+  'Input.dispatchMouseEvent']);
 const blockedTypes = new Set(['Image', 'Media', 'Font']);
 const blockingTasks = new Set();
 let blockMedia = false;
@@ -17,31 +61,370 @@ let blockingFailure = null;
 const blockedByType = { Image: 0, Media: 0, Font: 0 };
 let staleBlockingRequests = 0;
 let recoveredBlockingTimeouts = 0;
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
+// The worker starts this process with a fixed environment that carries no
+// NODE_ENV, so none of the test settings below can reach a real session.
+const testEnvironment = process.env.NODE_ENV === 'test';
 const configuredTestTimeout = Number(process.env.COMPASS_TEST_CDP_TIMEOUT_MS);
-const testMode = process.env.NODE_ENV === 'test' && Number.isSafeInteger(configuredTestTimeout) &&
+const testMode = testEnvironment && Number.isSafeInteger(configuredTestTimeout) &&
   configuredTestTimeout >= 10 && configuredTestTimeout <= 1000;
 const cdpTimeoutMs = testMode ? configuredTestTimeout : 20000;
 const navigateTimeoutMs = testMode ? configuredTestTimeout : 30000;
-const operationBudgetMs = testMode ? 250 : 55000;
-const commandBudgetMs = testMode ? 500 : 100000;
+// ---- How long looking and ending may take, in one place ----------------------
+// The worker's side of the ending is in browser.py (ACKNOWLEDGE_SECONDS,
+// CLOSE_SECONDS, EXIT_SECONDS). It sends the time for its last question and
+// for closing with each of those two commands, waits a little longer than it
+// sent, and kills a reader that has not ended after that: 6 + 7 + 4 = 17
+// seconds from the first of the two at the most. The numbers below are what
+// the reader uses when the worker names none, and each is below the worker's.
+//
+//   lookMs          one look at the page and at the cookie              4 s
+//   lookAgainMs     looking again while the page's state, or whose
+//                   session it is, cannot be established                10 s, or six looks; then the
+//                                                                       reading stops for good
+//   lastQuestionMs  the worker's last question                          4 s (the worker waits 6)
+//   closeMs         closing the tab and confirming it, after one last
+//                   look of at most a fifth of the time for closing     4 s (5 with the look; the worker waits 7)
+//   aloneMs         told to end and asked nothing more                  20 s, then the reader closes its
+//                                                                       tab and ends by itself
+//
+// Told to end (a signal), the reader gives up at once everything it has asked
+// of the browser and has not been answered, a page it asked for included, and
+// asks nothing more of it except for those two commands. A page it asked for
+// would otherwise be waited for up to navigateTimeoutMs.
+const lookMs = testMode ? configuredTestTimeout : 4_000;
+const lookAgainMs = testMode ? configuredTestTimeout * 3 : 10_000;
+const LOOK_TRIES = 6;
+const lookPauseMs = testMode ? 5 : 250;
+const lastQuestionMs = testMode ? Math.max(250, configuredTestTimeout * 4) : 4_000;
+// Closing the reader's tab has its own short time, whatever is left of the
+// command that came before it: a command that ran out of time must not leave
+// the tab open.
+const closeMs = testMode ? Math.max(250, configuredTestTimeout * 4) : 4_000;
+const aloneMs = testMode ? Math.max(400, configuredTestTimeout * 8) : 20_000;
+// One command may include the time a person spends reading a page, so it gets
+// longer than a bare page load. The worker waits a little longer than this.
+const operationBudgetMs = testMode ? 250 : 170000;
+const commandBudgetMs = testMode ? 500 : 200000;
+// Tests fix the random sequence, shrink the waits and point the reader at a
+// LinkedIn-shaped test page instead of LinkedIn.
+const configuredSeed = Number(process.env.COMPASS_TEST_PACE_SEED);
+const rng = createRng(testEnvironment && Number.isSafeInteger(configuredSeed) ? configuredSeed : randomSeed());
+const configuredScale = Number(process.env.COMPASS_TEST_PACE_SCALE);
+const paceScale = !testEnvironment ? 1
+  : process.env.COMPASS_TEST_PACE_SCALE !== undefined && configuredScale >= 0 && configuredScale <= 1 ? configuredScale
+  : testMode ? 0 : 1;
+const linkedinHost = (() => {
+  if (!testEnvironment || !process.env.COMPASS_TEST_LINKEDIN_ORIGIN) return 'www.linkedin.com';
+  const origin = new URL(process.env.COMPASS_TEST_LINKEDIN_ORIGIN);
+  if (origin.protocol !== 'https:' || /(^|\.)linkedin\.com$/i.test(origin.hostname)) throw new Error('test_origin_invalid');
+  return origin.hostname;
+})();
+// LinkedIn's own hosts: linkedin.com and every name under it. A refusal from
+// one of them is LinkedIn refusing the reader. Other hosts a page loads from
+// (its content network, advertisers, analytics) say nothing about the account.
+const linkedinSite = linkedinHost === 'www.linkedin.com' ? 'linkedin.com' : linkedinHost;
+const linkedinOwned = host => host === linkedinSite || host.endsWith('.' + linkedinSite);
+// LinkedIn answers a refused or throttled request with one of these.
+const REFUSAL_STATUSES = new Set([403, 429, 999]);
+// A test may replace the clock with one that moves only when the reader
+// waits, so its waits are exact and take no time. A real session always runs
+// on real time: the setting is read only inside the test guard above.
+const virtualClock = testEnvironment && process.env.COMPASS_TEST_VIRTUAL_CLOCK === '1';
+let virtualNow = 1_800_000_000_000;
+const now = () => virtualClock ? virtualNow : Date.now();
+const sleepers = new Set();
+/** Lets time pass. Ends early when LinkedIn refuses a request meanwhile. */
+function sleep(ms) {
+  if (virtualClock) {
+    virtualNow += ms;
+    return new Promise(resolve => setImmediate(resolve));
+  }
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); sleepers.delete(done); resolve(); };
+    const timer = setTimeout(done, ms);
+    sleepers.add(done);
+  });
+}
+const WHEEL_NOTCH = 100;
+// What the current command did, in numbers only: no page content.
+let pace = newPaceLog();
+let response = newResponseLog();
+// Answers from LinkedIn's own hosts over the whole session, and how many of
+// them the worker has been told about. Each answer to the worker carries what
+// arrived since the one before, so none is lost between two commands.
+const arrived = { refused: 0, serverErrors: 0 };
+const told = { refused: 0, serverErrors: 0 };
+let pointer = null;
+let viewport = null;
+// The longest a job may stay on screen in the current command; the worker
+// lowers it when little of the sitting is left.
+let readBudgetMs = 150_000;
+// Attempts in a row to open a job from the result list that did not show it.
+let listFailures = 0;
+// A sign-in session: the account name read from the account menu, the page it
+// was read on and a one-way hash of the browser's LinkedIn session cookie as
+// it was then. The name is used again only on that page and while that cookie
+// is unchanged, which is checked before every use. The hash is compared here
+// and goes nowhere else.
+let knownAccount = null;
+// A reading: the account name and that hash as they were when the name was
+// read. From then on the reader acts only while the browser's cookie is that
+// one; another cookie, or none, ends the reading.
+let held = null;
+// The cookie's hash while the name is being read for the first time: the two
+// clicks that open and close the account menu rely on it.
+let pendingSession = null;
+// Whose account the worker expects, folded for comparison; null when it named
+// none (a sign-in session). A reading does not start without it.
+let expectedAccount = null;
+const documentResponses = new Map();
+// True once this session reads job pages. A sign-in session never does: the
+// owner drives that page herself.
+let reading = false;
+// The first refusal LinkedIn gave in this session. It is never cleared: after
+// it the reader opens, presses and scrolls nothing more.
+let refusal = null;
+// The first time a page of this reading was a sign-in page or a check, or did
+// not show whose account it is. Like a refusal it is never cleared: after it
+// the reader opens, presses and scrolls nothing more. `auth` is what the page
+// said about the account, read once; `pathname` is where the browser was sent
+// when a change of address gave it away; `check` says the page asked for a
+// sign-in or a check (and not only failed to name the account); `kind` names
+// the trouble when the reader knows it ('different_account', 'signed_out').
+let signInStop = null;
+// Set once the reader could not establish what the page shows, or what the
+// session cookie is, for as long as it looks again (lookAgainMs). Like a
+// refusal it is never cleared: nothing more is opened, pressed or scrolled.
+let unknownStop = null;
+// The page's own frame, so a change of address inside an embedded frame is
+// not taken for the page's.
+let mainFrameId = null;
+// True once this session has asked the browser for a page.
+let pageOpened = false;
+// Whether the current command's deadline is the time the worker gave it.
+let budgetBound = false;
+
+// True once the reader was told to end by a signal: from the worker, which
+// stopped waiting for a command, or from whatever stopped the worker and
+// everything it started. The command that is running stops where it is, and
+// nothing more is opened, pressed or scrolled in this session. The worker's
+// last question and its request to close the tab are still answered. It is
+// never cleared.
+let ending = false;
+// True while the worker's last question, or its request to close the tab, is
+// being answered: the only things still done once the reader is ending.
+let lastWords = false;
+
+/** True once this reading must do nothing more: a refusal, sign-in trouble, or a page it cannot make out. */
+const stopped = () => reading && Boolean(signInStop || refusal || unknownStop);
+
+/** Stops the reader the moment trouble is known, or it was told to end. */
+function guard() {
+  if (ending && !lastWords) throw new Error('reader_ending');
+  if (!reading) return;
+  if (signInStop) throw new Error('linkedin_sign_in_stop');
+  if (refusal) throw new Error('linkedin_refused');
+  if (unknownStop) throw new Error('page_state_unknown');
+}
+
+/**
+ * Ends at once whatever the reader is in the middle of: a wait, and anything
+ * it has asked of the page and not yet been answered, a page it asked for
+ * included (a page that is being replaced may never answer, and a browser may
+ * never say that a page arrived). Told to end, it gives up everything else it
+ * asked of the browser as well. Only an answer the browser is owed for a
+ * request it paused is still sent. Nothing new is asked afterwards (guard).
+ */
+function stopNow(code = 'linkedin_stopped') {
+  for (const done of [...sleepers]) done();
+  if (!reading && !ending) return;
+  for (const [id, request] of [...pending]) {
+    if (request.owed || !(ending || request.onPage)) continue;
+    pending.delete(id);
+    clearTimeout(request.timer);
+    const error = new Error(code);
+    error.cdpMethod = request.method;
+    request.reject(error);
+  }
+}
+
+function noteRefusal(status) {
+  arrived.refused += 1;
+  if (refusal) return;
+  refusal = { status, auth: null };
+  stopNow();
+}
+
+function noteSignInStop({ auth = null, pathname = null, check = true, kind = null } = {}) {
+  if (!reading || signInStop) return;
+  signInStop = { auth, pathname, check, kind };
+  stopNow();
+}
+
+function noteUnknownStop() {
+  if (!reading || unknownStop) return;
+  unknownStop = { at: now() };
+  stopNow();
+}
+
+// Words in an address that mean LinkedIn wants a sign-in or a check. The page
+// itself is judged by the same words (PAGE_CHECK).
+const CHECK_PATH = /checkpoint|challenge|authwall|login|signup/;
+
+/**
+ * The browser says the page's address changed, at any time: while a command
+ * runs or between two commands. In a reading, an address that asks for a
+ * sign-in or a check stops the reader for the rest of the session.
+ */
+function observeNavigation(method, params) {
+  const frame = method === 'Page.frameNavigated' ? params?.frame : { id: params?.frameId, url: params?.url };
+  if (!frame || typeof frame.id !== 'string' || typeof frame.url !== 'string') return;
+  if (method === 'Page.frameNavigated') {
+    if (frame.parentId) return;
+    mainFrameId = frame.id;
+  } else if (frame.id !== mainFrameId) return;
+  let pathname;
+  try { pathname = new URL(frame.url).pathname; } catch { return; }
+  if (CHECK_PATH.test(pathname)) noteSignInStop({ pathname });
+}
+
+const outOfTime = () => Object.assign(new Error(budgetBound ? 'time_budget' : 'browser_timeout'), { outOfTime: true });
+
+function newPaceLog() {
+  // scriptClicks and scriptScrolls stay 0: nothing is pressed or scrolled by
+  // script. They remain in the record so its shape does not change.
+  // accountMenus counts how often the account menu was opened to read the
+  // account name: once in a reading when the session cookie can be read and
+  // stays the same, at every look at a page when it cannot be read. The
+  // record shows which it was.
+  return { waits: [], wheelNotches: 0, wheelBackNotches: 0, pointerMoves: 0, clicks: 0, scriptClicks: 0, scriptScrolls: 0,
+    accountMenus: 0 };
+}
+
+function newResponseLog() {
+  return { status: null, commitMs: null, complete: null };
+}
+
+/**
+ * How LinkedIn answered, for the worker: the page of this command, and how
+ * many refusals and server errors arrived since the answer before this one,
+ * while a command ran or between two. Once a refusal is known every answer
+ * says so. Taking the snapshot marks those as told.
+ */
+function responseSnapshot() {
+  const snapshot = { ...response, refused: Math.max(refusal ? 1 : 0, arrived.refused - told.refused),
+    serverErrors: arrived.serverErrors - told.serverErrors };
+  told.refused = arrived.refused;
+  told.serverErrors = arrived.serverErrors;
+  return snapshot;
+}
+
+function paceSnapshot() {
+  return { waits: summarize(pace.waits), waitGroups: waitGroups(pace.waits),
+    wheelNotches: pace.wheelNotches, wheelBackNotches: pace.wheelBackNotches,
+    pointerMoves: pace.pointerMoves, clicks: pace.clicks, scriptClicks: pace.scriptClicks,
+    scriptScrolls: pace.scriptScrolls, accountMenus: pace.accountMenus };
+}
+
+/** Waits like a person would. Every wait in the reader goes through here. */
+async function pause(ms) {
+  await wait(ms * paceScale);
+}
+
+/**
+ * A wait that tests cannot shrink: the page needs this long whatever the pace.
+ * No wait outlasts the command's deadline, and none goes on after a refusal.
+ */
+async function wait(ms) {
+  guard();
+  const waited = Math.max(0, Math.round(ms));
+  const left = operationDeadline - now();
+  if (waited >= left) {
+    if (left > 0) {
+      pace.waits.push(Math.round(left));
+      await sleep(left);
+    }
+    guard();
+    throw outOfTime();
+  }
+  pace.waits.push(waited);
+  if (waited > 0) await sleep(waited);
+  guard();
+}
+
+// The browser glides to its new position for a moment after the wheel turns.
+let lastWheelAt = 0;
+async function afterWheelGlide() {
+  if (testMode || virtualClock) return;
+  const left = lastWheelAt + 190 - now();
+  if (left > 0) await wait(left);
+}
+
+/**
+ * Looks at uneven intervals until `ready` says yes or patience runs out. The
+ * page gets at least a second and a half whatever the pace, so a test that
+ * shrinks the waits still gives the browser time to show the page.
+ */
+async function until(ready, patienceMs) {
+  const deadline = now() + (testMode ? 0 : Math.max(1_500, patienceMs * paceScale));
+  for (;;) {
+    if (await ready()) return true;
+    if (now() >= deadline || now() >= operationDeadline - 5_000) return false;
+    await wait(testMode ? 0 : Math.max(40, between(rng, 420, 900) * paceScale));
+  }
+}
+
+/**
+ * Looks at a control until two looks in a row find it in the same place, so
+ * the pointer is never aimed at something that is still moving.
+ */
+async function settledRect(read) {
+  let prior = await read();
+  for (let look = 0; look < 8 && prior && !testMode; look++) {
+    await wait(between(rng, 110, 190));
+    const next = await read();
+    if (!next || (Math.abs(next.x - prior.x) < 1 && Math.abs(next.y - prior.y) < 1)) return next;
+    prior = next;
+  }
+  return prior;
+}
 let operationDeadline = Number.POSITIVE_INFINITY;
 let commandDeadline = Number.POSITIVE_INFINITY;
 
-async function cdp(method, params = {}, page = true, blockingTask = false) {
+async function cdp(method, params = {}, page = true, blockingTask = false, patienceMs = null) {
   return await new Promise((resolve, reject) => {
-    const id = ++sequence;
-    const methodTimeout = method === 'Page.navigate' ? navigateTimeoutMs : cdpTimeoutMs;
+    // Told to end: nothing more is asked of the browser, except for the
+    // worker's last question and for closing the tab.
+    if (ending && !lastWords && !blockingTask) {
+      const error = new Error('reader_ending');
+      error.cdpMethod = method;
+      reject(error);
+      return;
+    }
+    const methodTimeout = patienceMs ?? (method === 'Page.navigate' ? navigateTimeoutMs : cdpTimeoutMs);
     const deadline = blockingTask ? commandDeadline : operationDeadline;
-    const timeoutMs = Math.max(1, Math.min(methodTimeout, deadline - Date.now()));
+    const left = deadline - now();
+    // Nothing is asked of the browser once the command's time is up.
+    if (left <= 0) {
+      const error = outOfTime();
+      error.cdpMethod = method;
+      reject(error);
+      return;
+    }
+    const id = ++sequence;
+    const timeoutMs = Math.max(1, Math.min(methodTimeout, left));
     const timer = setTimeout(() => {
       pending.delete(id);
-      const error = new Error('browser_timeout');
+      // Cut short by the time the worker gave the command, not by the browser.
+      const error = timeoutMs < methodTimeout ? outOfTime() : new Error('browser_timeout');
       error.cdpMethod = method;
       reject(error);
     }, timeoutMs);
-    pending.set(id, { resolve, reject, timer, method });
+    // A look at the page, an event sent to it or a page that was asked for can
+    // be given up when the reading stops. An answer the browser is owed for a
+    // request it paused cannot.
+    pending.set(id, { resolve, reject, timer, method, onPage: page && !blockingTask, owed: blockingTask });
     try {
       socket.send(JSON.stringify({ id, method, params, ...(page && sessionId ? { sessionId } : {}) }));
     } catch (error) {
@@ -146,8 +529,29 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
   });
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data);
+    // The browser's own notices about its tabs: the reader's tab was made (its
+    // answer to the request may never come), or it is gone.
+    if (message.method === 'Target.targetCreated' && !message.sessionId) {
+      const info = message.params?.targetInfo;
+      if (tabMarker && info?.url === tabMarker && typeof info.targetId === 'string') tabNamed = info.targetId;
+      return;
+    }
+    if (message.method === 'Target.targetDestroyed' && !message.sessionId) {
+      const gone = message.params?.targetId;
+      if (typeof gone === 'string' && (gone === targetId || gone === tabNamed)) tabDestroyed = true;
+      return;
+    }
     if (message.method === 'Fetch.requestPaused' && message.sessionId === sessionId) {
       handlePausedRequest(message);
+      return;
+    }
+    if (message.method === 'Network.responseReceived' && message.sessionId === sessionId) {
+      observeResponse(message.params);
+      return;
+    }
+    if ((message.method === 'Page.frameNavigated' || message.method === 'Page.navigatedWithinDocument') &&
+        message.sessionId === sessionId) {
+      observeNavigation(message.method, message.params);
       return;
     }
     const request = pending.get(message.id);
@@ -171,6 +575,12 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
     }
     pending.clear();
   });
+  // The browser tells the reader when a tab is made or destroyed. A browser
+  // that refuses this is used without it: its list of tabs still says whether
+  // the reader's tab is gone.
+  await cdp('Target.setDiscoverTargets', { discover: true }, false).catch(error => {
+    if (error.message !== 'browser_command_failed') throw error;
+  });
   let reusedStartupTarget = false;
   if (dedicatedProfile) {
     const { targetInfos } = await cdp('Target.getTargets', {}, false);
@@ -182,15 +592,29 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
     }
   }
   if (!targetId) {
-    ({ targetId } = await cdp('Target.createTarget', { url: 'about:blank' }, false));
+    // A blank page, like any new tab. The tag after it is seen by nothing but
+    // this browser's own list of tabs.
+    tabMarker = 'about:blank#' + randomBytes(8).toString('hex');
+    tabAsked = true;
+    try {
+      ({ targetId } = await cdp('Target.createTarget', { url: tabMarker }, false));
+    } catch (error) {
+      // The browser said no: there is no tab. Any other failure (no answer, a
+      // lost connection) leaves a tab the reader may have and cannot name yet.
+      if (error.message === 'browser_command_failed') tabAsked = false;
+      throw error;
+    }
+    if (typeof targetId !== 'string' || !targetId) {
+      targetId = undefined;
+      throw new Error('browser_command_failed');
+    }
   }
   ({ sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true }, false));
   await cdp('Page.enable');
+  // Read-only: response codes show when LinkedIn refuses or slows down. No
+  // header is added and no language or locale is forced; the hosted browser
+  // sets both to match the connection's country.
   await cdp('Network.enable');
-  await cdp('Network.setExtraHTTPHeaders', {
-    headers: { 'Accept-Language': 'en-US,en;q=0.9' },
-  });
-  await cdp('Emulation.setLocaleOverride', { locale: 'en-US' });
   blockMedia = shouldBlockMedia === true;
   if (blockMedia) {
     await cdp('Fetch.enable', {
@@ -202,25 +626,272 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
   return { connected: true, reusedStartupTarget, mediaBlocking: blockMedia };
 }
 
-async function evaluate(expression) {
-  const value = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+function observeResponse(params) {
+  const status = params?.response?.status;
+  if (!Number.isInteger(status)) return;
+  let host = '';
+  try { host = new URL(params.response.url).hostname.toLowerCase(); } catch {}
+  const document = params.type === 'Document' && typeof params.loaderId === 'string';
+  if (document) {
+    if (documentResponses.size > 50) documentResponses.clear();
+    documentResponses.set(params.loaderId, status);
+  }
+  // A refusal from one of LinkedIn's own hosts, on a page or on anything a
+  // page asks for, at any time: remembered for the rest of the session. A
+  // refusal from any other host is not LinkedIn refusing the reader.
+  if (!linkedinOwned(host)) return;
+  if (REFUSAL_STATUSES.has(status)) noteRefusal(status);
+  // A server error from LinkedIn, on a page or on anything a page asks for,
+  // while a command runs or between two: every one is counted, over the whole
+  // session, and none is stored.
+  else if (status >= 500) arrived.serverErrors += 1;
+}
+
+async function evaluate(expression, patienceMs = null) {
+  // Only a test names another host; a real session reads the expression as written.
+  const source = linkedinHost === 'www.linkedin.com' ? expression : expression.replaceAll('www.linkedin.com', linkedinHost);
+  const value = await cdp('Runtime.evaluate', { expression: source, returnByValue: true, awaitPromise: true },
+    true, false, patienceMs);
   if (value.exceptionDetails) throw new Error('browser_dom_changed');
   return value.result.value;
 }
 
+async function measureViewport() {
+  const size = await evaluate('({width: window.innerWidth, height: window.innerHeight})');
+  viewport = Number.isFinite(size?.width) && Number.isFinite(size?.height) && size.width > 200 && size.height > 200
+    ? { width: Math.floor(size.width), height: Math.floor(size.height) } : { width: 1280, height: 720 };
+  return viewport;
+}
+
+/** True for a question the browser refused, failed or did not answer in the time it had: nothing was learned. */
+const unanswered = error => error?.message === 'browser_command_failed' || error?.message === 'browser_dom_changed' ||
+  (error?.message === 'browser_timeout' && !error.outOfTime);
+
+/** An account name as it is compared: one space between words, and no difference between capitals and small letters. */
+const fold = name => name.split(/\s+/).filter(Boolean).join(' ').toUpperCase().toLowerCase();
+const sameAccount = (left, right) => left.length === 1 && right.length === 1 && fold(left[0]) === fold(right[0]);
+
+/**
+ * One look at the page and at the session cookie, asked together so that it
+ * costs one exchange with the browser. Nothing is touched and nothing is sent
+ * to LinkedIn. `page` is null when the page did not answer or what it said
+ * cannot be read; `cookie.answered` is false when the browser did not say what
+ * the cookie is. Neither is ever taken for "nothing wrong".
+ */
+async function lookOnce(expression = LOOK, patienceMs = lookMs) {
+  const patience = Math.max(1, Math.min(lookMs, patienceMs));
+  const [page, cookie] = await Promise.allSettled([evaluate(expression, patience), sessionCookie(patience)]);
+  for (const answer of [page, cookie]) {
+    // Out of time, told to end, stopped by an answer that arrived meanwhile,
+    // or the browser is gone: that is what happened, not an unanswered look.
+    if (answer.status === 'rejected' && !unanswered(answer.reason)) throw answer.reason;
+  }
+  const value = page.status === 'fulfilled' ? page.value : null;
+  const readable = Boolean(value) && typeof value === 'object' && typeof value.signInCheck === 'boolean' &&
+    typeof value.shell === 'boolean' && Array.isArray(value.names) && value.names.every(name => typeof name === 'string');
+  return { page: readable ? value : null,
+    cookie: cookie.status === 'fulfilled' ? cookie.value : { answered: false, mark: null } };
+}
+
+/**
+ * The browser is no longer in the session the account name was read in: its
+ * cookie is another one or gone, or the page names another account. The
+ * reading ends at once, as "another account" when the page names one and as
+ * "signed out" otherwise.
+ */
+function noteSessionLost(page) {
+  const names = page?.names ?? [];
+  const other = names.length === 1 &&
+    (held ? !sameAccount(names, held.names) : expectedAccount !== null && fold(names[0]) !== expectedAccount);
+  noteSignInStop({ check: false, kind: other ? 'different_account' : 'signed_out',
+    auth: { authenticated: other, challenge: false, identities: other ? names : [], linkedin: true,
+      ...(typeof page?.pathname === 'string' ? { pathname: page.pathname } : {}) } });
+}
+
+/**
+ * Before the reader sends anything to a page of a reading, a pointer or wheel
+ * event or the address of another page: one look that was answered, shows no
+ * check, and still shows whose session this is. That means the one navigation
+ * bar a person can see with its one account button (PAGE_CHECK), and the
+ * session cookie the account name was read with.
+ *
+ * A check ends the reading. So does a cookie that is another one or gone, or
+ * another account's name on the page: at once. While the page or the browser
+ * does not answer, or the bar is not there, nothing is sent and the reader
+ * looks again, for lookAgainMs or LOOK_TRIES looks. Then the reading ends for
+ * good: as a page that does not show whose account it is when the looks were
+ * answered, and as a page the reader cannot make out when they were not.
+ * Looking sends nothing to LinkedIn.
+ *
+ * `forPage` is the look before the reader opens another page. Once a name
+ * was read it asks for exactly the same. Before any name was read (the page
+ * before this one failed to load, say) there is no session to compare with:
+ * the page must have answered and show no check, and the browser must hold a
+ * session cookie; the page that is opened next has to show whose it is before
+ * anything on it is touched. An event is never sent in that state.
+ */
+async function clearToAct({ forPage = false } = {}) {
+  if (!reading || !pageOpened) return;
+  const until = now() + lookAgainMs;
+  for (let tries = 1; ; tries++) {
+    guard();
+    const { page, cookie } = await lookOnce();
+    guard();
+    if (page?.signInCheck) noteSignInStop({ pathname: typeof page.pathname === 'string' ? page.pathname : null });
+    const session = held ? held.session : pendingSession;
+    // No session cookie: nobody is signed in, whatever the page shows.
+    if (cookie.answered && (session !== null ? cookie.mark !== session : cookie.mark === null)) noteSessionLost(page);
+    if (page && held && page.names.length > 0 && !sameAccount(page.names, held.names)) noteSessionLost(page);
+    guard();
+    const answered = Boolean(page) && cookie.answered;
+    if (answered && (session !== null ? page.shell : forPage)) return;
+    if (tries >= LOOK_TRIES || now() >= until) {
+      if (answered) {
+        noteSignInStop({ check: false, kind: 'signed_out', auth: { authenticated: false, challenge: false,
+          identities: [], linkedin: true, ...(typeof page.pathname === 'string' ? { pathname: page.pathname } : {}) } });
+      } else noteUnknownStop();
+      guard();
+    }
+    await sleep(lookPauseMs);
+  }
+}
+
+/**
+ * A sign-in session is the owner's page, and the reader presses one thing on
+ * it: the account button. It does not press while the page shows a check or
+ * does not answer.
+ */
+async function clearForSignIn() {
+  if (!pageOpened) return;
+  let page = null;
+  try {
+    page = await evaluate(LOOK, lookMs);
+  } catch (error) {
+    if (!unanswered(error)) throw error;
+  }
+  if (!page || typeof page.signInCheck !== 'boolean' || page.signInCheck) throw new Error('pointer_withheld');
+}
+
+/**
+ * One pointer or wheel event. The page and the session are looked at just
+ * before each one (clearToAct), so once the page has turned into a sign-in
+ * page or a check, has stopped answering or no longer shows whose session it
+ * is, at most the event that was already on its way is sent and none after it.
+ * In a sign-in session a press is never left without its release.
+ */
+async function mouse(type, point, extra = {}) {
+  guard();
+  if (reading) await clearToAct();
+  else if (type !== 'mouseReleased') await clearForSignIn();
+  guard();
+  await cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'none', buttons: 0,
+    pointerType: 'mouse', ...extra });
+}
+
+/** Moves the pointer along a curved path in uneven steps, like a hand on a mouse. */
+async function movePointer(to) {
+  await measureViewport();
+  if (!pointer) {
+    pointer = { x: whole(rng, 60, viewport.width - 60), y: whole(rng, 60, viewport.height - 60) };
+    await mouse('mouseMoved', pointer);
+  }
+  for (const step of pointerPath(rng, pointer, to, viewport)) {
+    await pause(step.waitMs);
+    await mouse('mouseMoved', step);
+    pointer = { x: step.x, y: step.y };
+    pace.pointerMoves += 1;
+  }
+}
+
+/**
+ * Moves to a point and clicks it. `onTarget` looks again once the pointer has
+ * arrived and must confirm that the intended control is what is under it;
+ * otherwise nothing is pressed. The reader only ever clicks three things: the
+ * account button, a job's title in the result list and "show more" in a job
+ * description. It must never land on anything else, such as Apply or Save.
+ */
+async function clickAt(point, onTarget) {
+  await movePointer(point);
+  await pause(thinkDelay(rng) * 0.45);
+  if (!(await onTarget(pointer))) return false;
+  await mouse('mousePressed', pointer, { button: 'left', buttons: 1, clickCount: 1 });
+  await pause(clickHold(rng));
+  await mouse('mouseReleased', pointer, { button: 'left', buttons: 0, clickCount: 1 });
+  pace.clicks += 1;
+  return true;
+}
+
+/** Turns the wheel a few notches where the pointer is. Negative goes back up. */
+async function turnWheel(burst) {
+  const direction = burst.notches < 0 ? -1 : 1;
+  const count = Math.abs(burst.notches);
+  for (let index = 0; index < count; index++) {
+    if (index > 0) await pause(burst.gaps[index - 1] ?? 60);
+    await mouse('mouseWheel', pointer, { deltaX: 0, deltaY: direction * WHEEL_NOTCH });
+    lastWheelAt = now();
+  }
+  if (direction < 0) pace.wheelBackNotches += count; else pace.wheelNotches += count;
+}
+
+/** Puts the pointer somewhere inside a rectangle, unless it is already there (or `elsewhere` asks for a new spot). */
+async function pointerInto(rect, elsewhere = false) {
+  const inside = pointer && pointer.x > rect.x + 4 && pointer.x < rect.x + rect.width - 4 &&
+    pointer.y > rect.y + 4 && pointer.y < rect.y + rect.height - 4;
+  if (!inside || elsewhere) {
+    await movePointer({
+      x: Math.round(between(rng, rect.x + rect.width * 0.2, rect.x + rect.width * 0.8)),
+      y: Math.round(between(rng, rect.y + rect.height * 0.25, rect.y + rect.height * 0.75)),
+    });
+  }
+}
+
 async function navigate(value) {
   const url = new URL(value);
-  if (url.protocol !== 'https:' || url.hostname !== 'www.linkedin.com' || url.username || url.password ||
+  if (url.protocol !== 'https:' || url.hostname !== linkedinHost || url.username || url.password ||
       !/^\/(login(?:\/en-us)?\/?|jobs(?:\/search\/?|\/view\/\d{6,40}\/?|\/?)?)$/.test(url.pathname)) {
     throw new Error('unapproved_browser_url');
   }
-  const result = await cdp('Page.navigate', { url: url.href });
-  if (result.errorText) throw new Error('browser_navigation_failed');
-  await delay(2200);
-  for (let i = 0; i < 12; i++) {
-    if (await evaluate('document.readyState === "complete"')) break;
-    await delay(500);
+  // Never after a refusal or sign-in trouble, whatever asked for the page, and
+  // never away from a page of a reading that the reader has not just looked
+  // at: a check that appeared meanwhile is caught here, before it is left.
+  guard();
+  await clearToAct({ forPage: true });
+  guard();
+  documentResponses.clear();
+  const started = now();
+  pageOpened = true;
+  let result;
+  try {
+    result = await cdp('Page.navigate', { url: url.href });
+  } catch (error) {
+    // The wait for the page was given up, because it was refused or the
+    // reader was told to end. How the page itself was answered, when the
+    // browser already said, is still what the worker is told.
+    const status = documentResponses.values().next().value ?? null;
+    if (status !== null) response = { ...response, status, commitMs: now() - started };
+    throw error;
   }
+  if (typeof result.frameId === 'string') mainFrameId = result.frameId;
+  if (result.errorText) throw new Error('browser_navigation_failed');
+  // The page itself was refused, wherever the address ended up: looked at as
+  // soon as the page arrives, before anything is done on it, and once more
+  // when it has loaded in case the browser reported the answer late.
+  const pageAnswer = () => {
+    const status = documentResponses.get(result.loaderId) ?? null;
+    response = { ...response, status };
+    if (REFUSAL_STATUSES.has(status) && !refusal) noteRefusal(status);
+    guard();
+  };
+  response = { ...response, commitMs: now() - started };
+  pageAnswer();
+  response = { ...response, complete: await pageLoaded() };
+  pageAnswer();
+}
+
+/** Waits for the page to finish loading, looking at uneven intervals. */
+async function pageLoaded() {
+  await pause(settleDelay(rng));
+  return await until(async () => await evaluate('document.readyState === "complete"').catch(() => false), 7_000);
 }
 
 function explicitZeroResult(auth, requestedPage, footer, verification = {}) {
@@ -231,36 +902,62 @@ function explicitZeroResult(auth, requestedPage, footer, verification = {}) {
       recommendationCardsExcluded: 0, visibleZeroStates: 1, ...verification}};
 }
 
-// DOM interpretation here is structural extraction. Eligibility and relevance
-// are model decisions performed later against full evidence and current policy.
-const AUTH = String.raw`(() => {
+// What a page shows about the session: whether it asks for a sign-in or a
+// check, and whose account it is. One definition, used by the full look at a
+// page (AUTH), by the look before every pointer or wheel event (LOOK) and to
+// find the account button (meButton).
+const PAGE_CHECK = String.raw`(() => {
   const path = location.pathname;
-  const text = document.body.innerText;
-  const linkedinOrigin = location.protocol === 'https:' && location.hostname === 'www.linkedin.com';
+  const linkedin = location.protocol === 'https:' && location.hostname === 'www.linkedin.com';
   const visible = element => Boolean(element.getClientRects().length) &&
     getComputedStyle(element).visibility !== 'hidden' &&
     element.getBoundingClientRect().width > 1 && element.getBoundingClientRect().height > 1;
-  const legacyNav = document.querySelector('.global-nav, nav[aria-label="Primary Navigation"]');
-  const legacyNames = legacyNav ? [...legacyNav.querySelectorAll('img.global-nav__me-photo, .global-nav__me img')]
-    .map(e => e.getAttribute('alt')?.trim()).filter(Boolean) : [];
-  const modernNav = [...document.querySelectorAll('header nav')].find(nav => {
+  // Evidence of whose session this is counts only where a person could see
+  // it: not in an element that is hidden or transparent, or inside one.
+  const shown = element => visible(element) && (typeof element.checkVisibility !== 'function' ||
+    element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true,
+      visibilityProperty: true}));
+  // The reader knows LinkedIn's English labels only. A navigation bar counts
+  // as a signed-in one only when it shows all of them. In any other language
+  // the page is not read: the reader could not tell a check from a job there.
+  const english = nav => {
     const labels = new Set([...nav.querySelectorAll('a, button')]
-      .filter(visible)
-      .map(element => (element.getAttribute('aria-label') || element.innerText || '')
-        .split(',')[0].trim().replace(/^\d+\s+/, ''))
+      .filter(shown)
+      .flatMap(element => [(element.getAttribute('aria-label') || '').split(',')[0],
+        ...(element.innerText || '').split(/\n+/).map(line => line.split(',')[0])])
+      .map(label => label.trim().replace(/^\d+\s+/, ''))
       .filter(Boolean));
     return ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications', 'Me']
       .every(label => labels.has(label));
-  });
-  const menus = [...document.querySelectorAll('[role="menu"]')].filter(visible);
-  const accountMenus = menus.filter(menu => {
+  };
+  // LinkedIn's navigation, in its older and its newer layout: every bar a
+  // person can see, counted once (the older layout puts one inside another).
+  // Exactly one English bar is evidence; two are not "one".
+  const bars = [...document.querySelectorAll('.global-nav, nav[aria-label="Primary Navigation"], header nav')]
+    .filter(shown);
+  const navs = bars.filter(bar => !bars.some(other => other !== bar && other.contains(bar))).filter(english);
+  const nav = navs.length === 1 ? navs[0] : null;
+  const label = element => (element.innerText || '').trim();
+  // The account button: the older layout marks it, the newer one labels it
+  // "Me". Exactly one that a person can see; two are not "one".
+  const controls = nav ? [...nav.querySelectorAll('.global-nav__me, button')]
+    .filter(element => shown(element) && (element.matches('.global-nav__me') || label(element) === 'Me')) : [];
+  const accountButtons = controls.filter(control => !controls.some(other => other !== control && other.contains(control)));
+  const accountButton = accountButtons.length === 1 ? accountButtons[0] : null;
+  // The older layout shows the account's photo in that button, and the
+  // photo's description is the account name. A photo nobody can see names
+  // nobody.
+  const photoLayout = Boolean(nav) && Boolean(nav.querySelector('.global-nav__me, img.global-nav__me-photo'));
+  const photos = nav ? [...nav.querySelectorAll('img.global-nav__me-photo, .global-nav__me img')].filter(shown) : [];
+  const photoNames = photos.map(photo => photo.getAttribute('alt')?.trim()).filter(Boolean);
+  const accountMenus = [...document.querySelectorAll('[role="menu"]')].filter(shown).filter(menu => {
     const lines = (menu.innerText || '').split(/\n+/).map(line => line.trim()).filter(Boolean);
     return lines.includes('Sign out') && Boolean(menu.querySelector('a[href*="/in/"]'));
   });
-  const modernNames = [...new Set(accountMenus
+  const menuNames = [...new Set(accountMenus
     .flatMap(menu => [...menu.querySelectorAll('a[href*="/in/"]')])
     .filter(link => {
-      if (!visible(link)) return false;
+      if (!shown(link)) return false;
       try {
         const url = new URL(link.href, location.origin);
         return url.origin === 'https://www.linkedin.com' && /^\/in\/[^/]+\/?$/.test(url.pathname);
@@ -268,22 +965,55 @@ const AUTH = String.raw`(() => {
     })
     .map(link => (link.innerText || '').split(/\n+/).map(line => line.trim()).find(Boolean) || '')
     .filter(name => name && !/^(view profile|sign out)$/i.test(name) && name.length <= 120))];
-  const identities = [...new Set([...legacyNames, ...modernNames])];
-  const modernMeButtons = modernNav ? [...modernNav.querySelectorAll('button')]
-    .filter(button => visible(button) && (button.innerText || '').trim() === 'Me').length : 0;
-  const modernAuthenticated = Boolean(modernNav) && accountMenus.length === 1 && modernNames.length === 1;
+  const identities = [...new Set([...photoNames, ...menuNames])];
+  const legacyShell = document.querySelector('.global-nav, nav[aria-label="Primary Navigation"]');
   const restriction = /temporarily restricted|unusual activity|security verification|too many requests/i;
   const restrictionSurfaces = [...document.querySelectorAll(
     '[role="alert"], [role="dialog"], .global-alert, .artdeco-toast-item, .artdeco-inline-feedback'
   )].filter(visible);
-  const challenge = /checkpoint|challenge|authwall|login|signup/.test(path) ||
+  const challenge = ${CHECK_PATH}.test(path) ||
     [...document.querySelectorAll('iframe[src*="captcha"], #captcha-internal')].some(visible) ||
     restrictionSurfaces.some(element => restriction.test(element.innerText || '')) ||
-    (!legacyNav && !modernNav && restriction.test(text));
-  return {authenticated: linkedinOrigin && !challenge && (Boolean(legacyNav) || modernAuthenticated),
-          challenge, identities, pathname: path, title: document.title, linkedin: linkedinOrigin,
-          needsAccountMenu: linkedinOrigin && !challenge && Boolean(modernNav) &&
-            modernNames.length === 0 && modernMeButtons === 1};
+    // Words of a job description are not a check when the page has LinkedIn's
+    // navigation around them, whatever language that is in.
+    (!legacyShell && navs.length === 0 && restriction.test(document.body.innerText));
+  // Exactly one account button, whether the name is already on the page or
+  // still inside the closed account menu.
+  const photoNamed = Boolean(accountButton) && photos.length === 1 && accountButton.contains(photos[0]) &&
+    photoNames.length === 1;
+  const menuNamed = Boolean(accountButton) && accountMenus.length === 1 && menuNames.length === 1;
+  // What a person sees of whose session this is with nothing opened: the one
+  // bar, its one account button and, where the layout shows the account's
+  // photo, that one photo inside the button.
+  const shell = linkedin && !challenge && Boolean(accountButton) &&
+    (photoLayout ? photos.length === 1 && accountButton.contains(photos[0]) : photos.length === 0);
+  return {challenge, path, linkedin, accountButton, accountMenus, identities, shell,
+    // Signed in means this page itself shows the English navigation with
+    // exactly one account button and exactly one account name. A page that
+    // shows no name, more than one, or more than one account button is not
+    // taken as signed in.
+    signedIn: linkedin && !challenge && identities.length === 1 && (photoNamed || menuNamed),
+    // The newer layout keeps the name in the account menu, behind the button.
+    needsMenu: linkedin && !challenge && Boolean(accountButton) && !photoLayout && identities.length === 0 &&
+      label(accountButton) === 'Me'};
+})()`;
+
+// The look before every pointer or wheel event and every page the reader
+// opens itself: is this a sign-in page or a check, and does it still show
+// whose session it is (and, when a name is on the page, which).
+const LOOK = `(() => { const seen = ${PAGE_CHECK};
+  return {signInCheck: seen.challenge, pathname: seen.path, shell: seen.shell, names: seen.identities}; })()`;
+
+// DOM interpretation here is structural extraction. Eligibility and relevance
+// are model decisions performed later against full evidence and current policy.
+const AUTH = `(() => {
+  const seen = ${PAGE_CHECK};
+  return {authenticated: seen.signedIn, challenge: seen.challenge, identities: seen.identities, pathname: seen.path,
+          title: document.title, linkedin: seen.linkedin, needsAccountMenu: seen.needsMenu,
+          // What the look before an event gives as well.
+          signInCheck: seen.challenge, shell: seen.shell, names: seen.identities,
+          // Which page this is: the same until the browser loads another one.
+          page: performance.timeOrigin};
 })()`;
 
 function shouldRetryMissingAuth(auth) {
@@ -291,45 +1021,252 @@ function shouldRetryMissingAuth(auth) {
     /^\/jobs(?:\/?|\/search\/?|\/view\/\d{6,40}\/?)$/.test(auth.pathname || '');
 }
 
-async function authenticate() {
-  const readWithAccountMenu = async () => {
+// Where the account button is, when exactly one is visible, and whether it is
+// what lies under a given point.
+const meButton = (point = null) => `(() => {
+  const seen = ${PAGE_CHECK};
+  if (!seen.accountButton || seen.challenge) return null;
+  const box = seen.accountButton.getBoundingClientRect();
+  const aim = ${point ? JSON.stringify({ x: point.x, y: point.y }) : 'null'};
+  const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
+  return {x: box.x, y: box.y, width: box.width, height: box.height, menuOpen: seen.accountMenus.length === 1,
+    hit: Boolean(under && seen.accountButton.contains(under))};
+})()`;
+
+/**
+ * Opens or closes the account menu with a real click on the account button.
+ * True when the menu is then as wanted. The button is pressed with the pointer
+ * or not at all: if the click is not possible or did nothing, the menu stays
+ * as it is and the page simply shows no account name.
+ */
+async function pressAccountButton(wantOpen) {
+  let button = await evaluate(meButton());
+  if (!button) return false;
+  if (button.menuOpen === wantOpen) return true;
+  if (!(button.width > 4 && button.height > 4)) return false;
+  try {
+    await clickAt(targetPoint(rng, button), async at => (await evaluate(meButton(at)))?.hit === true);
+  } catch (error) {
+    // A sign-in session's page showed a check or did not answer: not pressed.
+    if (error.message !== 'pointer_withheld') throw error;
+    return false;
+  }
+  await pause(thinkDelay(rng));
+  button = await evaluate(meButton());
+  return Boolean(button) && button.menuOpen === wantOpen;
+}
+
+/** What a page says about the account, without the reader's own bookkeeping. */
+function authEvidence(auth) {
+  const evidence = { ...auth };
+  for (const own of ['needsAccountMenu', 'page', 'unsettled', 'signInCheck', 'shell', 'names', 'lost']) delete evidence[own];
+  return evidence;
+}
+
+/**
+ * The browser's LinkedIn session cookie as a one-way hash (`mark`), or null
+ * when there is none. `answered` is false when the browser would not say or
+ * did not answer: that is not "no cookie". Asking the browser touches nothing
+ * on the page and sends nothing to LinkedIn. The cookie and the hash are only
+ * ever compared in this process: neither is part of a result, a record, a
+ * diagnostic or an error.
+ */
+async function sessionCookie(patienceMs = null) {
+  let answer;
+  try {
+    answer = await cdp('Network.getCookies', { urls: ['https://' + linkedinHost + '/'] }, true, false, patienceMs);
+  } catch (error) {
+    // Out of time, a stopped reading and a closed browser stay what they are.
+    if (!unanswered(error)) throw error;
+    return { answered: false, mark: null };
+  }
+  if (!Array.isArray(answer?.cookies)) return { answered: false, mark: null };
+  const values = answer.cookies
+    .filter(cookie => cookie?.name === 'li_at' && typeof cookie.value === 'string' && cookie.value !== '')
+    .map(cookie => cookie.value)
+    .sort();
+  return { answered: true, mark: values.length ? createHash('sha256').update(values.join('\n')).digest('hex') : null };
+}
+
+/**
+ * Removes LinkedIn's session cookie from the browser, and no other cookie,
+ * for a sign-in that has to be seen to happen: afterwards nobody is signed in
+ * to LinkedIn there until somebody signs in. Done through the browser alone:
+ * nothing is sent to LinkedIn, and the cookie's value is neither read out nor
+ * kept. `forgotten` is true only when the browser then answered that it holds
+ * no such cookie.
+ */
+async function forgetSession() {
+  const address = 'https://' + linkedinHost + '/';
+  const sessionCookies = answer => (Array.isArray(answer?.cookies) ? answer.cookies : null)
+    ?.filter(cookie => cookie?.name === 'li_at') ?? null;
+  const before = sessionCookies(await cdp('Network.getCookies', { urls: [address] }));
+  if (before === null) return { forgotten: false, removed: 0 };
+  for (const cookie of before) {
+    await cdp('Network.deleteCookies', { name: 'li_at',
+      ...(typeof cookie.domain === 'string' && cookie.domain ? { domain: cookie.domain } : { url: address }),
+      ...(typeof cookie.path === 'string' && cookie.path ? { path: cookie.path } : {}),
+      ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}) });
+  }
+  const after = sessionCookies(await cdp('Network.getCookies', { urls: [address] }));
+  knownAccount = null;
+  return { forgotten: after !== null && after.length === 0, removed: before.length };
+}
+
+/**
+ * Whose account a page of a sign-in session shows. The owner drives that
+ * page, so nothing here ends the session.
+ */
+async function authenticateSignIn() {
+  const look = async settled => {
     let auth = await evaluate(AUTH);
-    if (auth.needsAccountMenu) {
-      const opened = await evaluate(String.raw`(() => {
-        const visible = element => Boolean(element.getClientRects().length) &&
-          getComputedStyle(element).visibility !== 'hidden';
-        const buttons = [...document.querySelectorAll('header nav button')]
-          .filter(button => visible(button) && (button.innerText || '').trim() === 'Me');
-        if (buttons.length !== 1) return false;
-        buttons[0].click();
-        return true;
-      })()`);
-      if (opened) {
-        await delay(500);
-        auth = await evaluate(AUTH);
-        await evaluate(String.raw`(() => {
-          const visible = element => Boolean(element.getClientRects().length) &&
-            getComputedStyle(element).visibility !== 'hidden';
-          const buttons = [...document.querySelectorAll('header nav button')]
-            .filter(element => visible(element) && (element.innerText || '').trim() === 'Me');
-          const accountMenus = [...document.querySelectorAll('[role="menu"]')]
-            .filter(menu => visible(menu) && (menu.innerText || '').split(/\n+/)
-              .map(line => line.trim()).includes('Sign out') &&
-              Boolean(menu.querySelector('a[href*="/in/"]')));
-          if (buttons.length === 1 && accountMenus.length === 1) buttons[0].click();
-        })()`);
+    if (!auth.needsAccountMenu) {
+      // Not a plain signed-in page: a check, no English navigation, a name on
+      // the page itself or no single account button. A name held from an
+      // earlier look is dropped. A jobs page that may still be drawing its
+      // navigation is judged on its second look.
+      if (settled || !shouldRetryMissingAuth(auth)) knownAccount = null;
+      return auth;
+    }
+    // The account name sits in a menu. Opening that menu at every look is not
+    // what a person does, so the name read once is kept for the page it was
+    // read on, but it is never used without evidence that the browser is
+    // still in the same session: the session cookie is looked at before every
+    // use. With another cookie, none or an unreadable one, the menu is opened
+    // and the name read again.
+    const { mark } = await sessionCookie();
+    if (knownAccount && mark !== null && knownAccount.session === mark && knownAccount.page === auth.page) {
+      return { ...auth, authenticated: true, identities: knownAccount.names };
+    }
+    knownAccount = null;
+    if (await pressAccountButton(true)) {
+      pace.accountMenus += 1;
+      const shown = await evaluate(AUTH);
+      // The cookie just after the name was read must be the one from just
+      // before the menu was opened. If it changed meanwhile, nobody can say
+      // which session the name belongs to: the name is not accepted, and the
+      // page counts as one that does not show whose account it is.
+      const after = (await sessionCookie()).mark;
+      await pressAccountButton(false);
+      if (shown.authenticated && after !== mark) {
+        return { ...shown, authenticated: false, identities: [], needsAccountMenu: false, unsettled: true };
       }
+      // A name read with no cookie to go by is good for this look only.
+      if (shown.authenticated) knownAccount = { page: shown.page, names: shown.identities, session: mark };
+      auth = shown;
     }
     return auth;
   };
-  let auth = await readWithAccountMenu();
-  if (shouldRetryMissingAuth(auth)) {
-    await delay(750);
-    auth = await readWithAccountMenu();
+  let auth = await look(false);
+  // A page that is still drawing its navigation gets one more look, a moment
+  // later. A name that was refused because the session changed under it does not.
+  if (!auth.unsettled && shouldRetryMissingAuth(auth)) {
+    await pause(between(rng, 600, 1300));
+    auth = await look(true);
   }
-  const { needsAccountMenu: _ignored, ...result } = auth;
-  return result;
+  return authEvidence(auth);
 }
+
+/**
+ * Whose account a page of a reading shows, and whether it is the session the
+ * reading began in. The reading goes on only with all of this: the page and
+ * the browser answered; the page is no check; the browser holds a session
+ * cookie; the page shows the one navigation bar and its one account button;
+ * and the account name, read once (from the account menu or from the page),
+ * is the one the worker expects and was read with the cookie the browser
+ * still holds. Anything else ends the reading here, before any pointer or
+ * wheel event beyond the two clicks that open and close the account menu.
+ */
+async function authenticateReading() {
+  // The page and the cookie, asked together. While either does not answer,
+  // nothing is done and the reader looks again, as before any event.
+  const fullLook = async () => {
+    const until = now() + lookAgainMs;
+    for (let tries = 1; ; tries++) {
+      guard();
+      const { page, cookie } = await lookOnce(AUTH);
+      guard();
+      if (page && cookie.answered) return { auth: page, mark: cookie.mark };
+      if (tries >= LOOK_TRIES || now() >= until) {
+        noteUnknownStop();
+        guard();
+      }
+      await sleep(lookPauseMs);
+    }
+  };
+  const nobody = (auth, lost = null) => ({ ...auth, authenticated: false, identities: [], needsAccountMenu: false,
+    ...(lost ? { lost } : {}) });
+  const another = (auth, names) => ({ ...auth, authenticated: true, identities: names, needsAccountMenu: false,
+    lost: 'different_account' });
+  const look = async () => {
+    let { auth, mark } = await fullLook();
+    if (auth.challenge) return auth;
+    // No session cookie: nobody is signed in, whatever the page shows.
+    if (mark === null) return nobody(auth, 'signed_out');
+    if (held) {
+      // The session the name was read in must be the one the browser is in
+      // now, and a name the page shows itself must be that name.
+      if (mark !== held.session) {
+        return auth.identities.length === 1 && !sameAccount(auth.identities, held.names)
+          ? another(auth, auth.identities) : nobody(auth, 'signed_out');
+      }
+      if (auth.identities.length > 0 && !sameAccount(auth.identities, held.names)) {
+        return auth.identities.length === 1 ? another(auth, auth.identities) : nobody(auth, 'signed_out');
+      }
+      // Still to be drawn, perhaps: judged again on the second look.
+      if (!auth.shell) return nobody(auth);
+      return { ...auth, authenticated: true, identities: held.names, needsAccountMenu: false };
+    }
+    let named = null;
+    if (auth.authenticated) named = { names: auth.identities, session: mark };
+    else if (auth.needsAccountMenu) {
+      // The account name sits in a menu. It is opened once in a reading, with
+      // a real click, and the name read there is kept with the cookie's hash.
+      pendingSession = mark;
+      try {
+        if (await pressAccountButton(true)) {
+          pace.accountMenus += 1;
+          const shown = await fullLook();
+          await pressAccountButton(false);
+          // The cookie just after the name was read must be the one from
+          // just before the menu was opened. If it changed meanwhile, nobody
+          // can say which session the name belongs to: it is not accepted.
+          if (shown.auth.authenticated && shown.mark !== mark) return { ...nobody(shown.auth), unsettled: true };
+          if (shown.auth.authenticated) named = { names: shown.auth.identities, session: mark };
+          auth = shown.auth;
+        }
+      } finally {
+        pendingSession = null;
+      }
+    }
+    if (!named) return auth;
+    // The name is compared here, before anything of the page is read or
+    // scrolled: another account's page gets no further input.
+    if (fold(named.names[0]) !== expectedAccount) return another(auth, named.names);
+    held = named;
+    return { ...auth, authenticated: true, identities: named.names, needsAccountMenu: false };
+  };
+  let auth = await look();
+  // A page that is still drawing its navigation gets one more look, a moment
+  // later. Nothing that was decided (a check, a lost session, another
+  // account, a name that moved under the look) is looked at twice.
+  if (!auth.unsettled && !auth.lost && shouldRetryMissingAuth(auth)) {
+    await pause(between(rng, 600, 1300));
+    auth = await look();
+  }
+  const kind = auth.lost ?? null;
+  const evidence = authEvidence(auth);
+  // A page of a reading that does not show whose account it is, or shows
+  // another account, ends the reading: nothing more is opened, pressed or
+  // scrolled in this session.
+  if (kind === 'different_account' || !evidence.authenticated) {
+    noteSignInStop({ auth: evidence, check: evidence.challenge === true, kind });
+  }
+  guard();
+  return evidence;
+}
+
+const authenticate = async () => (reading ? await authenticateReading() : await authenticateSignIn());
 
 async function search(url) {
   await navigate(url);
@@ -360,7 +1297,12 @@ async function search(url) {
   let resultBoundaryKnown = true;
   let recommendationCardsExcluded = 0;
   let priorCount = -1, stable = 0;
-  for (let i = 0; i < 35; i++) {
+  // A person scrolls the list with the wheel, a few notches at a time. The
+  // reader scrolls it no other way. A list that is not on screen, or that the
+  // wheel does not move, is left where it is and the page is reported as not
+  // fully read.
+  let listStuck = false, stalled = 0, priorTop = null, wheeled = false;
+  for (let i = 0; i < 90; i++) {
     const rows = await evaluate(String.raw`(() => {
       const modernRoots = [...document.querySelectorAll('li[data-occludable-job-id]')];
       const modernParents = [...new Set(modernRoots.map(root => root.parentElement).filter(Boolean))];
@@ -446,17 +1388,49 @@ async function search(url) {
         const page = document.scrollingElement;
         if (page && page.clientHeight > 0 && cards.length && cards.every(card => page.contains(card))) list = page;
       }
-      if (!list) return {boundaryKnown, atEnd: false};
+      if (!list) return {boundaryKnown, atEnd: false, area: null, top: null};
       const end = list.scrollTop + list.clientHeight >= list.scrollHeight - 8;
-      list.scrollBy(0, Math.max(200, list.clientHeight * .8));
-      return {boundaryKnown, atEnd: end};
+      const top = list.scrollTop;
+      // The part of the list that is on screen, where the pointer can rest.
+      const box = list === document.scrollingElement ?
+        {left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight} : list.getBoundingClientRect();
+      const left = Math.max(0, box.left), upper = Math.max(0, box.top);
+      const right = Math.min(window.innerWidth, box.right), lower = Math.min(window.innerHeight, box.bottom);
+      const area = right - left > 40 && lower - upper > 40 ?
+        {x: left, y: upper, width: right - left, height: lower - upper} : null;
+      return {boundaryKnown, atEnd: end, area, top};
     })()`);
     resultBoundaryKnown = atEnd.boundaryKnown;
     if (!resultBoundaryKnown) break;
     stable = items.size === priorCount && atEnd.atEnd ? stable + 1 : 0;
     priorCount = items.size;
     if (stable >= 3) break;
-    await delay(250);
+    if (atEnd.atEnd) {
+      await pause(endOfListDelay(rng));
+      continue;
+    }
+    if (!atEnd.area) {
+      listStuck = true;
+      break;
+    }
+    // The wheel must have moved the list since the last look, or it is not
+    // reaching it (another element is under the pointer).
+    if (wheeled && priorTop !== null && atEnd.top === priorTop) stalled += 1; else stalled = 0;
+    priorTop = atEnd.top;
+    if (stalled >= 3) {
+      listStuck = true;
+      break;
+    }
+    // After a stall the pointer rests somewhere else in the list, as a person
+    // would try, before the wheel is turned again.
+    await pointerInto(atEnd.area, stalled > 0);
+    // After a stall only scroll forward, so the next look can tell if it moved.
+    const burst = wheelBurst(rng, { mayReverse: stalled === 0 });
+    await turnWheel(burst);
+    wheeled = burst.notches > 0;
+    if (!wheeled) priorTop = null;
+    await pause(burst.pauseMs);
+    await afterWheelGlide();
   }
   const footer = await evaluate(`(() => {
     const visible = element => Boolean(element?.getClientRects().length) &&
@@ -486,7 +1460,8 @@ async function search(url) {
   const cardsComplete = resultBoundaryKnown && missingTitles.size === 0 && unidentifiedCards === 0;
   return {auth, items: resultBoundaryKnown ? [...items.values()] : [],
     exhausted: explicitEnd && !capped && cardsComplete && (stable >= 3 || footer.zero),
-    stopReason: !resultBoundaryKnown ? 'result_boundary_unverified' : capped ? 'source_cap' :
+    stopReason: !resultBoundaryKnown ? 'result_boundary_unverified' : listStuck ? 'list_not_scrollable' :
+      capped ? 'source_cap' :
       !explicitEnd && !footer.hasNext && !largerPage ? 'pagination_unverified' : null,
     nextPage: requestedPage + 1, footer, fullyLoaded: cardsComplete && verifiedPage && (stable >= 3 || footer.zero),
     verification: {requestedPage, stableAtEndObservations: stable, unidentifiedCards,
@@ -494,13 +1469,99 @@ async function search(url) {
       recommendationCardsExcluded, visibleZeroStates: 0}};
 }
 
-async function details(id) {
-  await navigate('https://www.linkedin.com/jobs/view/' + id + '/');
-  const auth = await authenticate();
-  if (!auth.authenticated) return { auth };
+// The whole job page: its main column, when the address is this job's.
+const PAGE_ROOT = "document.querySelector('main')";
+const pageSelected = id => `window.location.pathname === '/jobs/view/${id}/'`;
+
+// The job shown beside the result list after a click on its card: the largest
+// block around the one "About the job" heading that holds no result card.
+const PANE_ROOT = String.raw`(() => {
+  const headings = [...document.querySelectorAll('main h2')]
+    .filter(element => (element.innerText || '').trim() === 'About the job');
+  if (headings.length !== 1) return null;
+  const cards = [...document.querySelectorAll(
+    'li[data-occludable-job-id], .jobs-search-results__list-item, .job-card-container[data-job-id]')];
+  let root = null;
+  for (let node = headings[0].parentElement; node && node !== document.body; node = node.parentElement) {
+    if (cards.some(card => node.contains(card))) break;
+    root = node;
+  }
+  return root;
+})()`;
+// The pane is this job's only when the address names it and the pane's own
+// header (above the description) links to it. While the pane still shows the
+// job opened before, or anything else, it is not selected, so another job's
+// text is never taken for this one.
+const paneLink = id => `(() => {
+  const main = ${PANE_ROOT};
+  if (!main) return null;
+  const about = [...main.querySelectorAll('h2')].find(element => (element.innerText || '').trim() === 'About the job');
+  if (!about) return null;
+  const link = [...main.querySelectorAll('a[href*="/jobs/view/"]')].find(element =>
+    Boolean(element.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+    new RegExp('/jobs/view/(?:[^/?#]*-)?${id}(?:[/?#]|$)').test(element.getAttribute('href') || ''));
+  return link ? link.href : null;
+})()`;
+const paneSelected = id => `(new URLSearchParams(window.location.search).get('currentJobId') === '${id}' && ` +
+  `Boolean(${paneLink(id)}))`;
+const jobShown = (root, selected) => `(() => { const main = ${root}; return Boolean(main) && (${selected}); })()`;
+
+// The part of a job that is on screen, where the pointer rests while reading.
+const readArea = root => `(() => {
+  const main = ${root};
+  if (!main) return null;
+  const box = main.getBoundingClientRect();
+  const left = Math.max(0, box.left), upper = Math.max(0, box.top);
+  const right = Math.min(window.innerWidth, box.right), lower = Math.min(window.innerHeight, box.bottom);
+  return right - left > 80 && lower - upper > 80 ?
+    {x: left, y: upper, width: right - left, height: lower - upper} : null;
+})()`;
+
+async function expand(root, selected) {
+  const expansion = await findExpander(root, selected);
+  if (!expansion.expander) return expansion;
+  // "Show more" may be below the fold: scroll to it with the wheel, then press it.
+  let target = expansion.expander;
+  const area = await evaluate(readArea(root));
+  if (area) {
+    await pointerInto(area);
+    for (let turn = 0; turn < 14 && (target.y < 70 || target.y + target.height > target.viewportHeight - 40); turn++) {
+      const down = target.y + target.height > target.viewportHeight - 40;
+      const burst = wheelBurst(rng, { mayReverse: false });
+      await turnWheel({ ...burst, notches: down ? burst.notches : -burst.notches });
+      await pause(Math.min(burst.pauseMs, 900));
+      await afterWheelGlide();
+      const again = await findExpander(root, selected);
+      if (!again.expander) return again;
+      target = again.expander;
+    }
+    target = await settledRect(async () => (await findExpander(root, selected)).expander ?? null);
+    if (!target) return await findExpander(root, selected);
+  }
+  // Before the press there was exactly one collapsed control in the description
+  // and it was this one. Once it no longer reads "more", it has been opened; the
+  // description is still refused later if any part of it is left collapsed.
+  if (target.width > 4 && target.height > 4 && target.y >= 0 && target.y + target.height <= target.viewportHeight) {
+    const clicked = await clickAt(targetPoint(rng, target),
+      async at => (await findExpander(root, selected, at)).expander?.hit === true);
+    if (clicked) {
+      await pause(between(rng, 450, 1100));
+      const after = await findExpander(root, selected);
+      if (after.boundaryKnown !== true) return after;
+      if (!after.expander) return { boundaryKnown: true, expanded: true };
+    }
+  }
+  // The pointer could not open it: it is covered, off screen or did not
+  // respond. Nothing presses it another way. The description is then read as
+  // it stands, and taken only if the page already holds the rest of it.
+  return await findExpander(root, selected);
+}
+
+// Finds the one "show more" control inside the description without touching it.
+async function findExpander(root, selected, point = null) {
   const expansion = await evaluate(String.raw`(() => {
-    const main = document.querySelector('main');
-    if (!main || window.location.pathname !== '/jobs/view/${id}/') return {boundaryKnown: false};
+    const main = ${root};
+    if (!main || !(${selected})) return {boundaryKnown: false};
     const headings = [...main.querySelectorAll('h2')];
     const aboutHeadings = headings.filter(element =>
       (element.innerText || '').trim() === 'About the job');
@@ -522,13 +1583,22 @@ async function details(id) {
     if (collapsed.length !== 1 || expanders.length !== 1) {
       return {boundaryKnown: true, expansionAmbiguous: true};
     }
-    expanders[0].click();
-    return {boundaryKnown: true, expanded: true};
+    // The reader presses it with the pointer; this only says where it is and
+    // whether it is what lies under a given point.
+    const box = expanders[0].getBoundingClientRect();
+    const aim = ${point ? JSON.stringify({ x: point.x, y: point.y }) : 'null'};
+    const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
+    return {boundaryKnown: true, expanded: false,
+      expander: {x: box.x, y: box.y, width: box.width, height: box.height,
+        viewportHeight: window.innerHeight, hit: Boolean(under && expanders[0].contains(under))}};
   })()`);
-  if (expansion.expanded) await delay(700);
+  return expansion;
+}
+
+async function extract(auth, expansion, root, selected) {
   return {auth, ...(await evaluate(String.raw`(() => {
-    const main = document.querySelector('main');
-    const selectedJob = window.location.pathname === '/jobs/view/${id}/';
+    const main = ${root};
+    const selectedJob = Boolean(main) && (${selected});
     const headings = main ? [...main.querySelectorAll('h2')] : [];
     const aboutHeadings = headings.filter(element =>
       (element.innerText || '').trim() === 'About the job');
@@ -570,6 +1640,7 @@ async function details(id) {
       .map(cleanHeaderText)
       .find(text => text.length > 0 && text.length <= 120 && workModePattern.test(text)) || '';
     let structuredDescription = '';
+    let readCollapsed = false;
     if (selectedJob && aboutHeading && nextHeading &&
         ${expansion.boundaryKnown === true && expansion.expansionAmbiguous !== true}) {
       const range = document.createRange();
@@ -582,7 +1653,23 @@ async function details(id) {
           (/^(?:…\s*)?(?:more|show more|see more)$/i.test(
             (element.innerText || element.getAttribute('aria-label') || '').trim()) ||
            element.getAttribute('aria-expanded') === 'false'));
-      if (!stillCollapsed) {
+      // A collapsed description often has its whole text in the page already,
+      // only not shown: a hidden block, or a box that cuts it off. That text
+      // is read as it stands, with nothing pressed. When nothing in the page
+      // holds the rest, the description is not taken at all. A few hidden
+      // words (a label for screen readers) are not the rest of a description.
+      const heldBack = stillCollapsed && [...main.querySelectorAll('*')].some(element => {
+        if (!range.intersectsNode(element) || element.contains(aboutHeading) || element.contains(nextHeading) ||
+            element.closest('button, script, style, noscript') ||
+            (element.textContent || '').trim().length < 60) return false;
+        const style = getComputedStyle(element);
+        if (!element.getClientRects().length) return true;
+        return element.clientHeight >= 16 &&
+          ((/^(hidden|clip)$/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 8) ||
+           !['', 'none'].includes(style.webkitLineClamp || ''));
+      });
+      readCollapsed = heldBack;
+      if (!stillCollapsed || heldBack) {
         const fragment = range.cloneContents();
         fragment.querySelectorAll('button, script, style, noscript').forEach(element => element.remove());
         const blocks = new Set(['P', 'LI', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE',
@@ -604,25 +1691,451 @@ async function details(id) {
     const location = legacyLocation || (companyIndex >= 0 ?
       (paragraphs[companyIndex + 2]?.innerText || '').split(' · ')[0].trim() : '');
     return {title, company, description, location, workMode, sourceUrl: window.location.href,
+      // True when the description was read without opening "show more".
+      readCollapsed: Boolean(description) && readCollapsed,
+      words: description ? description.split(/\s+/).length : 0,
       closed: selectedJob && /no longer accepting applications/i.test(main?.innerText || '')};
   })()`))};
 }
 
-async function close() {
-  if (socket?.readyState === WebSocket.OPEN && targetId) await cdp('Target.closeTarget', { targetId }, false).catch(() => {});
-  socket?.close();
+// How far the job's text has been scrolled and how much is left below.
+const scrollState = root => `(() => {
+  const main = ${root};
+  if (!main) return null;
+  let box = main;
+  while (box && !(box.scrollHeight > box.clientHeight + 8 &&
+      /^(auto|scroll)$/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  box = box || document.scrollingElement;
+  return box ? {top: box.scrollTop, left: Math.max(0, box.scrollHeight - box.clientHeight - box.scrollTop)} : null;
+})()`;
+
+/**
+ * Keeps the job on screen for as long as a person would need for that much
+ * text. A glance looks at the top part; otherwise the reader works down the
+ * text with the wheel in uneven steps, sometimes back up, spread over the
+ * reading time, and stops scrolling when there is nothing left to scroll.
+ */
+async function readThrough(root, words) {
+  // What follows the reading needs a moment too: more when the worker set no deadline of its own.
+  const afterMs = budgetBound ? 4_000 : 25_000;
+  const budget = Math.max(3_200, Math.min(150_000, readBudgetMs, operationDeadline - now() - afterMs));
+  const plan = readingPlan(rng, { words, maximumMs: budget });
+  if (paceScale <= 0) return plan.mode;
+  const until = now() + plan.totalMs * paceScale;
+  const area = await evaluate(readArea(root));
+  if (area) await pointerInto(area);
+  await pause(thinkDelay(rng));
+  let state = area ? await evaluate(scrollState(root)) : null;
+  const share = plan.mode === 'glance' ? between(rng, 0.15, 0.6) : between(rng, 0.85, 1);
+  const goal = state ? state.top + state.left * share : 0;
+  while (state && now() < until && goal - state.top >= 60 && state.left >= 8) {
+    await turnWheel(wheelBurst(rng));
+    // Spread what is left to scroll over the time that is left to read.
+    const burstsLeft = Math.max(1, (goal - state.top) / 220);
+    const each = (until - now()) / paceScale / burstsLeft;
+    await pause(Math.min(Math.max(250, each * between(rng, 0.5, 1.5)), Math.max(0, until - now()) / paceScale));
+    await afterWheelGlide();
+    state = await evaluate(scrollState(root));
+  }
+  // The rest of the time the job simply stays on screen.
+  if (until > now()) await wait(until - now());
+  return plan.mode;
 }
+
+async function readJob(auth, root, selected) {
+  const expansion = await expand(root, selected);
+  const job = await extract(auth, expansion, root, selected);
+  const reading = await readThrough(root, job.description ? job.words : 0);
+  const evidence = { ...job, reading };
+  // The word count only sets the reading time; it is not part of the evidence.
+  delete evidence.words;
+  return evidence;
+}
+
+/**
+ * Reads one job, and opens it once. When its card is in the result list on
+ * screen, it is opened from there with the pointer, the way a person does.
+ * When a click on its title is not possible, the job's own address is opened
+ * instead. A click that was made but did not show the job was this command's
+ * one opening: the job comes back unread, and whether its address is opened as
+ * well (`byAddress`, a second opening) is for the worker to decide and count.
+ * After two such clicks in a row the reader stops trying the list for the rest
+ * of the session. Nothing is opened after a refusal.
+ */
+async function details(id, byAddress = false) {
+  const fromList = 'none';
+  if (!byAddress && listFailures < 2) {
+    const tried = await openJob(id);
+    if (tried.opened) {
+      listFailures = 0;
+      return { ...tried, fromList: 'opened' };
+    }
+    if (tried.clicked) {
+      listFailures += 1;
+      return { auth: tried.auth, fromList: tried.reason, leftResults: tried.leftResults, unread: true };
+    }
+  }
+  await navigate('https://' + linkedinHost + '/jobs/view/' + id + '/');
+  const auth = await authenticate();
+  if (!auth.authenticated) return { auth, fromList };
+  return { ...(await readJob(auth, PAGE_ROOT, pageSelected(id))), via: 'page', fromList };
+}
+
+// The title link of a result card, only when its address is this job's. A card
+// whose title leads anywhere else is never clicked.
+const ownTitleLink = id => `(() => {
+  const title = card.querySelector('a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"]');
+  if (!title) return null;
+  let address = null;
+  try { address = new URL(title.getAttribute('href') || '', location.href); } catch { return null; }
+  return address.origin === location.origin &&
+    new RegExp('^/jobs/view/(?:[^/?#]*-)?${id}/?$').test(address.pathname) ? title : null;
+})()`;
+
+// Where one result card is, and the list it scrolls in.
+const cardPosition = id => `(() => {
+  const card = document.querySelector('li[data-occludable-job-id="${id}"]') ||
+    document.querySelector('.job-card-container[data-job-id="${id}"]');
+  if (!card) return {found: false};
+  let list = card.parentElement;
+  while (list && !(list.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
+  const frame = !list || list === document.scrollingElement ?
+    {top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth} : list.getBoundingClientRect();
+  const upper = Math.max(0, frame.top), lower = Math.min(window.innerHeight, frame.bottom);
+  const box = card.getBoundingClientRect();
+  const link = ${ownTitleLink(id)};
+  const linkBox = link?.getClientRects().length ? link.getBoundingClientRect() : null;
+  const middle = box.top + box.height / 2;
+  return {found: true, inView: box.height > 8 && middle > upper + 24 && middle < lower - 24,
+    above: middle <= upper + 24,
+    card: {x: box.x, y: box.y, width: box.width, height: box.height},
+    link: linkBox && linkBox.width > 8 && linkBox.height > 8 &&
+        linkBox.top >= upper && linkBox.bottom <= lower ?
+      {x: linkBox.x, y: linkBox.y, width: linkBox.width, height: linkBox.height} : null,
+    area: {x: Math.max(0, frame.left), y: upper,
+      width: Math.min(window.innerWidth, frame.right) - Math.max(0, frame.left), height: lower - upper}};
+})()`;
+
+// True when the requested job's own title link is what lies under a point, so
+// the click cannot land on a control inside the card (dismiss, save), on
+// another link, or on something that covers it.
+const titleUnderPoint = (id, point) => `(() => {
+  const card = document.querySelector('li[data-occludable-job-id="${id}"]') ||
+    document.querySelector('.job-card-container[data-job-id="${id}"]');
+  if (!card) return false;
+  const link = ${ownTitleLink(id)};
+  const top = document.elementFromPoint(${point.x}, ${point.y});
+  return Boolean(link && top && link.contains(top) && top.closest('a') === link);
+})()`;
+
+const selectedJobState = `({current: new URLSearchParams(window.location.search).get('currentJobId'),
+  pathname: window.location.pathname})`;
+
+/**
+ * Opens a job the way a person does from the result list: scroll its card into
+ * view, move the pointer to it and click. `opened: false` means the click was
+ * not possible or did not show the job; the worker then opens the job's own
+ * address later instead.
+ */
+async function openJob(id) {
+  const where = await evaluate(selectedJobState);
+  if (!/^\/jobs\/search\/?$/.test(where?.pathname || '')) return { opened: false, clicked: false, reason: 'not_on_results' };
+  let position = await evaluate(cardPosition(id));
+  if (!position.found) return { opened: false, clicked: false, reason: 'card_missing' };
+  for (let turn = 0; turn < 40 && !position.inView; turn++) {
+    if (!(position.area?.width > 40 && position.area?.height > 40)) return { opened: false, clicked: false, reason: 'list_not_on_screen' };
+    await pointerInto(position.area);
+    const burst = wheelBurst(rng, { mayReverse: false });
+    await turnWheel({ ...burst, notches: position.above ? -burst.notches : burst.notches });
+    await pause(Math.min(burst.pauseMs, 1100));
+    await afterWheelGlide();
+    position = await evaluate(cardPosition(id));
+    if (!position.found) return { opened: false, clicked: false, reason: 'card_missing' };
+  }
+  if (!position.inView) return { opened: false, clicked: false, reason: 'card_not_reachable' };
+  const link = await settledRect(async () => (await evaluate(cardPosition(id))).link ?? null);
+  if (!link) return { opened: false, clicked: false, reason: 'title_link_missing' };
+  const clicked = await clickAt(targetPoint(rng, link),
+    async at => await evaluate(titleUnderPoint(id, at)));
+  if (!clicked) return { opened: false, clicked: false, reason: 'title_link_covered' };
+  let state = { current: null, pathname: '/jobs/search/' };
+  const onResults = () => /^\/jobs\/search\/?$/.test(state.pathname);
+  await pause(thinkDelay(rng));
+  await until(async () => {
+    // The page may be changing under the look; ask again.
+    state = await evaluate(selectedJobState).catch(() => state);
+    return state.current === id || !onResults();
+  }, 10_000);
+  // The click may have opened the job's own page, or something else entirely,
+  // instead of the pane beside the list.
+  const ownPage = state.pathname === '/jobs/view/' + id + '/';
+  const leftResults = !onResults();
+  if (leftResults) await pageLoaded();
+  const auth = await authenticate();
+  if (!auth.authenticated) return { opened: true, clicked: true, leftResults, auth };
+  if (ownPage) {
+    return { opened: true, clicked: true, leftResults, ...(await readJob(auth, PAGE_ROOT, pageSelected(id))), via: 'page' };
+  }
+  if (state.current !== id) return { opened: false, clicked: true, leftResults, auth, reason: 'job_not_selected' };
+  const shown = await until(async () => await evaluate(jobShown(PANE_ROOT, paneSelected(id))), 9_000);
+  if (!shown) return { opened: false, clicked: true, leftResults, auth, reason: 'pane_not_ready' };
+  const job = await readJob(auth, PANE_ROOT, paneSelected(id));
+  // The address of the job is the one its own pane links to, not the search page's.
+  const sourceUrl = await evaluate(paneLink(id));
+  if (!sourceUrl) return { opened: false, clicked: true, leftResults, auth, reason: 'pane_changed' };
+  return { opened: true, clicked: true, leftResults, ...job, sourceUrl, via: 'pane' };
+}
+
+// Told to end and asked nothing more: after aloneMs the reader closes its tab
+// and ends by itself. Every question the worker still asks starts that time
+// again, so the reader never leaves in the middle of the worker's ending.
+let aloneTimer = null;
+function waitAlone() {
+  clearTimeout(aloneTimer);
+  aloneTimer = setTimeout(() => {
+    close().catch(() => false).then(() => process.exit(1));
+  }, aloneMs);
+  aloneTimer.unref();
+}
+
+/**
+ * Told to end, by a signal. Whatever is running stops where it is: its waits
+ * end, and everything it asked of the browser and was not yet answered is
+ * given up, a page it asked for included. At most the one event that was
+ * already on its way reaches the page (guard), and nothing more is asked of
+ * the browser except for the worker's last question and for closing the tab.
+ */
+function endOnSignal() {
+  if (ending) return;
+  ending = true;
+  // The worker's last question or its closing is already being answered: it
+  // goes on in its own short time.
+  if (!lastWords) stopNow('reader_ending');
+  waitAlone();
+}
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, endOnSignal);
+
+/**
+ * Closes the reader's tab and says whether the browser confirmed it is gone.
+ * True only on evidence: the browser's own list of tabs was answered and no
+ * longer has it, or the browser itself said the tab was destroyed, or the
+ * reader never had a tab and never asked for one. A connection that ended
+ * proves nothing, and neither does the browser saying it will close the tab.
+ * A tab that was asked for and never named (the answer was lost) is looked
+ * for by the address only it was opened with; if it cannot be found, nobody
+ * can say it does not exist, and the closing is not confirmed. Nothing is
+ * pressed or opened for this.
+ */
+async function close(until = now() + closeMs) {
+  lastWords = true;
+  clearTimeout(aloneTimer);
+  if (tabClosed) {
+    socket?.close();
+    return true;
+  }
+  let confirmed = (!targetId && !tabAsked) || tabDestroyed;
+  if (!confirmed && socket?.readyState === WebSocket.OPEN) {
+    budgetBound = false;
+    commandDeadline = operationDeadline = until;
+    /** The browser's own list of tabs, or null when it did not give one. */
+    const listed = async () => {
+      try {
+        const { targetInfos } = await cdp('Target.getTargets', {}, false);
+        return Array.isArray(targetInfos) ? targetInfos : null;
+      } catch {
+        return null;
+      }
+    };
+    if (!targetId) {
+      targetId = tabNamed ?? (await listed())?.find(target => target?.url === tabMarker)?.targetId ?? undefined;
+    }
+    if (targetId) {
+      operationDeadline = now() + (until - now()) * 0.6;
+      await cdp('Target.closeTarget', { targetId }, false).catch(() => null);
+      operationDeadline = until;
+      // The browser may take a moment to drop the tab from its list.
+      for (let look = 0; look < 8 && !confirmed && now() < until; look++) {
+        if (look > 0) await sleep(testMode || virtualClock ? 0 : 150);
+        if (tabDestroyed) confirmed = true;
+        else if (socket.readyState !== WebSocket.OPEN) break;
+        else {
+          const targets = await listed();
+          confirmed = tabDestroyed || (targets !== null && !targets.some(target => target?.targetId === targetId));
+        }
+      }
+    }
+  }
+  if (confirmed) tabClosed = true;
+  socket?.close();
+  return confirmed;
+}
+
+/** What the page on screen says about the account, read without touching it; null when it would not say. */
+async function pageEvidence(until = Math.min(operationDeadline - 1_000, now() + lookAgainMs)) {
+  // A reader that was told to end asks the page nothing for a command that
+  // was running: the worker's last question, which follows, has its own time.
+  if (ending && !lastWords) return null;
+  let auth = null;
+  for (let look = 0; look < LOOK_TRIES && !auth && now() < until; look++) {
+    auth = await evaluate(AUTH, Math.max(1, Math.min(lookMs, until - now()))).catch(() => null);
+    if (!auth && now() < until) await sleep(testMode || virtualClock ? 0 : 500);
+  }
+  return auth ? authEvidence(auth) : null;
+}
+
+const NOBODY = { authenticated: false, challenge: false, identities: [], linkedin: true };
+
+/**
+ * What a reading command answers once the reading has stopped for good.
+ *
+ * After sign-in trouble: what the page said about the account, read once,
+ * with nothing that was read on the way (no result, no job). A page that asked
+ * for a sign-in or a check stays one in this answer whatever it shows by now,
+ * and a refusal that came as well is named beside it. After a refusal alone:
+ * that it was refused, and what the page on screen says about the account
+ * (reading the page makes no request, and a check shown with the refusal has
+ * to reach the worker, because a check needs the owner). After a page the
+ * reader could not make out: that, and nothing else.
+ *
+ * Nothing is opened, pressed or scrolled for it, and later commands answer
+ * the same. `look: false` reads nothing from the page either (the tab is
+ * closed, or closing).
+ */
+async function troubleResult({ look = true, until = undefined } = {}) {
+  const nothing = { items: [], exhausted: false, fullyLoaded: false };
+  if (signInStop) {
+    if (!signInStop.auth) {
+      const shown = look ? await pageEvidence(until) : null;
+      signInStop.auth = { identities: [], linkedin: true, ...(shown ?? {}),
+        // Where the browser was sent, when that is what gave the page away.
+        ...(signInStop.pathname ? { pathname: signInStop.pathname } : {}), authenticated: false, challenge: true };
+    }
+    return { signInStop: true, ...(refusal ? { refused: true } : {}), ...(signInStop.kind ? { kind: signInStop.kind } : {}),
+      auth: signInStop.auth, ...nothing, stopReason: 'authentication_required' };
+  }
+  if (refusal) {
+    if (!refusal.auth && look) refusal.auth = await pageEvidence(until);
+    return { refused: true, auth: refusal.auth ?? NOBODY, ...nothing, stopReason: 'refused' };
+  }
+  return { stateUnknown: true, auth: NOBODY, ...nothing, stopReason: 'page_state_unknown' };
+}
+
+/**
+ * The look the worker's last question takes, and closing once more: is the
+ * page a check now, and is the browser still in the session the name was read
+ * in? Trouble it finds is kept like any other (see stopped). Returns 'none'
+ * when there is no page of a reading to look at, 'answered' when the look was
+ * answered, and 'unanswered' when it was not: an unanswered look is never
+ * "nothing seen". After a refusal, or a page the reader could not make out,
+ * it still looks for what is worse and needs the owner: a check, a session
+ * cookie that is another one or gone, or another account's name on the page.
+ */
+async function lookAtTheEnd(forMs) {
+  if (!reading || !pageOpened) return 'none';
+  // The worst is known already: nothing a look could add.
+  if (signInStop) return 'answered';
+  const until = Math.min(now() + forMs, operationDeadline);
+  for (let tries = 1; tries <= LOOK_TRIES && now() < until; tries++) {
+    let page = null, cookie = { answered: false, mark: null };
+    try {
+      ({ page, cookie } = await lookOnce(LOOK, until - now()));
+    } catch {
+      // Stopped by an answer that arrived meanwhile, or out of time.
+      break;
+    }
+    if (signInStop) return 'answered';
+    if (page?.signInCheck) {
+      noteSignInStop({ pathname: typeof page.pathname === 'string' ? page.pathname : null });
+      return 'answered';
+    }
+    // The session the name was read in is gone, whatever else went wrong
+    // before: that is sign-in trouble, which is worse than a refusal.
+    if (held && ((cookie.answered && cookie.mark !== held.session) ||
+        (page && page.names.length > 0 && !sameAccount(page.names, held.names)))) {
+      noteSessionLost(page);
+      return 'answered';
+    }
+    // After a refusal, or a page the reader could not make out, nothing more
+    // is read, so a cookie the browser would not name leaves no question open.
+    const reads = !refusal && !unknownStop;
+    if (page && (cookie.answered || !held || !reads)) return 'answered';
+    if (now() < until) await sleep(lookPauseMs);
+  }
+  return signInStop ? 'answered' : 'unanswered';
+}
+
+const READING_OPERATIONS = new Set(['search', 'details', 'open_job']);
 
 const input = readline.createInterface({ input: process.stdin });
 try {
   for await (const line of input) {
-    operationDeadline = Date.now() + operationBudgetMs;
-    commandDeadline = Date.now() + commandBudgetMs;
+    operationDeadline = now() + operationBudgetMs;
+    commandDeadline = now() + commandBudgetMs;
+    budgetBound = false;
+    pace = newPaceLog();
+    response = newResponseLog();
     try {
       if (line.length > 64000) throw new Error('browser_request_too_large');
       const command = JSON.parse(line);
+      readBudgetMs = Number.isFinite(command.readBudgetMs) ? Math.max(3_200, Math.min(150_000, command.readBudgetMs)) : 150_000;
+      lastWords = command.op === 'close' || command.op === 'acknowledge';
+      if (lastWords) clearTimeout(aloneTimer);
+      // A reading tells each command how long it has. The command ends by
+      // then and says so; it never acts on the page afterwards.
+      if (!lastWords && Number.isFinite(command.budgetMs) && command.budgetMs < operationBudgetMs) {
+        budgetBound = true;
+        operationDeadline = now() + Math.max(0, command.budgetMs);
+        commandDeadline = operationDeadline + 1_000;
+      }
+      if (READING_OPERATIONS.has(command.op)) {
+        reading = true;
+        // Without the name of the account the worker expects, nothing is read.
+        if (expectedAccount === null) throw new Error('expected_account_missing');
+      }
+      // Told to end: nothing but the worker's last question and closing the tab.
+      if (ending && !lastWords) throw new Error('reader_ending');
       let result;
+      if (command.op === 'close') {
+        // The worker ends the session. The page is looked at once more, the
+        // tab is closed, and the answer says whether the browser confirmed
+        // it is gone, and what trouble the reader has seen: also what came
+        // after the last question and while the tab was closing.
+        const allowed = Number.isFinite(command.budgetMs) ? Math.max(0, Math.min(closeMs * 1.25, command.budgetMs)) : closeMs * 1.25;
+        const until = now() + allowed;
+        operationDeadline = commandDeadline = until;
+        const lastLook = await lookAtTheEnd(allowed * 0.2);
+        // What the page says of the account can only be read while the tab is there.
+        if (stopped()) await troubleResult({ until: now() + allowed * 0.15 }).catch(() => null);
+        const closed = await close(Math.min(until, now() + closeMs));
+        const trouble = stopped() ? await troubleResult({ look: false }) : {};
+        emit({ ok: true, result: { closed, lastLook, ...trouble, _response: responseSnapshot() } });
+        break;
+      }
+      else if (command.op === 'acknowledge') {
+        // The worker's last question before it ends the session: did LinkedIn
+        // refuse anything, or did the page turn into a sign-in page or a
+        // check, since the last answer? The page is looked at once more;
+        // nothing on it is touched. A look that got no answer is said to be
+        // unanswered, never clear.
+        const allowed = Number.isFinite(command.budgetMs) ? Math.max(0, Math.min(lastQuestionMs, command.budgetMs)) : lastQuestionMs;
+        operationDeadline = commandDeadline = now() + allowed;
+        const lastLook = await lookAtTheEnd(allowed * 0.5);
+        result = stopped() ? { ...(await troubleResult()), lastLook }
+          : lastLook === 'unanswered' ? { unanswered: true } : { clear: true };
+        if (ending) waitAlone();
+      }
+      else if (stopped() && command.op !== 'connect') {
+        // Refused or stopped earlier, perhaps between commands: nothing more is done.
+        result = await troubleResult();
+      }
+      else try {
+      // The page may have turned into a sign-in page or a check, or left the
+      // session, while the reader was idle: looked at before anything is
+      // read, opened or pressed.
+      if (READING_OPERATIONS.has(command.op)) await clearToAct({ forPage: true });
       if (command.op === 'connect' && !socket) {
+        expectedAccount = typeof command.expectedAccount === 'string' && fold(command.expectedAccount)
+          ? fold(command.expectedAccount) : null;
         result = await connect(
           command.endpoint,
           command.dedicatedProfile === true,
@@ -632,24 +2145,62 @@ try {
       else if (command.op === 'login') {
         // Undo a desktop-sized check so the live view fits the phone again.
         await cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
-        await navigate('https://www.linkedin.com/login/en-us/');
+        // LinkedIn picks the sign-in page's language itself, as for any visitor.
+        await navigate('https://' + linkedinHost + '/login');
         result = {loginPage: true};
       }
       else if (command.op === 'probe') result = await authenticate();
+      // Before a sign-in that has to be seen to happen. Never in a reading.
+      else if (command.op === 'forget_session' && !reading) result = await forgetSession();
       // After a sign-in on a phone-sized live view, read the account name the
       // way searches do: a desktop-sized page of LinkedIn Jobs.
       else if (command.op === 'desktop') {
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-        await navigate('https://www.linkedin.com/jobs/');
+        await navigate('https://' + linkedinHost + '/jobs/');
         result = await authenticate();
       }
+      // What the browser itself reports, read on whatever page is open. Used
+      // to check that timezone and language agree with the connection.
+      else if (command.op === 'environment') {
+        result = await evaluate(`({timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          languages: [...navigator.languages].slice(0, 6), utcOffsetMinutes: -new Date().getTimezoneOffset(),
+          window: {width: window.outerWidth, height: window.outerHeight},
+          screen: {width: screen.width, height: screen.height}})`);
+      }
       else if (command.op === 'search') result = await search(command.url);
-      else if (command.op === 'details' && /^\d{6,40}$/.test(command.jobId)) result = await details(command.jobId);
-      else if (command.op === 'close') { await close(); emit({ok: true}); break; }
+      else if (command.op === 'details' && /^\d{6,40}$/.test(command.jobId)) {
+        result = await details(command.jobId, command.byAddress === true);
+      }
+      else if (command.op === 'open_job' && /^\d{6,40}$/.test(command.jobId)) result = await openJob(command.jobId);
       else throw new Error('unknown_browser_operation');
+      // One more look before what was read is handed over. Nothing leaves the
+      // reader unless the page still answers, is no check, and still shows
+      // whose session it is, with the cookie the name was read with.
+      if (READING_OPERATIONS.has(command.op) && !stopped()) await clearToAct();
+      // A refusal or sign-in trouble that arrived while the command was ending
+      // is reported in place of what the command read.
+      if (stopped()) result = await troubleResult();
+      } catch (error) {
+        // A page that was replaced under the command can be why it failed, and
+        // the page that replaced it may be a sign-in page or a check: looked
+        // at once before the failure is reported, while the command has time.
+        // A reader that was told to end leaves that look to the worker's last
+        // question, which follows.
+        if (reading && pageOpened && !stopped() && !ending) {
+          const page = await evaluate(LOOK, lookMs).catch(() => null);
+          if (page?.signInCheck === true) noteSignInStop({ pathname: typeof page.pathname === 'string' ? page.pathname : null });
+        }
+        // LinkedIn refused a request, or the page turned into a sign-in page
+        // or a check, left the session or stopped answering, while the
+        // command ran: it stopped there. That is what the worker is told,
+        // whatever else went wrong.
+        if (!stopped()) throw error;
+        result = await troubleResult();
+      }
       if (blockMedia && command.op !== 'connect') {
         result = { ...result, _resourceBlocking: await blockingSnapshot() };
       }
+      if (command.op !== 'connect') result = { ...result, _pace: paceSnapshot(), _response: responseSnapshot() };
       emit({ok: true, result});
     } catch (error) {
       let reportedError = error;
@@ -673,3 +2224,7 @@ try {
     }
   }
 } finally { await close(); }
+// The session is over and everything has been said: end now, once the last
+// answer is written, instead of waiting for the browser to finish closing the
+// connection. The worker reads a clean end as "the reader ended normally".
+process.stdout.write('', () => process.exit(0));
