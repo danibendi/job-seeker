@@ -194,8 +194,10 @@ export function watchlistRowView(input: WatchlistRowInput): WatchlistRowView {
   let meta: string;
   let headline: string;
   if (first) {
-    meta = `first check ${day}${savedCount ? ` · ${savedCount} saved` : fresh ? ` · ${fresh} new` : " · nothing open"}`;
-    headline = open === 0 ? (latest.complete || latest.method === "assistant" ? "First check: no open roles" : "First check: no roles could be read")
+    // A list read only in part that yielded no role is not an empty site.
+    const unread = open === 0 && !latest.complete && latest.method !== "assistant";
+    meta = `first check ${day}${savedCount ? ` · ${savedCount} saved` : fresh ? ` · ${fresh} new` : unread ? " · nothing could be read" : " · nothing open"}`;
+    headline = open === 0 ? (unread ? "First check: no roles could be read" : "First check: no open roles")
       : fresh === open ? `First check: all ${open} are new` : `First check: ${fresh} of ${open} are new`;
   } else if (fresh > 0) {
     meta = `checked ${day} · ${fresh} new${savedCount ? `, ${savedCount} saved` : ""}`;
