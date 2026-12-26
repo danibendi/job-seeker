@@ -9,6 +9,7 @@ import { QaList } from '@/components/qa-list';
 import { stableJsonHash } from '@/lib/agent-task-contract';
 import type { AgentTaskRecord } from '@/lib/agent-tasks';
 import { computeAssistantStatus } from '@/lib/assistant-status';
+import type { LinkedinCardState } from '@/lib/linkedin-connection-state';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 describe('partial task UI temporary browser fixture', () => {
@@ -208,8 +209,8 @@ describe('partial task UI temporary browser fixture', () => {
     expect(homeOffline).toContain('Last seen Tue 14:05 · 2 requests waiting');
     expect(homeOffline).toContain('href="/activity"');
 
-    // Home's row opens the sign-in while the assistant waits for it, and Activity while it does anything else.
-    const working = (kind: 'linkedin_signin' | 'question') => computeAssistantStatus({
+    // Home's row opens the sign-in while one runs, and Activity while it does anything else.
+    const working = (kind: 'linkedin_signin' | 'question', signinCard?: LinkedinCardState['kind']) => computeAssistantStatus({
       assistantLabel: 'Orbit',
       timeZone: 'Europe/London',
       now: new Date('2026-11-26T10:20:00Z'),
@@ -218,17 +219,27 @@ describe('partial task UI temporary browser fixture', () => {
       workerContacts: [{ workerId: 'codex-1', executor: 'codex', lastSeenAt: new Date('2026-11-26T10:19:00Z') }],
       workerPauses: [],
       runningTasks: [{ id: 't1', kind, executor: 'codex', status: 'running', requestId: null, claimedBy: 'codex-1', leaseExpiresAt: new Date('2026-11-26T10:21:00Z'), startedAt: new Date('2026-11-26T10:18:00Z'), updatedAt: new Date('2026-11-26T10:18:00Z'), createdAt: new Date('2026-11-26T10:18:00Z') }],
+      signinCard,
       waitingRequests: 0,
       lastSuccessfulSearchAt: null,
       schedule: { enabled: false, frequency: 'weekdays', time: '09:00', days: [], maxJobs: 15 },
       hasElapsedScheduleOccurrence: false,
     });
     const links = (html: string) => [...html.matchAll(/<a [^>]*href="([^"]*)"/g)].map((link) => link[1].replaceAll('&amp;', '&'));
-    const homeSignIn = renderToStaticMarkup(<AssistantStatusRow status={working('linkedin_signin')} href="/activity" variant="home" />);
-    expect(homeSignIn).toContain('Orbit is waiting for your LinkedIn sign-in');
-    expect(links(homeSignIn)).toEqual(['/settings?tab=search#linkedin']);
+    // It says the same as the card in Settings: her turn only once the card has the sign-in link.
+    for (const [card, title] of [
+      [undefined, 'Orbit is opening LinkedIn sign-in'],
+      ['opening', 'Orbit is opening LinkedIn sign-in'],
+      ['ready', 'Orbit is waiting for your LinkedIn sign-in'],
+      ['window_closed', 'Orbit is finishing LinkedIn sign-in'],
+      ['connected', 'Orbit is finishing LinkedIn sign-in'],
+    ] as const) {
+      const homeSignIn = renderToStaticMarkup(<AssistantStatusRow status={working('linkedin_signin', card)} href="/activity" variant="home" />);
+      expect(homeSignIn).toContain(title);
+      expect(links(homeSignIn)).toEqual(['/settings?tab=search#linkedin']);
+    }
     expect(links(renderToStaticMarkup(<AssistantStatusRow status={working('question')} href="/activity" variant="home" />))).toEqual(['/activity']);
-    expect(links(renderToStaticMarkup(<AssistantStatusRow status={working('linkedin_signin')} variant="activity" />))).toEqual([]);
+    expect(links(renderToStaticMarkup(<AssistantStatusRow status={working('linkedin_signin', 'ready')} variant="activity" />))).toEqual([]);
 
     // Activity's row links the screen it names; on Home the whole row is already a link.
     const needsSource = { ...offlineStatus, state: 'ready' as const, title: 'Orbit needs a search source', meta: 'Switch one on in Operator → Setup' };

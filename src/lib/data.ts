@@ -42,6 +42,7 @@ import {
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { closedReviewTaskIds, reviewTaskTarget } from "@/lib/search-review";
+import { readSigninCardKind } from "@/lib/linkedin-connection-store";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { OWNER_CANCEL_REASONS } from "@/lib/owner-cancel";
@@ -227,6 +228,9 @@ async function loadAssistantStatus(
   const searchExecutor = supportedExecutor(executionRow?.searchExecutor);
   const evaluationExecutor = supportedExecutor(executionRow?.evaluationExecutor);
 
+  // While a sign-in runs, the status says what its card in Settings shows.
+  const signinCard = runningTasks.some((task) => task.kind === "linkedin_signin") ? await readSigninCardKind(store) : undefined;
+
   const status = computeAssistantStatus({
     assistantLabel,
     timeZone,
@@ -237,6 +241,7 @@ async function loadAssistantStatus(
     workerContacts,
     workerPauses,
     runningTasks,
+    signinCard,
     waitingRequests,
     openSearches,
     noSearchSource: !executionRow?.searchSources.length,

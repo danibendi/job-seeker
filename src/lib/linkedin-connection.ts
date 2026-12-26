@@ -6,7 +6,7 @@ import { getDb, hasDatabase } from "@/db";
 import { activityLog, agentTasks, agentWorkerContacts, linkedinConnection, linkedinSearchPages } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
-import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
+import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, readLinkedinConnectionTask, signinWindowSeconds } from "@/lib/linkedin-connection-store";
 import { linkedinCardShown, linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
 import { CANCELLED_SIGNIN } from "@/lib/owner-cancel";
 import { getWorkspace } from "@/lib/workspace";
@@ -63,13 +63,7 @@ export async function getLinkedinCard(now = new Date()): Promise<LinkedinCard | 
       getWorkspace(tx),
       tx.select({ at: sql<Date | null>`max(${linkedinSearchPages.createdAt})`.mapWith(linkedinSearchPages.createdAt) }).from(linkedinSearchPages),
     ]);
-    // The connection and its task in one statement, so a finish committed in
-    // between cannot leave an old link beside a still-running task.
-    const [joined] = await tx.select({ row: linkedinConnection, taskId: agentTasks.id, taskStatus: agentTasks.status, taskLease: agentTasks.leaseExpiresAt })
-      .from(linkedinConnection).leftJoin(agentTasks, eq(agentTasks.id, linkedinConnection.signinTaskId))
-      .where(eq(linkedinConnection.id, WORKSPACE_ID)).limit(1);
-    const row = joined?.row ?? null;
-    const task = joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease } : null;
+    const { row, task } = await readLinkedinConnectionTask(tx);
     // Decide visibility at the end of the reads, not when the request began.
     const state = linkedinCardState({ row, task, lastReadAt: read?.at ?? null, now: new Date() });
     return linkedinCardShown(state, execution.searchSources.includes("linkedin")) ? { state, assistantLabel: workspace.assistantLabel } : null;

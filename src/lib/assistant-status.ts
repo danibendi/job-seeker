@@ -1,6 +1,7 @@
 import type { AgentTaskExecutor, AgentTaskKind, AgentWorkerExecutor } from "./agent-task-contract";
 import { SETUP_PLACE } from "./executor-options";
 import { formatShortDate, formatTime } from "./format";
+import type { LinkedinCardState } from "./linkedin-connection-state";
 import { cancelledByOwner } from "./owner-cancel";
 import { DEFAULT_SEARCH_SETTINGS, type SearchSchedule, type Weekday } from "./settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
@@ -81,6 +82,8 @@ export type AssistantStatusInput = {
   workerContacts: readonly WorkerContactRef[];
   workerPauses: readonly WorkerPauseRef[];
   runningTasks: readonly RunningTaskRef[];
+  /** What the LinkedIn card in Settings shows, while a sign-in runs. */
+  signinCard?: LinkedinCardState["kind"];
   waitingRequests: number;
   /**
    * The searches queued or running, from one read: a worker can take one after `runningTasks` was read.
@@ -351,12 +354,16 @@ function pauseShortReason(reason: string) {
   return "Needs attention";
 }
 
-function workingHeadline(label: string, kind: AgentTaskKind) {
+function workingHeadline(label: string, kind: AgentTaskKind, signinCard: AssistantStatusInput["signinCard"]) {
   if (kind === "search") return `${label} is searching for roles`;
   if (kind === "linkedin_evaluate") return `${label} is scoring a role`;
   if (kind === "cv_tailor") return `${label} is preparing CV changes`;
   if (kind === "search_review") return `${label} is reviewing your search`;
-  if (kind === "linkedin_signin") return `${label} is waiting for your LinkedIn sign-in`;
+  if (kind === "linkedin_signin") {
+    // In step with the card: it is the person's turn only while the card has the link.
+    if (signinCard === "ready") return `${label} is waiting for your LinkedIn sign-in`;
+    return `${label} is ${!signinCard || signinCard === "opening" ? "opening" : "finishing"} LinkedIn sign-in`;
+  }
   return `${label} is answering a question`;
 }
 
@@ -639,7 +646,7 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     return {
       state: "working",
       tone: "brand",
-      title: workingHeadline(label, current.kind),
+      title: workingHeadline(label, current.kind, input.signinCard),
       meta,
       assistantLabel: label,
       waitReason: null,
