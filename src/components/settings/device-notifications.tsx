@@ -68,6 +68,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onRe
     try {
       const subscription = await (await serviceWorker()).pushManager.getSubscription();
       if (!subscription || Notification.permission !== "granted") return setState({ kind: "off" });
+      // Only reads, and runs when the card appears rather than on a tap: its answer carries no page update, so it starts no wake (DEV-140).
       const device = await getPushDeviceState(subscription.endpoint);
       setState(device.ok && device.registered ? { kind: "on", endpoint: subscription.endpoint, scope: device.scope === "problems" ? "problems" : "all" } : { kind: "off" });
     } catch {
@@ -121,6 +122,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onRe
     setBusy(true);
     setMessage(null);
     try {
+      wakeAfterSubmit();
       const result = await removePushDevice(state.endpoint);
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       const subscription = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
@@ -138,6 +140,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onRe
     const previous = state.scope;
     setState({ ...state, scope });
     setMessage(null);
+    wakeAfterSubmit();
     const result = await setPushDeviceScope(state.endpoint, scope).catch(() => null);
     if (!result?.ok) {
       setState({ ...state, scope: previous });
@@ -150,6 +153,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onRe
     setBusy(true);
     setMessage(null);
     try {
+      wakeAfterSubmit();
       const result = await sendTestPush(state.endpoint);
       if (result.ok) return setMessage({ text: "Test sent", bad: false });
       if (result.gone) setState({ kind: "off" });

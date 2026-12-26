@@ -17,7 +17,8 @@ const FOLLOW_UP_MS = [1_000, 3_000, 7_000];
  * follow-ups it stayed on its old state until the page was reloaded.
  *
  * That is the DEV-140 stall, so each button also starts the wake (src/lib/router-wake.ts) before its
- * action: a tap raises no submit event to start it. The follow-ups stay as a second line of defence.
+ * action: a tap raises no submit event to start it. Each refresh starts it again, because the wake
+ * lasts 30 seconds and an action can answer later than that. The follow-ups stay as a second line of defence.
  */
 function useRefreshAfterAction() {
   const router = useRouter();
@@ -35,9 +36,10 @@ function useRefreshAfterAction() {
     // The button can be gone before its action answers: the user left the page, or the card changed under it.
     // Then nothing is refreshed; a card still waiting for a sign-in refreshes itself, and any other page is none of this button's business.
     if (!mounted.current) return;
-    router.refresh();
+    const refresh = () => { wakeAfterSubmit(); router.refresh(); };
+    refresh();
     timers.current.forEach((timer) => window.clearTimeout(timer));
-    timers.current = FOLLOW_UP_MS.map((ms) => window.setTimeout(() => router.refresh(), ms));
+    timers.current = FOLLOW_UP_MS.map((ms) => window.setTimeout(refresh, ms));
   }, [router]);
 }
 

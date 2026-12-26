@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DeviceNotifications } from "@/components/settings/device-notifications";
 import { FIRST_DEVICE_SWITCHES } from "@/lib/notification-messages";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 /**
  * No kind is stored as on (`switches` holds "1" or "0" per switch, `savedAt` is when they were last
@@ -59,6 +60,8 @@ export function NotificationsTab({ publicKey, switches, savedAt, children }: { p
       }
     }
     setSwitchedOnAt(at);
+    // The wake started when the request went out, and the answer can take longer than it lasts (DEV-140).
+    wakeAfterSubmit();
     router.refresh();
   }
 
