@@ -154,7 +154,7 @@ export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows
           <div className="rv-open">
             <div className="rv-head">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
-              <span style={{ minWidth: 0 }}><span className="title truncate">{row.title}</span><span className="meta truncate">{row.meta}</span>{row.posting && <span className="note warn truncate">{row.posting}</span>}</span>
+              <span style={{ minWidth: 0 }}><span className="title truncate">{row.title}</span><span className="meta truncate">{row.meta}</span>{row.posting && <span className="note warn truncate">{row.posting}</span>}{row.fitScore === null && <span className="note truncate">Not scored yet</span>}</span>
               <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={row.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
               {row.reasons.length > 0 && <span className="rv-why">{row.reasons.map((reason) => <span className={`fx ${reason.direction === "+" ? "plus" : "minus"}`} key={`${reason.direction}${reason.factor}`}>
                 <span className="mk">{reason.direction === "+" ? <Check aria-hidden /> : <Minus aria-hidden />}</span>
