@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bell, BellOff, Share, Smartphone, SquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getPushDeviceState, registerPushDevice, removePushDevice, sendTestPush, setPushDeviceScope } from "@/lib/notification-actions";
+import { getPushDeviceState, registerPushDevice, removePushDevice, sendTestPush, setPushDeviceScope, type StoredPreferences } from "@/lib/notification-actions";
 import { wakeAfterSubmit } from "@/lib/router-wake";
 
 type Scope = "all" | "problems";
@@ -54,8 +54,8 @@ export function deviceOnMeta(scope: Scope, nothingSwitchedOn: boolean) {
   return scope === "all" && nothingSwitchedOn ? "On · nothing switched on below" : "On";
 }
 
-/** `onSwitchedOn` is called when the answer to registering this device says the first device switched four kinds on, with the time the server stored them. */
-export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (at: string) => void }) {
+/** `onSwitchedOn` is called when the answer to registering this device says the first device switched four kinds on, with What to send as the server stored it then. */
+export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (stored: StoredPreferences) => void }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
@@ -108,7 +108,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
       const result = await registerPushDevice({ endpoint: subscription.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" });
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       setState({ kind: "on", endpoint: subscription.endpoint, scope: result.scope === "problems" ? "problems" : "all" });
-      if (result.switchedOnAt) onSwitchedOn?.(result.switchedOnAt);
+      if (result.stored) onSwitchedOn?.(result.stored);
     } catch {
       setMessage({ text: "Notifications could not be turned on. Try again.", bad: true });
     } finally {

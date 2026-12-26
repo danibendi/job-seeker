@@ -10,7 +10,7 @@ import { NotificationsTab } from "@/components/settings/notifications-tab";
 import { LinkedinCardView } from "@/components/settings/linkedin-card";
 import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
-import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
+import { saveGeneralSettings, saveSearchPreferences } from "@/lib/actions";
 import { getSettingsData } from "@/lib/data";
 import { LIMITS, searchFormValues, type SearchFormField } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
@@ -33,18 +33,6 @@ const TABS = [
   { id: "notifications", label: "Notifications" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
-
-const NOTIFICATION_SWITCHES = [
-  { name: "highFitJobs", label: "New high-fit roles" },
-  { name: "dailySummary", label: "Search summary after each run" },
-  { name: "weeklyDigest", label: "Weekly digest" },
-  { name: "tailoringReady", label: "CV suggestions ready" },
-  { name: "requestAnswered", label: "Assistant answered a question" },
-  { name: "interviewReminders", label: "Interview reminders" },
-  { name: "followUpsDue", label: "Follow-ups due" },
-  { name: "watchlistFindings", label: "Watchlist findings" },
-  { name: "automationFailures", label: "Automation hit a problem" },
-] as const;
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; review?: string }> }) {
   const { tab: requested, review: reviewFlash } = await searchParams;
@@ -92,15 +80,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} />}
 
-    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")} savedAt={"updatedAt" in preferences ? preferences.updatedAt.toISOString() : ""}>
-      <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
-      <h2>What to send</h2>
-      <div>{NOTIFICATION_SWITCHES.map((item) => <label className="switch-row" key={item.name}><span className="switch-text">{item.label}</span><span className="switch"><input type="checkbox" name={item.name} defaultChecked={preferences[item.name]} /><span /></span></label>)}</div>
-      <div className="field-grid">
-        <div><label className="label" htmlFor="notify-min">High-fit means a score of at least</label><Input id="notify-min" type="number" name="minimumFitScore" min={0} max={100} inputMode="numeric" defaultValue={preferences.minimumFitScore} required /></div>
-        <div><label className="label" htmlFor="remind">Remind me before an interview</label><Select id="remind" name="interviewReminderHours" defaultValue={String(preferences.interviewReminderHours)}>{[1, 2, 3, 6, 12, 24, 48].map((hours) => <option value={hours} key={hours}>{hours === 1 ? "1 hour" : hours < 24 ? `${hours} hours` : hours === 24 ? "1 day" : "2 days"} before</option>)}</Select></div>
-      </div>
-      </SaveForm>
-    </NotificationsTab>}
+    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} stored={{
+      savedAt: "updatedAt" in preferences ? preferences.updatedAt.toISOString() : "",
+      switches: ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join(""),
+      minimumFitScore: preferences.minimumFitScore,
+      interviewReminderHours: preferences.interviewReminderHours,
+    }} />}
   </>;
 }

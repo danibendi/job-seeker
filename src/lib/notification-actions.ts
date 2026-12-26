@@ -15,6 +15,13 @@ import { WORKSPACE_ID } from "@/lib/workspace-values";
 
 type Result<T> = ({ ok: true } & T) | { ok: false; error: string };
 
+/**
+ * The stored What to send settings, as the Settings page and the actions that write them report them:
+ * "1" or "0" per switch in ALL_NOTIFICATION_SWITCHES order, the two numbers, and the row's `updated_at`
+ * as an ISO date ("" while nothing is stored).
+ */
+export type StoredPreferences = { savedAt: string; switches: string; minimumFitScore: number; interviewReminderHours: number };
+
 const endpointSchema = z.string().min(1).max(2_000).refine(isSupportedPushEndpoint, "unsupported");
 const subscriptionSchema = z.object({ endpoint: endpointSchema, p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(64) });
 const scopeSchema = z.enum(DEVICE_SCOPES as [DeviceScope, ...DeviceScope[]]);
@@ -39,8 +46,8 @@ export async function getPushDeviceState(endpoint: string): Promise<Result<{ reg
   return { ok: true, ...await deviceState(parsed.data) };
 }
 
-/** `switchedOnAt` is when this registration stored the first device's four kinds as on (their row's `updated_at`), or null when it switched nothing on. */
-export async function registerPushDevice(input: { endpoint: string; p256dh: string; auth: string }): Promise<Result<{ scope: string; switchedOn: boolean; switchedOnAt: string | null }>> {
+/** `stored` is the What to send row as this registration left it when it switched the first device's four kinds on, or null when it switched nothing on. */
+export async function registerPushDevice(input: { endpoint: string; p256dh: string; auth: string }): Promise<Result<{ scope: string; switchedOn: boolean; stored: StoredPreferences | null }>> {
   if (!await signedIn()) return failure("Sign in again to turn on notifications.");
   if (!notificationsConfigured()) return failure("Notifications aren’t set up yet.");
   const parsed = subscriptionSchema.safeParse(input);
@@ -52,24 +59,26 @@ export async function registerPushDevice(input: { endpoint: string; p256dh: stri
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('compass:push-devices'))`);
     const [existing] = await tx.select().from(pushDevices).where(eq(pushDevices.endpoint, parsed.data.endpoint)).limit(1);
     const device = await saveDevice(tx, parsed.data, now);
-    let switchedOn = false;
+    let stored: StoredPreferences | null = null;
     if (!existing && await otherDeviceCount(tx, parsed.data.endpoint) === 0) {
       const [preferences] = await tx.select().from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
       if (!preferences || ALL_NOTIFICATION_SWITCHES.every((key) => !preferences[key])) {
         const values = { ...Object.fromEntries(FIRST_DEVICE_SWITCHES.map((key) => [key, true])), updatedAt: now };
-        await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, ...values }).onConflictDoUpdate({ target: notificationPreferences.id, set: values });
-        switchedOn = true;
+        // The answer carries the row as this write left it, not the four alone: a save from elsewhere can land between the read above and this write.
+        const [row] = await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, ...values }).onConflictDoUpdate({ target: notificationPreferences.id, set: values }).returning();
+        stored = { savedAt: row.updatedAt.toISOString(), switches: ALL_NOTIFICATION_SWITCHES.map((key) => (row[key] ? "1" : "0")).join(""), minimumFitScore: row.minimumFitScore, interviewReminderHours: row.interviewReminderHours };
       }
     }
+    const switchedOn = stored !== null;
     if (!existing) {
       await logDeviceEvent(tx, "notification_device_added", { switched_on: switchedOn ? [...FIRST_DEVICE_SWITCHES] : [] },
         switchedOn ? "Turned on notifications for a device, with high-fit roles, answers, CV suggestions and problems." : "Turned on notifications for a device.");
     }
-    return { id: device.id, scope: device.scope, switchedOn };
+    return { id: device.id, scope: device.scope, switchedOn, stored };
   });
   (await cookies()).set(PUSH_DEVICE_COOKIE, outcome.id, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 400 * 24 * 60 * 60 });
   if (outcome.switchedOn) revalidatePath("/settings");
-  return { ok: true, scope: outcome.scope, switchedOn: outcome.switchedOn, switchedOnAt: outcome.switchedOn ? now.toISOString() : null };
+  return { ok: true, scope: outcome.scope, switchedOn: outcome.switchedOn, stored: outcome.stored };
 }
 
 export async function setPushDeviceScope(endpoint: string, scope: string): Promise<Result<{ scope: string }>> {

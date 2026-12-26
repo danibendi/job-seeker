@@ -53,6 +53,8 @@ import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-stor
 import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, cutText, generalSettingsMessage, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
+import type { StoredPreferences } from "@/lib/notification-actions";
+import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
 import { applySearchReviewInTransaction, currentGeneralSettings, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
 import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers, storableOwnerText } from "@/lib/search-review";
 import { runReviewAction, type ReviewActionResult } from "@/lib/search-review-action";
@@ -707,7 +709,8 @@ export async function recordRejection(form: FormData) {
   revalidatePath("/insights");
 }
 
-export async function updateNotificationPreferences(form: FormData) {
+/** Returns what it stored, so the form that sent it knows its save went through and when, without waiting for the page to be read again. */
+export async function updateNotificationPreferences(form: FormData): Promise<StoredPreferences> {
   await requireAgentControlSession();
   const minimumFitScore = boundedInt(form, "minimumFitScore", 0, 100);
   const interviewReminderHours = boundedInt(form, "interviewReminderHours", 1, 168);
@@ -731,6 +734,7 @@ export async function updateNotificationPreferences(form: FormData) {
     await emitOwnerEvent(tx, "notification_preferences_updated", { ...values, updatedAt: undefined }, "Updated notification preferences.");
   });
   revalidatePath("/settings");
+  return { savedAt: values.updatedAt.toISOString(), switches: ALL_NOTIFICATION_SWITCHES.map((key) => (values[key] ? "1" : "0")).join(""), minimumFitScore, interviewReminderHours };
 }
 
 export async function saveGeneralSettings(form: FormData) {
