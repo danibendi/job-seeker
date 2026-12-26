@@ -617,10 +617,10 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .dya-text .title { text-wrap: pretty; }
 /* Needs-you titles end in the company's name, so they take a second line before they are cut. */
 .ny-list .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
-/* Their second line names the role, which a phone would cut after one line; in Pipeline it holds the company and the place. */
-.ny-list .meta.truncate, .pipe-list .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
-/* Similar long role titles in Pipeline and Review next only differ near their end, so they take a second line too. */
-.pipe-list .title.truncate, .rv-head .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* Their second line names the role, which a phone would cut after one line; in Pipeline and Review next it holds the company and the place. */
+.ny-list .meta.truncate, .pipe-list .meta.truncate, .rv-head .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* Similar long role titles in Pipeline and Review next only differ near their end, so they take a second line too; also once decided, beside Undo. */
+.pipe-list .title.truncate, .rv-head .title.truncate, .rv-role.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
 .dya-text .hit { inset: -12px -14px -4px -64px; }
 .dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
 .dya-ask .dya-err { grid-column: 2; margin-top: 0; }
