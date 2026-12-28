@@ -169,6 +169,13 @@
       "when": 1798179267219,
       "tag": "0023_push_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798179413354,
+      "tag": "0024_posting_checks",
+      "breakpoints": true
     }
   ]
 }

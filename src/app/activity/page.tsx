@@ -19,6 +19,8 @@ import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, 
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
+// Search now runs the posting re-check after responding, inside this limit.
+export const maxDuration = 60;
 
 const TABS = [
   { id: "timeline", label: "Timeline" },

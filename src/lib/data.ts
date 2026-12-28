@@ -234,7 +234,7 @@ async function loadAssistantStatus(
 export async function getTodayData() {
   if (!hasDatabase()) return {
     jobs: [], applyPrompts: [], tailorings: [], interviews: [], followUps: [], failedRequests: [], pendingRequests: 0, recentFailure: null,
-    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0 }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
+    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0, movedToClosed: 0 }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
     assistantStatus: defaultAssistantStatus(),
   };
   const db = getDb();
@@ -244,7 +244,7 @@ export async function getTodayData() {
   const followUpCutoff = new Date(now.getTime() - settings.followUpDays * 86_400_000);
   const inboxFilter = and(isNull(jobs.triagedAt), eq(jobs.status, "sourced"));
   const visibleFilter = and(inboxFilter, or(isNull(jobs.fitScore), gte(jobs.fitScore, settings.minimumFitScore)));
-  const [untriaged, reviewCount, totalCount, pendingTailorings, upcoming, failedRequests, pendingRequests, applicationCount, interviewCount, target, followUps, recentFailure, applyPrompts] = await Promise.all([
+  const [untriaged, reviewCount, totalCount, pendingTailorings, upcoming, failedRequests, pendingRequests, applicationCount, interviewCount, target, followUps, recentFailure, applyPrompts, movedToClosed] = await Promise.all([
     db.select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(visibleFilter).orderBy(sql`${jobs.fitScore} desc nulls last`, asc(jobs.discoveredAt)).limit(40),
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(visibleFilter),
     db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(inboxFilter),
@@ -267,6 +267,8 @@ export async function getTodayData() {
         or(isNull(jobPostingOpens.answeredAt), lt(jobPostingOpens.answeredAt, jobPostingOpens.openedAt)),
       ))
       .orderBy(desc(jobPostingOpens.openedAt)).limit(5),
+    // Roles a posting check moved in the past 7 days, including any brought back since.
+    db.select({ count: sql<number>`count(distinct ${jobStatusHistory.jobId})::int` }).from(jobStatusHistory).where(and(eq(jobStatusHistory.actor, "system"), eq(jobStatusHistory.toStatus, "archived"), gte(jobStatusHistory.createdAt, new Date(now.getTime() - 7 * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
@@ -294,13 +296,15 @@ export async function getTodayData() {
       interviewing: interviewCount[0]?.count ?? 0,
       review: reviewCount[0]?.count ?? 0,
       hidden: Math.max(0, (totalCount[0]?.count ?? 0) - (reviewCount[0]?.count ?? 0)),
+      movedToClosed: movedToClosed[0]?.count ?? 0,
     },
   };
 }
 
 export async function getPipelineData() {
   if (!hasDatabase()) return [];
-  return getDb().select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(sql`${jobs.status} not in ('archived')`).orderBy(sql`${jobs.fitScore} desc nulls last`, desc(jobs.statusChangedAt));
+  // Archived roles stay hidden, except those a posting check moved: they show under Closed with Bring back.
+  return getDb().select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(sql`(${jobs.status} not in ('archived') or (${jobs.postingMovedReason} is not null and ${jobs.postingMovedAt} >= ${jobs.statusChangedAt}))`).orderBy(sql`${jobs.fitScore} desc nulls last`, desc(jobs.statusChangedAt));
 }
 
 export async function getJobDetail(id: string) {
@@ -335,7 +339,7 @@ export async function getJobDetail(id: string) {
     loadAssistantStatus(db, { settings, timeZone, assistantLabel: workspace.assistantLabel, now }),
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
 }
 
 export async function getInterviewCandidateJobs() {

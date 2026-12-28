@@ -13,6 +13,7 @@ import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
 import { reviewReasons } from "@/lib/review";
 import { zonedDateParts } from "@/lib/time";
+import { postingRowWarning } from "@/lib/posting-status";
 import { redirect } from "next/navigation";
 
 export const metadata: Metadata = { title: "Home" };
@@ -37,6 +38,7 @@ export default async function HomePage() {
     meta: `${company.name}${job.location ? ` · ${job.location}` : ""}${job.workMode ? ` · ${workModeLabel(job.workMode)}` : ""}${company.tier === "a" ? " · Priority" : ""}`,
     fitScore: job.fitScore,
     reasons: reviewReasons(job.fitFactors),
+    posting: postingRowWarning(job, now, data.timeZone),
   }));
 
   const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0;
@@ -93,7 +95,7 @@ export default async function HomePage() {
       </Link>}
     </NeedsYou>
 
-    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} assistantLabel={data.workspace.assistantLabel} />
+    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} movedToClosed={data.stats.movedToClosed} assistantLabel={data.workspace.assistantLabel} />
 
     {data.interviews.length > 0 && <section className="section">
       <div className="section-head"><h2>Coming up</h2><Link href="/interviews">All</Link></div>

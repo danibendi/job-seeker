@@ -31,6 +31,7 @@ import {
 } from "@/db/schema";
 import { hasRoleCopy, tailoringChangesIssue } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
+import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { cancelAgentTask, enqueueSearchTask, getAgentExecutionSettings, listAgentWorkerPauses, resumeAgentWorker, retryAgentTask } from "@/lib/agent-tasks";
 import { publicAgentTask } from "@/lib/worker-tasks";
 import { queueAnswerNotification, queueTailoringNotification, queueWatchlistNotification, scheduleNotificationDispatch } from "@/lib/notifications";
@@ -70,6 +71,24 @@ const scheduledInstantSchema = z.string().refine(
 const fitFactorSchema = z.object({ factor: z.string().min(1), weight: z.number(), direction: z.enum(["+", "-"]), note: z.string() });
 const tailoringChangeSchema = z.object({ id: z.string().min(1), section: z.string().min(1), current: z.string(), proposed: z.string(), rationale: z.string() });
 
+/**
+ * A posting check of another title or URL says nothing about the one being written. Decided inside the
+ * UPDATE against the row's stored values, so a concurrent correction and check cannot leave a stale result.
+ * The written posting also starts its own open history: the assistant writes it from the posting it has
+ * just read, so it counts as seen open now, and the 30-day rule never judges it by the old posting's date.
+ */
+function resetPostingCheckIfChanged(written: { title?: string; url: string }) {
+  // Only the fields this write actually stores: a branch that keeps the title must not compare it.
+  const changed = written.title === undefined
+    ? sql`(${jobs.url} is distinct from ${written.url})`
+    : sql`(${jobs.title} is distinct from ${written.title} or ${jobs.url} is distinct from ${written.url})`;
+  return {
+    postingCheckedAt: sql`case when ${changed} then null else ${jobs.postingCheckedAt} end`,
+    postingCheckResult: sql`case when ${changed} then null else ${jobs.postingCheckResult} end`,
+    postingCheckClaimedAt: sql`case when ${changed} then null else ${jobs.postingCheckClaimedAt} end`,
+    postingSeenOpenAt: sql`case when ${changed} then now() else ${jobs.postingSeenOpenAt} end`,
+  };
+}
 async function ownerSettings() {
   const [row] = await getDb().select().from(searchSettings).where(eq(searchSettings.id, "owner")).limit(1);
   return row ?? null;
@@ -135,7 +154,11 @@ async function fullJob(jobId?: string, url?: string) {
 }
 
 const handler = createMcpHandler((server) => {
-  server.registerTool("request_search", { description: "Queue a search using current app settings; the assigned worker executes it. Repeated active searches coalesce.", inputSchema: z.object({}) }, async () => result(await enqueueSearchTask({ purpose: "search_now" })));
+  server.registerTool("request_search", { description: "Queue a search using current app settings; the assigned worker executes it. Repeated active searches coalesce.", inputSchema: z.object({}) }, async () => {
+    const queued = await enqueueSearchTask({ purpose: "search_now" });
+    if (queued.created) schedulePostingRecheck(queued.task.id);
+    return result(queued);
+  });
   server.registerTool("get_agent_task", { description: "Read durable task status, checkpoint and result. Does not launch work.", inputSchema: z.object({ task_id: z.uuid() }) }, async ({ task_id }) => {
     const [task] = await getDb().select().from(agentTasks).where(eq(agentTasks.id, task_id)).limit(1);
     return result({ task: task ? publicAgentTask(task) : null });
@@ -176,6 +199,7 @@ const handler = createMcpHandler((server) => {
           fitScore: null, fitAnalysisMd: null, fitFactors: [], analysisStatus: "pending" as const,
           analysisError: null, recommendedCvVariantId: null,
         } : {}),
+        ...resetPostingCheckIfChanged({ title: input.title, url: input.url }),
       }).where(eq(jobs.id, sameUrl.id));
       return result({ job_id: sameUrl.id, outcome: "updated", analysis_reset: identityChanged });
     }
@@ -185,6 +209,7 @@ const handler = createMcpHandler((server) => {
       await db.update(jobs).set({
         url: input.url, source: input.source, location: input.location, workMode: input.work_mode,
         salaryText: input.salary_text, descriptionMd: input.description_md, postedAt: optionalDate(input.posted_at) ?? existing.postedAt,
+        ...resetPostingCheckIfChanged({ url: input.url }),
       }).where(eq(jobs.id, existing.id));
       return result({ job_id: existing.id, outcome: "updated" });
     }
@@ -237,6 +262,8 @@ const handler = createMcpHandler((server) => {
         analysisStatus: "pending",
         analysisError: null,
         recommendedCvVariantId: null,
+        // A check of the old posting says nothing about the corrected one; an in-flight check is discarded.
+        ...resetPostingCheckIfChanged({ title: input.title, url: input.canonical_url }),
       }).where(eq(jobs.id, input.job_id));
       await tx.insert(activityLog).values({
         actor: "assistant",
@@ -565,7 +592,8 @@ const handler = createMcpHandler((server) => {
     const filters = [];
     if (input.status) filters.push(eq(jobs.status, input.status));
     if (input.since) filters.push(gte(jobs.discoveredAt, optionalDate(input.since)!));
-    if (input.untriaged_only) filters.push(isNull(jobs.triagedAt));
+    // Waiting for review only: roles a posting check moved to Closed keep a null triage time.
+    if (input.untriaged_only) filters.push(isNull(jobs.triagedAt), eq(jobs.status, "sourced"));
     if (input.query) filters.push(or(ilike(jobs.title, `%${input.query}%`), ilike(companies.name, `%${input.query}%`), ilike(jobs.location, `%${input.query}%`))!);
     const rows = await getDb().select({ job: jobs, company: companies }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(filters.length ? and(...filters) : undefined).orderBy(desc(jobs.discoveredAt)).limit(input.limit);
     return result({ jobs: rows });
