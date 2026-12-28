@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  activityOffersResume,
   computeAssistantStatus,
   getMostRecentElapsedDueOccurrence,
   getNextScheduledSearch,
@@ -195,6 +196,21 @@ describe("assistant status derivation", () => {
       state: "offline",
       meta: "Last seen today 09:30",
     });
+  });
+
+  it("says whether Activity offers Resume, so a pause message can name the right page", () => {
+    const now = new Date("2026-11-26T10:20:00Z");
+    const seen = new Date("2026-11-26T10:19:30Z");
+    const usagePause = { workerId: "codex-a", executor: "codex" as const, reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") };
+    const one = { now, chosenExecutors: ["codex", "codex"] as const, registeredWorkers: [{ id: "codex-a", executor: "codex" as const }], workerContacts: [{ workerId: "codex-a", executor: "codex" as const, lastSeenAt: seen }] };
+    expect(activityOffersResume({ ...one, workerPauses: [usagePause] })).toBe(true);
+    expect(activityOffersResume({ ...one, workerPauses: [{ ...usagePause, reason: "login_required" }] })).toBe(false);
+    // A second online worker keeps the work moving: Activity shows no pause and no Resume.
+    const two = { ...one, registeredWorkers: [...one.registeredWorkers, { id: "codex-b", executor: "codex" as const }], workerContacts: [...one.workerContacts, { workerId: "codex-b", executor: "codex" as const, lastSeenAt: seen }] };
+    expect(activityOffersResume({ ...two, workerPauses: [usagePause] })).toBe(false);
+    // A paused worker whose executor runs neither searches nor evaluations is not on Activity at all.
+    const other = { ...one, chosenExecutors: ["hermes", "hermes"] as const, registeredWorkers: [...one.registeredWorkers, { id: "hermes-a", executor: "hermes" as const }], workerContacts: [...one.workerContacts, { workerId: "hermes-a", executor: "hermes" as const, lastSeenAt: seen }] };
+    expect(activityOffersResume({ ...other, workerPauses: [usagePause] })).toBe(false);
   });
 
   it("reports paused only when a configured executor has no usable unpaused worker", () => {

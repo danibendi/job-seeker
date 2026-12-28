@@ -25,6 +25,8 @@ class ReferenceStackRendererTest(unittest.TestCase):
             "ownerMcpTokenFile": "o" * 64,
             "workerTokenFile": "w" * 64,
             "schedulerTokenFile": "q" * 64,
+            "webPushPublicKeyFile": "B" + "p" * 86,
+            "webPushPrivateKeyFile": "k" * 43,
         }
         config = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
         output = root / "generated"
@@ -74,6 +76,8 @@ class ReferenceStackRendererTest(unittest.TestCase):
             self.assertFalse(report["secretValuesPrinted"])
             app = (output / "app.env").read_text(encoding="utf-8")
             self.assertIn("COMPASS_WORKERS_JSON=", app)
+            self.assertIn("WEB_PUSH_VAPID_PUBLIC_KEY=", app)
+            self.assertIn("WEB_PUSH_CONTACT='https://jobs.example.net'", app)
             self.assertNotIn("REPLACE_ME", app)
             profile = (output / "hermes-profile.yaml").read_text(encoding="utf-8")
             self.assertIn("${COMPASS_TASK_TOKEN}", profile)

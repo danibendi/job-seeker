@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hash } from "bcryptjs";
@@ -25,7 +25,8 @@ Options:
   --help                Show this help
 
 Inputs may also be supplied as DATABASE_URL, DATABASE_URL_UNPOOLED, and
-JOB_SEEKER_LOGIN_PASSWORD environment variables. Secret values are never printed.`);
+JOB_SEEKER_LOGIN_PASSWORD environment variables. Secret values are never printed.
+Phone-notification sender keys are generated when both are missing.`);
 }
 
 function argumentsFor(argv) {
@@ -80,7 +81,7 @@ async function main() {
   };
   // Read the file as the app would, except that the names setup writes or decides
   // on take the file's own assignment instead of an exported value shadowing it.
-  const decided = ["SESSION_SECRET", "AUTH_PASSWORD_HASH", "OWNER_MCP_TOKEN"];
+  const decided = ["SESSION_SECRET", "AUTH_PASSWORD_HASH", "OWNER_MCP_TOKEN", "WEB_PUSH_VAPID_PUBLIC_KEY", "WEB_PUSH_VAPID_PRIVATE_KEY"];
   const exportedExcept = (names) => Object.fromEntries(Object.entries(process.env).filter(([name]) => !names.includes(name)));
 
   for (const name of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) {
@@ -99,6 +100,14 @@ async function main() {
     write("AUTH_PASSWORD_HASH", await hash(password, 12));
   } else if (!values.AUTH_PASSWORD_HASH) {
     throw new Error("Provide JOB_SEEKER_LOGIN_PASSWORD or --password-file on the first setup run");
+  }
+
+  // Sender keys identify this installation to browser push services. Changing
+  // them later makes every device turn notifications on again.
+  if (!values.WEB_PUSH_VAPID_PUBLIC_KEY && !values.WEB_PUSH_VAPID_PRIVATE_KEY) {
+    const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" });
+    write("WEB_PUSH_VAPID_PUBLIC_KEY", Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]).toString("base64url"));
+    write("WEB_PUSH_VAPID_PRIVATE_KEY", jwk.d);
   }
 
   if (options.ownerMcp && !values.OWNER_MCP_TOKEN) write("OWNER_MCP_TOKEN", randomBytes(32).toString("hex"));
@@ -126,6 +135,7 @@ async function main() {
   console.log(`Session secret: configured`);
   console.log(`Login password hash: configured`);
   console.log(`Owner MCP: ${values.OWNER_MCP_TOKEN || values.HERMES_API_TOKEN ? "configured" : "disabled"}`);
+  console.log(`Phone notifications: ${values.WEB_PUSH_VAPID_PUBLIC_KEY && values.WEB_PUSH_VAPID_PRIVATE_KEY ? "configured" : "incomplete"}`);
 
   if (!options.migrate) {
     console.log("Database migration: skipped");

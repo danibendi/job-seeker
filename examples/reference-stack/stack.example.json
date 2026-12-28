@@ -17,7 +17,9 @@
     "sessionSecretFile": "/protected/job-seeker/secrets/session-secret",
     "ownerMcpTokenFile": "/protected/job-seeker/secrets/owner-mcp-token",
     "workerTokenFile": "/protected/job-seeker/secrets/worker-token",
-    "schedulerTokenFile": "/protected/job-seeker/secrets/scheduler-token"
+    "schedulerTokenFile": "/protected/job-seeker/secrets/scheduler-token",
+    "webPushPublicKeyFile": "/protected/job-seeker/secrets/web-push-public-key",
+    "webPushPrivateKeyFile": "/protected/job-seeker/secrets/web-push-private-key"
   },
   "worker": {
     "id": "hermes-worker-1",
