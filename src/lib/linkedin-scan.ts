@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   agentTasks,
@@ -65,8 +65,8 @@ function requireLinkedinSearchTask(task: Task) {
   return scopeKey;
 }
 
-async function currentRun(taskId: string, track: LinkedinScanTrack, tx: Tx, lock = false) {
-  const query = tx.select().from(linkedinSearchRuns).where(and(eq(linkedinSearchRuns.taskId, taskId), eq(linkedinSearchRuns.track, track))).limit(1);
+async function currentRun(task: Task, track: LinkedinScanTrack, tx: Tx, lock = false) {
+  const query = tx.select().from(linkedinSearchRuns).where(and(eq(linkedinSearchRuns.taskId, task.id), eq(linkedinSearchRuns.attempt, task.attemptCount), eq(linkedinSearchRuns.track, track))).limit(1);
   const rows = lock ? await query.for("update") : await query;
   return rows[0] ?? null;
 }
@@ -261,12 +261,15 @@ async function stoppedBySignOut(run: Run, tx: Tx) {
   const [lane] = await tx.select({ id: linkedinSearchLanes.id }).from(linkedinSearchLanes)
     .where(and(eq(linkedinSearchLanes.runId, run.id), eq(linkedinSearchLanes.stopReason, "authentication_required"))).limit(1);
   if (lane) return true;
-  // The worker's own word of the stop may never have arrived. Then the last
-  // report of the reading is where it is written: the reading the run's task
-  // made last ended at a sign-in stop. Read without a lock; the row is settled.
-  const [reading] = await tx.select({ stopReason: linkedinReadSessions.stopReason }).from(linkedinReadSessions)
-    .where(eq(linkedinReadSessions.taskId, run.taskId)).orderBy(desc(linkedinReadSessions.attempt)).limit(1);
-  return reading?.stopReason === "authentication_required";
+  // The stop may be named only on the reading. A new attempt already
+  // has its own open row, so never look up the latest attempt by task ID.
+  // A sign-in stop during a later first pass also invalidates this cursor.
+  const [reading] = await tx.select({ id: linkedinReadSessions.id }).from(linkedinReadSessions)
+    .where(and(eq(linkedinReadSessions.stopReason, "authentication_required"), or(
+      and(eq(linkedinReadSessions.taskId, run.taskId), eq(linkedinReadSessions.attempt, run.attempt)),
+      gte(linkedinReadSessions.startedAt, run.scanStartedAt),
+    ))).limit(1);
+  return Boolean(reading);
 }
 
 /**
@@ -283,6 +286,8 @@ async function lastFinishedReadStart(run: Run, tx: Tx) {
     ne(linkedinSearchRuns.id, run.id),
     gte(linkedinSearchRuns.scanStartedAt, since),
     sql`coalesce(${linkedinSearchRuns.stopReason}, '') not in ('authentication_required', 'configuration_required', 'browser_unavailable')`,
+    sql`not exists (select 1 from ${linkedinReadSessions} where ${linkedinReadSessions.taskId} = ${linkedinSearchRuns.taskId}
+      and ${linkedinReadSessions.attempt} = ${linkedinSearchRuns.attempt} and ${linkedinReadSessions.stopReason} = 'authentication_required')`,
     sql`exists (select 1 from ${linkedinSearchLanes} where ${linkedinSearchLanes.runId} = ${linkedinSearchRuns.id})`,
     sql`not exists (select 1 from ${linkedinSearchLanes} where ${linkedinSearchLanes.runId} = ${linkedinSearchRuns.id} and not ${linkedinSearchLanes.exhausted} and coalesce(${linkedinSearchLanes.stopReason}, '') <> 'source_cap')`,
   )).orderBy(desc(linkedinSearchRuns.scanStartedAt)).limit(1);
@@ -344,12 +349,12 @@ export async function getOrCreateLinkedinScanState(task: Task, input: LinkedinSc
   if (input.policy_hash !== policyHash) throw new WorkerHttpError("Search policy changed; reload task context and rebuild the scan plan");
   const normalizedPlan = normalizedLinkedinScanPlan(input);
   const planHash = linkedinScanPlanHash(scopeKey, policyHash, input);
-  const existing = await currentRun(task.id, input.track, tx, true);
+  const existing = await currentRun(task, input.track, tx, true);
   if (existing) {
     if (existing.planHash !== planHash) throw new WorkerHttpError("This task already has a different frozen LinkedIn scan plan for this track");
     return renderState(await refreshRunCompletion(existing.id, tx), tx);
   }
-  const sibling = await tx.select({ planHash: linkedinSearchRuns.planHash }).from(linkedinSearchRuns).where(eq(linkedinSearchRuns.taskId, task.id)).limit(1);
+  const sibling = await tx.select({ planHash: linkedinSearchRuns.planHash }).from(linkedinSearchRuns).where(and(eq(linkedinSearchRuns.taskId, task.id), eq(linkedinSearchRuns.attempt, task.attemptCount))).limit(1);
   if (sibling[0] && sibling[0].planHash !== planHash) throw new WorkerHttpError("Fresh and backfill tracks must share one frozen LinkedIn scan plan");
   let freshMode = "daily_1d";
   if (input.track === "fresh") {
@@ -366,6 +371,7 @@ export async function getOrCreateLinkedinScanState(task: Task, input: LinkedinSc
   const taskStartedAt = task.startedAt ?? new Date();
   const [inserted] = await tx.insert(linkedinSearchRuns).values({
     taskId: task.id,
+    attempt: task.attemptCount,
     track: input.track,
     scopeKey,
     planHash,
@@ -382,7 +388,7 @@ export async function getOrCreateLinkedinScanState(task: Task, input: LinkedinSc
 
 async function requireRun(task: Task, track: LinkedinScanTrack, planHash: string, tx: Tx) {
   const scopeKey = requireLinkedinSearchTask(task);
-  const run = await currentRun(task.id, track, tx, true);
+  const run = await currentRun(task, track, tx, true);
   if (!run) throw new WorkerHttpError("Initialize this LinkedIn scan track before recording progress");
   if (run.planHash !== planHash || run.scopeKey !== scopeKey) throw new WorkerHttpError("LinkedIn scan plan hash does not match this task");
   return run;
@@ -517,23 +523,33 @@ export async function recordLinkedinScanStop(task: Task, input: LinkedinScanStop
       target: [linkedinSearchDetails.runId, linkedinSearchDetails.linkedinJobId],
       set: { status: "unavailable", completedAt: null, updatedAt: now },
     });
-    await tx.update(linkedinSearchRuns).set({ stopReason: input.reason, stoppedAt: now, updatedAt: now }).where(eq(linkedinSearchRuns.id, run.id));
+    await tx.update(linkedinSearchRuns).set({
+      stopReason: sql`case when ${linkedinSearchRuns.stopReason} = 'authentication_required' then ${linkedinSearchRuns.stopReason} else ${input.reason} end`,
+      stoppedAt: now, updatedAt: now,
+    }).where(eq(linkedinSearchRuns.id, run.id));
   } else if (input.lane_key) {
     await requireTaskObservations(task.id, input.pending_detail_job_ids, tx);
     const [lane] = await tx.update(linkedinSearchLanes).set({ stopReason: input.reason, stoppedAt: now, updatedAt: now }).where(and(eq(linkedinSearchLanes.runId, run.id), eq(linkedinSearchLanes.laneKey, input.lane_key), eq(linkedinSearchLanes.exhausted, false))).returning();
     if (!lane) throw new WorkerHttpError("Only an unfinished LinkedIn lane can be stopped");
     if (input.pending_detail_job_ids.length) await tx.insert(linkedinSearchDetails).values(input.pending_detail_job_ids.map((linkedinJobId) => ({ runId: run.id, linkedinJobId }))).onConflictDoNothing({ target: [linkedinSearchDetails.runId, linkedinSearchDetails.linkedinJobId] });
   } else {
-    await tx.update(linkedinSearchRuns).set({ stopReason: input.reason, stoppedAt: now, updatedAt: now }).where(eq(linkedinSearchRuns.id, run.id));
+    await tx.update(linkedinSearchRuns).set({
+      stopReason: sql`case when ${linkedinSearchRuns.stopReason} = 'authentication_required' then ${linkedinSearchRuns.stopReason} else ${input.reason} end`,
+      stoppedAt: now, updatedAt: now,
+    }).where(eq(linkedinSearchRuns.id, run.id));
   }
-  const refreshed = await currentRun(task.id, input.track, tx);
+  const refreshed = await currentRun(task, input.track, tx);
   if (!refreshed) throw new WorkerHttpError("LinkedIn scan run not found", 404);
   return { state: await renderState(await refreshRunCompletion(refreshed.id, tx), tx) };
 }
 
 export async function linkedinCoverageForTaskCompletion(task: Task, tx: Tx) {
-  if (task.kind !== "search" || !Array.isArray(task.payload.sources) || !task.payload.sources.includes("linkedin")) return null;
-  const runs = await tx.select().from(linkedinSearchRuns).where(eq(linkedinSearchRuns.taskId, task.id)).for("update");
+  const completed = task.payload.linkedinCompletedAttempt;
+  const prior = typeof completed === "number" && completed > 0 && completed < task.attemptCount ? completed : null;
+  if (task.kind !== "search" || !Array.isArray(task.payload.sources) || (!prior && !task.payload.sources.includes("linkedin"))) return null;
+  const runs = await tx.select().from(linkedinSearchRuns).where(and(
+    eq(linkedinSearchRuns.taskId, task.id), eq(linkedinSearchRuns.attempt, prior ?? task.attemptCount),
+  )).for("update");
   if (!runs.length) {
     return { schema_version: 3, phase: null, phase_settled: false, fresh: null, backfill: null, fresh_observation_complete: false, fresh_details_complete: false, historical_backfill_complete: false, historical_backfill_settled: false, complete: false, completeness_scope: "observed_lane_traversal", source_snapshot_guaranteed: false, coverage_limitation: "LinkedIn offset results can change during traversal; finished pages do not prove all matching jobs were observed.", gaps: [{ kind: "scan_not_started" }] };
   }

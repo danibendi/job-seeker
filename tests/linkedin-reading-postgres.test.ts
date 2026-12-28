@@ -182,9 +182,9 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   const plannedTasks = async () => (await searches()).filter((task) => task.payload.linkedinSitting === true);
 
   /** The owner asks to sign in again: a sign-in waits for a worker, as Settings queues it. */
-  async function queueSignin(now: Date) {
+  async function queueSignin(now: Date, mode = "switch") {
     vi.setSystemTime(now);
-    const { task } = await tasks.enqueueAgentTask({ kind: "linkedin_signin", executor: "codex", dedupeKey: `synthetic-signin:${randomUUID()}`, maxAttempts: 1, payload: { windowSeconds: 1_800, mode: "switch" } });
+    const { task } = await tasks.enqueueAgentTask({ kind: "linkedin_signin", executor: "codex", dedupeKey: `synthetic-signin:${randomUUID()}`, maxAttempts: 1, payload: { windowSeconds: 1_800, mode } });
     await sql`update linkedin_connection set signin_task_id = ${task.id}, signin_outcome = null, signin_ended_at = null, signin_ready_at = null, signin_live_url = null,
       signin_cleanup_until = null, signin_expires_at = ${new Date(now.getTime() + 1_800_000)} where id = 'owner'`;
     return task;
@@ -220,11 +220,11 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   }
 
   /** A sign-in whose window is open, held by a worker that is about to report how it ended. */
-  async function openSignin(now: Date) {
+  async function openSignin(now: Date, mode = "fresh") {
     vi.setSystemTime(now);
     const [task] = await db.getDb().insert(schema.agentTasks).values({
       kind: "linkedin_signin", executor: "codex", status: "running", dedupeKey: `synthetic-signin:${randomUUID()}`,
-      attemptCount: 1, claimedBy: worker.workerId, leaseExpiresAt: new Date("2099-01-01T00:00:00Z"), startedAt: now,
+      payload: { mode }, attemptCount: 1, claimedBy: worker.workerId, leaseExpiresAt: new Date("2099-01-01T00:00:00Z"), startedAt: now,
     }).returning();
     await sql`update linkedin_connection set signin_task_id = ${task.id}, signin_outcome = null, signin_ready_at = ${now}, signin_expires_at = '2099-01-01T00:00:00Z' where id = 'owner'`;
     return task;
@@ -1596,6 +1596,59 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   const lastReport = (record: Record<string, unknown>) => ({ linkedin_collection_result: { pace: pace({ resultPages: 1, jobPages: 2, seconds: 300, ...record }), browser_usage: RECEIPT } });
   const CHECK_AFTER_REFUSAL = { stopReason: "authentication_required", trouble: "challenge", earlierTrouble: "refused", finalCheck: "trouble" };
 
+  it.each([
+    ["lost connection", { connection: { mode: "managed", held: false } }],
+    ["reader gone", { finalCheck: "reader_gone" }],
+    ["unanswered", { finalCheck: "unanswered" }],
+    ["missing answer", { finalCheck: null }],
+    ["local tab left open", { browserClosed: false, connection: { mode: "local" } }],
+  ] as const)("ends the day for late doubt after clear progress (%s) without charging twice", async (_, worse) => {
+    const reading = await searchNow(at("08:00"));
+    await tasks.updateAgentTaskProgress(reading.task.id, grant(reading), lastReport({}), at("08:10"));
+    // A clear collection, a worse top-level report and the older clear checkpoint all arrive together.
+    await tasks.completeAgentTask(reading.task.id, grant(reading), {
+      linkedin_collection: lastReport({}).linkedin_collection_result, pace: pace({ ...worse, resultPages: 9, seconds: 900 }),
+    }, at("08:20"));
+    const next = await searchNow(at("13:00"));
+    expect(next.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "daily_done" });
+    expect(await sessions()).toMatchObject([{ ended_at: at("08:10"), result_pages: 1, job_pages: 2, seconds: 300, cost_usd: 0.02 }]);
+  });
+
+  it.each(["stop", "progress", "failure", "wait", "completion"])("extends a reconnected account's rest on a late check via %s", async (route) => {
+    const reading = await searchNow(at("08:00"));
+    await tasks.updateAgentTaskProgress(reading.task.id, grant(reading), lastReport({
+      stopReason: "authentication_required", trouble: "signed_out", finalCheck: "trouble",
+    }), at("08:10"));
+    await signInAgain(at("08:15"));
+    expect((await connection()).rest_until).toEqual(at("08:15", 1));
+    const now = at("08:25");
+    vi.setSystemTime(now);
+    const checkpoint = lastReport({ stopReason: "authentication_required", trouble: "challenge", finalCheck: "trouble" });
+    if (route === "stop") await stop(reading, now, "authentication_required", "challenge");
+    if (route === "progress") await tasks.updateAgentTaskProgress(reading.task.id, grant(reading), checkpoint, now);
+    if (route === "failure") await tasks.failAgentTask(reading.task.id, grant(reading), "Public stage failed.", { checkpoint, retryable: false, now });
+    if (route === "wait") await tasks.waitAgentTaskForUser(reading.task.id, grant(reading), { ...checkpoint, message: "Public stage paused." }, now);
+    if (route === "completion") await tasks.completeAgentTask(reading.task.id, grant(reading), { linkedin_collection: checkpoint.linkedin_collection_result }, now);
+    expect(await connection()).toMatchObject({ status: "connected", signed_out_at: null, rest_cause: "check", rest_until: at("08:15", 3) });
+    expect(await sessions()).toMatchObject([{ trouble: "challenge", earlier_trouble: "signed_out", cost_usd: 0.02, ended_at: at("08:10") }]);
+    expect(await signedOutNotices(reading.task.id)).toHaveLength(1);
+  });
+
+  it("keeps only categorical stops on the result and every checkpoint holder", async () => {
+    const reading = await searchNow(at("08:00"));
+    const clean = { reason: "authentication_required", track: "fresh", operation: "detail", identityCount: 1, authenticated: true, identityMatched: false };
+    const dirty = { ...clean, title: "sensitive", pathname: "/sensitive", laneKey: "sensitive", detail: "sensitive", auth: { title: "sensitive" } };
+    const holder = { stops: [dirty, { reason: "sensitive" }] };
+    const input = { ...holder, linkedin_collection: holder, linkedin_collection_result: holder };
+    await tasks.updateAgentTaskProgress(reading.task.id, grant(reading), input, at("08:05"));
+    await tasks.completeAgentTask(reading.task.id, grant(reading), input, at("08:10"));
+    const row = await taskRow(reading.task.id);
+    for (const stored of [row.checkpoint, row.result]) {
+      expect(JSON.stringify(stored)).not.toContain("sensitive");
+      expect(stored).toMatchObject({ stops: [clean], linkedin_collection: { stops: [clean] }, linkedin_collection_result: { stops: [clean] } });
+    }
+  });
+
   it("signs the owner out when a check follows a refusal in the same reading, and keeps both", async () => {
     const reading = await plannedReading(at("10:00")) as Claim;
     // LinkedIn refuses a page: the rest for a refusal starts at that word.
@@ -1777,6 +1830,67 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     expect(after.task.payload.sources).toEqual(["linkedin", "public"]);
   });
 
+  it("passes only the sign-in phase to Home while the Settings link opens and expires", async () => {
+    const pending = await queueSignin(at("08:00"));
+    expect(await signin.getHomeLinkedinPhase()).toBe("opening");
+    const claim = await signinWorker(at("08:01"));
+    expect(claim?.task.id).toBe(pending.id);
+    const row = await taskRow(pending.id);
+    await db.getDb().transaction((tx) => connectionStore.openLinkedinSignin(row, { live_url: "https://live.browser-use.com/?fit=1#synthetic" }, tx));
+    expect(await signin.getHomeLinkedinPhase()).toBe("ready");
+    vi.setSystemTime(at("08:31"));
+    expect(await signin.getHomeLinkedinPhase()).toBe("finishing");
+    vi.setSystemTime(at("08:34"));
+    expect(await signin.getHomeLinkedinPhase()).toBeNull();
+  });
+
+  it.each(["switch", "connect"])("requires fresh sign-in if a check arrives while %s is queued", async (mode) => {
+    const reading = await searchNow(at("08:00"));
+    const queued = await queueSignin(at("08:05"), mode);
+    expect(await signinWorker(at("08:06"))).toBeNull();
+    await meetCheck(reading, at("08:10"));
+    const claim = await signinWorker(at("08:12"));
+    expect(claim?.task.id).toBe(queued.id);
+    expect(claim?.task.payload.mode).toBe("fresh");
+    expect((await taskRow(queued.id)).payload.mode).toBe("fresh");
+  });
+
+  it.each(["switch", "connect"])("cannot reconnect with %s invalidated by a check after claim", async (mode) => {
+    const reading = await searchNow(at("08:00"));
+    await tasks.updateAgentTaskProgress(reading.task.id, grant(reading), { linkedin_collection_result: { pace: pace() } }, at("08:10"));
+    const task = await openSignin(at("08:11"), mode);
+    await stop(reading, at("08:12"), "authentication_required", "challenge");
+    const result = await db.getDb().transaction((tx) => connectionStore.finishLinkedinSignin(task, {
+      outcome: "connected", account_name: "Synthetic Account", connection: "zz", browser_closed: true,
+    }, tx));
+    expect(result).toEqual({ status: "signed_out", outcome: "failed" });
+    expect(await connection()).toMatchObject({ status: "signed_out", signin_outcome: "failed" });
+  });
+
+  it.each(["local", "zz"])("allows time to save a hosted sign-in before granting a read (%s)", async (mode) => {
+    const now = at("08:00");
+    const task = await openSignin(now);
+    await db.getDb().transaction((tx) => connectionStore.finishLinkedinSignin(task, {
+      outcome: "connected", account_name: "Synthetic Account", connection: mode, browser_closed: true, swept: true,
+    }, tx));
+    const queued = await tasks.enqueueSearchTask({ purpose: "search_now" });
+    // Posting checks released the separate search hold early.
+    await sql`update agent_tasks set available_at = ${now} where id = ${queued.task.id}`;
+    const first = await claimAt(new Date(now.getTime() + 5_000)) as Claim;
+    expect(first.task.id).toBe(queued.task.id);
+    if (mode === "local") {
+      expect(allowance(first)).toBeDefined();
+      return;
+    }
+    expect(first.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "profile_saving" });
+    expect(await sessions()).toHaveLength(0);
+    await tasks.completeAgentTask(first.task.id, grant(first), { status: "partial" }, at("08:01"));
+    vi.setSystemTime(at("08:01"));
+    await tasks.enqueueSearchTask({ purpose: "search_now" });
+    expect(allowance(await claimAt(at("08:02")))).toBeDefined();
+    expect((await connection()).status).toBe("connected");
+  });
+
   it("asks for a sign-in that is seen to happen once a connection has been stopped", async () => {
     const queuedMode = async (now: Date) => {
       vi.setSystemTime(now);
@@ -1803,8 +1917,8 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   });
 
   /** A daily read, a day after a finished first pass, that listed the first of several result pages. */
-  async function unfinishedDailyListing() {
-    const reading = await dailyReading();
+  async function unfinishedDailyListing(mixed = false) {
+    const reading = await dailyReading(mixed);
     const row = await taskRow(reading.task.id);
     await observe(reading.task.payload.candidateId as string, ["100000021"]);
     await db.getDb().transaction(async (tx) => {
@@ -1850,6 +1964,30 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     const lane = await nextDailyListing(next);
     expect(lane).toMatchObject({ next_page: 1, next_cursor: null, exhausted: false });
     expect(lane.lookback_seconds_at_start).toBeGreaterThan(4 * 86_400);
+  });
+
+  it.each(["challenge", "signed_out", "allowance"])("settles a retry of the same mixed task against the prior attempt (%s)", async (kind) => {
+    const reading = await unfinishedDailyListing(true);
+    const stopped = kind !== "allowance";
+    const checkpoint = {
+      ...lastReport(stopped ? { stopReason: "authentication_required", trouble: kind, finalCheck: "trouble" } : { stopReason: "time_allowance" }),
+      ...(stopped ? { linkedin_collection: { attempt: 1, stage_finished: true }, public_search_remaining_budget: { remaining: {} } } : {}),
+    };
+    await tasks.updateAgentTaskProgress(reading.task.id, grant(reading), checkpoint, at("10:10", 1));
+    await tasks.failAgentTask(reading.task.id, grant(reading), "Public stage failed.", { checkpoint, retryable: false, now: at("10:20", 1) });
+    if (stopped) await signInAgain(at("12:00", 1));
+    await tasks.retryAgentTask(reading.task.id, at("09:50", 5));
+    const next = await claimAt(at("10:00", 5)) as Claim;
+    expect(next.task).toMatchObject({ id: reading.task.id, attemptCount: 2, payload: { sources: ["linkedin", "public"], browserSpendUsd: 0.02 } });
+    const lane = await nextDailyListing(next);
+    expect(lane).toMatchObject({ next_page: stopped ? 1 : 2, next_cursor: stopped ? null : "25", exhausted: false });
+    if (stopped) expect(lane.lookback_seconds_at_start).toBeGreaterThan(4 * 86_400);
+    const row = await taskRow(next.task.id);
+    const coverage = await db.getDb().transaction((tx) => scan.linkedinCoverageForTaskCompletion(row, tx));
+    expect(coverage?.phase).toBe("daily_1d");
+    const fresh = coverage?.fresh;
+    expect([...(fresh?.pending_detail_job_ids ?? []), ...(fresh?.backlog_pending_detail_job_ids ?? [])]).toContain("100000021");
+    expect(await sql`select attempt from linkedin_search_runs where task_id = ${reading.task.id} and track = 'fresh' order by attempt`).toEqual([{ attempt: 1 }, { attempt: 2 }]);
   });
 
   // What the worker really sends. Each test below gives the app the calls of
@@ -1910,7 +2048,7 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
    * The reading these runs were: a planned daily read of new roles, on the day
    * after a first pass that was read to its end. Claimed at 10:00 the next day.
    */
-  async function dailyReading() {
+  async function dailyReading(mixed = false) {
     const first = await plannedReading(at("10:00")) as Claim;
     const row = await taskRow(first.task.id);
     await db.getDb().transaction(async (tx) => {
@@ -1920,6 +2058,7 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
       expect(done.state).toMatchObject({ settled: true });
     });
     await finish(first, at("10:10"), pace({ resultPages: 1, jobPages: 0, seconds: 300 }));
+    if (mixed) return searchNow(at("09:58", 1));
     const reading = await plannedReading(at("10:00", 1)) as Claim;
     expect(reading.task.payload.sources).toEqual(["linkedin"]);
     expect(allowance(reading)).toEqual(FULL);
@@ -1928,6 +2067,41 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
 
   const lastSession = async () => (await sessions()).at(-1)!;
   const readingTask = async (claim: Claim) => (await searches()).find((task) => task.id === claim.task.id)!;
+
+  it("replays the worker's open tab and refuses a second reading that day", async () => {
+    const reading = await dailyReading();
+    await receiveAll(reading, sent("tab-open"), at("10:05", 1));
+    expect(await lastSession()).toMatchObject({ browser_closed: false, record: { finalCheck: "unanswered" } });
+    expect((await searchNow(at("15:00", 1))).task.payload.linkedinSkipped).toBe("daily_done");
+  });
+
+  it("replays the worker's refusal after a sign-out and keeps both rests", async () => {
+    const reading = await dailyReading();
+    await receiveAll(reading, sent("sign-out-then-refusal"), at("10:05", 1));
+    expect(await lastSession()).toMatchObject({ stop_reason: "authentication_required", trouble: "signed_out", earlier_trouble: "refused" });
+    expect(await connection()).toMatchObject({ status: "signed_out", rest_cause: "refused", rest_until: at("10:07", 3) });
+    await signInAgain(at("11:00", 1));
+    expect(await connection()).toMatchObject({ status: "connected", rest_cause: "refused", rest_until: at("10:07", 3) });
+  });
+
+  it("replays a failed public stage and never grants another browser on either retry", async () => {
+    const reading = await unfinishedDailyListing(true);
+    await receiveAll(reading, sent("public-stage-failed"), at("10:05", 1));
+    for (const attempt of [2, 3]) {
+      const next = await claimAt(at("10:00", attempt)) as Claim;
+      expect(next.task).toMatchObject({ id: reading.task.id, attemptCount: attempt, payload: {
+        requestedSources: ["linkedin", "public"], sources: ["public"], execution: { sources: ["public"] }, linkedinCompletedAttempt: 1,
+      } });
+      expect(next.task.payload.linkedinAccount).toBeUndefined();
+      expect(allowance(next)).toBeUndefined();
+      expect(await sessions()).toHaveLength(2); // first pass and the one daily read
+      if (attempt === 2) await tasks.failAgentTask(next.task.id, grant(next), "Still unavailable.", { retryable: true, now: at("10:10", attempt) });
+      else {
+        const done = await tasks.completeAgentTask(next.task.id, grant(next), { status: "partial" }, at("10:10", attempt));
+        expect(done.task.result).toMatchObject({ linkedin_coverage: { phase: "daily_1d" } });
+      }
+    }
+  });
 
   it("takes a finished reading as the worker really reports it: its numbers, its cost and a browser confirmed closed", async () => {
     const reading = await dailyReading();

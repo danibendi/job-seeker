@@ -688,6 +688,8 @@ export const linkedinReadSessions = pgTable("linkedin_read_sessions", {
   id: uuid("id").primaryKey().defaultRandom(),
   taskId: uuid("task_id").references(() => agentTasks.id, { onDelete: "set null" }),
   attempt: integer("attempt").notNull().default(1),
+  // A mixed search handed the remaining work to its public stage.
+  stageFinished: boolean("stage_finished").notNull().default(false),
   // "planned" (the daily reading) or "search_now".
   purpose: varchar("purpose", { length: 20 }).notNull().default("planned"),
   // The owner's calendar day the reading started on.
@@ -733,6 +735,7 @@ export const agentScheduleOccurrences = pgTable("agent_schedule_occurrences", {
 export const linkedinSearchRuns = pgTable("linkedin_search_runs", {
   id: uuid("id").primaryKey().defaultRandom(),
   taskId: uuid("task_id").notNull().references(() => agentTasks.id, { onDelete: "cascade" }),
+  attempt: integer("attempt").notNull().default(1),
   track: linkedinSearchTrack("track").notNull().default("backfill"),
   scopeKey: varchar("scope_key", { length: 240 }).notNull(),
   planHash: varchar("plan_hash", { length: 64 }).notNull(),
@@ -747,7 +750,7 @@ export const linkedinSearchRuns = pgTable("linkedin_search_runs", {
   completedAt: timestamp("completed_at", { withTimezone: true }),
   ...timestamps,
 }, (table) => [
-  uniqueIndex("linkedin_search_runs_task_track_unique").on(table.taskId, table.track),
+  uniqueIndex("linkedin_search_runs_task_track_attempt_unique").on(table.taskId, table.track, table.attempt),
   index("linkedin_search_runs_scope_plan_track_idx").on(table.scopeKey, table.planHash, table.track, table.scanStartedAt),
 ]);
 

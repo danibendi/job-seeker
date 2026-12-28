@@ -47,4 +47,10 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "linkedin_read_sessions_day_idx" ON "linkedin_read_sessions" USING btree ("local_date");--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "linkedin_read_sessions_started_idx" ON "linkedin_read_sessions" USING btree ("started_at");--> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "linkedin_read_sessions_task_attempt_idx" ON "linkedin_read_sessions" USING btree ("task_id","attempt");
+CREATE UNIQUE INDEX IF NOT EXISTS "linkedin_read_sessions_task_attempt_idx" ON "linkedin_read_sessions" USING btree ("task_id","attempt");--> statement-breakpoint
+ALTER TABLE "linkedin_read_sessions" ADD COLUMN IF NOT EXISTS "stage_finished" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+-- Keep every attempt's listing and pending descriptions, including those from
+-- before attempts had separate runs. Install the replacement key first.
+ALTER TABLE "linkedin_search_runs" ADD COLUMN IF NOT EXISTS "attempt" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "linkedin_search_runs_task_track_attempt_unique" ON "linkedin_search_runs" USING btree ("task_id","track","attempt");--> statement-breakpoint
+DROP INDEX IF EXISTS "linkedin_search_runs_task_track_unique";

@@ -6,6 +6,7 @@ import { activityLog, agentTasks, eventsOutbox, linkedinConnection } from "@/db/
 import {
   isAllowedSigninLink,
   linkedinSignedOut,
+  linkedinSigninMode,
   LINKEDIN_SIGNIN_CANCEL_STOP_MS,
   LINKEDIN_SIGNIN_STOP_GRACE_MS,
   linkedinSigninWindowSeconds,
@@ -189,6 +190,13 @@ export async function finishLinkedinSignin(task: TaskRow, input: { outcome: "con
       await endLinkedinSignin(tx, task.id, "expired", now);
       await endHolds();
       return { status: row.status, outcome: "expired" };
+    }
+    // A late report from a reading can invalidate the connection even after
+    // claim. A worker that did not witness a fresh sign-in cannot restore it.
+    if (task.payload.mode !== "fresh" && linkedinSigninMode(row) === "fresh") {
+      await endLinkedinSignin(tx, task.id, "failed", now);
+      await endHolds();
+      return { status: row.status, outcome: "failed" };
     }
     // Signing in again after LinkedIn signed her out, asked for a check or showed
     // another account starts a rest before anything is read; reading then comes

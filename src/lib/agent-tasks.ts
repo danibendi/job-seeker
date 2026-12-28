@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, asc, eq, gt, inArray, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   activityLog,
@@ -11,6 +11,7 @@ import {
   agentWorkerContacts,
   agentWorkerPauses,
   eventsOutbox,
+  linkedinReadSessions,
   linkedinSearchDetails,
   linkedinSearchPages,
   linkedinSearchRuns,
@@ -39,6 +40,7 @@ import {
   type AgentWorkerExecutor,
   type SearchExecutionSnapshot,
 } from "@/lib/agent-task-contract";
+import { linkedinStageFinished } from "@/lib/agent-task-context";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
@@ -47,7 +49,7 @@ import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/li
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
 import { cancelSigninCleanup, endLinkedinSignin, endSigninForTask, markLinkedinSignedOut, readLinkedinConnection, startSigninCleanup } from "@/lib/linkedin-connection-store";
-import { linkedinReadable, linkedinSearchAdmission, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkip, type LinkedinSkipDetail } from "@/lib/linkedin-connection-state";
+import { linkedinReadable, linkedinSearchAdmission, linkedinSigninMode, payloadForRetry, requestedSearchSources, signinCleanupDeadline, sourcelessSearchMessage, sourcelessSearchPayload, staleSigninOutcome, type LinkedinSkip, type LinkedinSkipDetail } from "@/lib/linkedin-connection-state";
 import { linkedinPacingSettings, linkedinReadDecision, localDay, paceFromTask, withStoredPace, withoutStoredPace, type LinkedinPace, type PacingInput, type ReadPurpose } from "@/lib/linkedin-pacing";
 import { clearPlannedLinkedinRead, closeLinkedinSession, decideLinkedinRead, linkedinSessionFor, lockLinkedinReading, openLinkedinSession, ownerTimeZone, plannedLinkedinReadTime, readPacingInput, readingHoldsProfile } from "@/lib/linkedin-pacing-store";
 import { linkedinSkippedLabel } from "@/lib/linkedin-search-labels";
@@ -437,7 +439,9 @@ async function endLinkedinReading(
   // A task that was given no reading takes no lock.
   if (task.kind !== "search" || !(await linkedinSessionFor(tx, task))) return null;
   await lockLinkedinReading(tx);
-  const settled = await closeLinkedinSession(tx, task, outcome, now);
+  const checkpoint = jsonRecord(outcome.checkpoint);
+  const stageFinished = linkedinStageFinished({ ...task, checkpoint }) && !!checkpoint.public_search_remaining_budget;
+  const settled = await closeLinkedinSession(tx, task, { ...outcome, stageFinished }, now);
   if (settled?.stopReason === "authentication_required") {
     const account = jsonRecord(task.payload.linkedinAccount);
     // Only the connection this reading was admitted with; a no-op when the worker's own word already signed it out.
@@ -545,7 +549,9 @@ async function claimLinkedinSignin(store: AgentTaskTransaction, input: ClaimInpu
     // The sign-in waits while a reading is running, or while the browser of
     // one that ended without its worker's report may still be closing.
     if (profileInUse) return null;
-    const claimed = await claimTask(store, candidate, input, leaseSeconds);
+    // A reading can stop the connection while this request waits in the queue.
+    const mode = linkedinSigninMode(connection);
+    const claimed = await claimTask(store, candidate, input, leaseSeconds, { payload: { ...candidate.payload, mode } });
     if (claimed) {
       const window = candidate.payload.windowSeconds;
       const windowSeconds = typeof window === "number" && Number.isInteger(window) && window > 0 && window <= 1_800 ? window : 1_800;
@@ -622,6 +628,21 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
   const admission = linkedinSearchAdmission(requested, connection);
   const { linkedinSkipped: _skipped, linkedinSkippedDetail: _detail, linkedinAccount: _account, linkedinPace: _pace, ...rest } = payload;
   void _skipped; void _detail; void _account; void _pace;
+  const execution = rest.execution && typeof rest.execution === "object" && !Array.isArray(rest.execution)
+    ? rest.execution as Record<string, unknown> : null;
+  const forSources = (sources: string[]) => ({
+    ...rest, requestedSources: requested, sources, ...(execution ? { execution: { ...execution, sources } } : {}),
+  });
+  if (candidate.attemptCount && requested.length > 1) {
+    // Retrying the public stage cannot spend a second reading. A sign-in
+    // stop is different: after reconnecting the listing must catch up.
+    const [last] = await store.select().from(linkedinReadSessions).where(eq(linkedinReadSessions.taskId, candidate.id))
+      .orderBy(desc(linkedinReadSessions.attempt)).limit(1);
+    if (last?.stageFinished && last.stopReason !== "authentication_required") {
+      const sources = requested.filter((source) => source !== "linkedin");
+      return { payload: { ...forSources(sources), linkedinCompletedAttempt: last.attempt }, noSource: null, sitting: null };
+    }
+  }
   let skipped: LinkedinSkip | null = noLongerDue ? "plan_changed" : sourceOff ? "source_off" : admission.skipped;
   let detail: LinkedinSkipDetail | null = null;
   let sitting: AdmittedSearch["sitting"] = null;
@@ -638,9 +659,7 @@ async function admitSearchSources(store: AgentTaskTransaction, candidate: typeof
     }
   }
   const sources = skipped ? requested.filter((source) => source !== "linkedin") : admission.sources;
-  const execution = rest.execution && typeof rest.execution === "object" && !Array.isArray(rest.execution)
-    ? rest.execution as Record<string, unknown> : null;
-  const base = { ...rest, requestedSources: requested, sources, ...(execution ? { execution: { ...execution, sources } } : {}) };
+  const base = forSources(sources);
   if (!skipped && sitting) {
     return { payload: { ...base, linkedinAccount: { expectedName: admission.expectedName, connectedAt: admission.connectedAt }, linkedinPace: sitting.pace }, noSource: null, sitting };
   }
@@ -1102,7 +1121,7 @@ async function linkedinFailureRecovery(
     policyHash: linkedinSearchRuns.policyHash,
     track: linkedinSearchRuns.track,
     mode: linkedinSearchRuns.mode,
-  }).from(linkedinSearchRuns).where(eq(linkedinSearchRuns.taskId, current.id)).for("update");
+  }).from(linkedinSearchRuns).where(and(eq(linkedinSearchRuns.taskId, current.id), eq(linkedinSearchRuns.attempt, current.attemptCount))).for("update");
   if (!runs.length || runs.some((run) => run.policyHash !== policy.policyHash
     || (run.track === "backfill" ? run.mode !== "bootstrap_30d" : run.mode !== "daily_1d" && run.mode !== LINKEDIN_EARLY_LOOK_MODE))) return null;
   // An early look for new roles during the first pass leaves the task in the first pass.

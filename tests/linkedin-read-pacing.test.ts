@@ -74,7 +74,7 @@ describe("installation settings", () => {
     expect(linkedinPacingSettings({})).toEqual({
       sittingResultPages: 10, sittingJobPages: 20, sittingSeconds: 1_800,
       dailySittings: 2, dailyResultPages: 20, dailyJobPages: 40, dailySeconds: 3_600,
-      sittingGapSeconds: 10_800, windowStartMinute: 480, windowEndMinute: 1_200,
+      profileSaveSeconds: 120, sittingGapSeconds: 10_800, windowStartMinute: 480, windowEndMinute: 1_200,
       rampDays: 3, restDaysAfterCheck: [3, 7, 14], restDaysAfterSignOut: 1, restDaysAfterRefusal: 2,
       firstPassDays: 14, monthlyUsd: 15,
     });
@@ -98,11 +98,11 @@ describe("installation settings", () => {
       COMPASS_LINKEDIN_DAILY_MINUTES: "20", COMPASS_LINKEDIN_SITTING_GAP_HOURS: "5", COMPASS_LINKEDIN_READ_WINDOW: "09:30-18:00",
       COMPASS_LINKEDIN_RAMP_DAYS: "7", COMPASS_LINKEDIN_REST_DAYS_AFTER_CHECK: "5, 10, 20",
       COMPASS_LINKEDIN_REST_DAYS_AFTER_SIGN_OUT: "2", COMPASS_LINKEDIN_REST_DAYS_AFTER_REFUSAL: "4", COMPASS_LINKEDIN_FIRST_PASS_DAYS: "14",
-      COMPASS_LINKEDIN_MONTHLY_USD: "25",
+      COMPASS_LINKEDIN_PROFILE_SAVE_SECONDS: "240", COMPASS_LINKEDIN_MONTHLY_USD: "25",
     })).toEqual({
       sittingResultPages: 6, sittingJobPages: 12, sittingSeconds: 1_200,
       dailySittings: 1, dailyResultPages: 6, dailyJobPages: 12, dailySeconds: 1_200,
-      sittingGapSeconds: 18_000, windowStartMinute: 570, windowEndMinute: 1_080,
+      profileSaveSeconds: 240, sittingGapSeconds: 18_000, windowStartMinute: 570, windowEndMinute: 1_080,
       rampDays: 7, restDaysAfterCheck: [5, 10, 20], restDaysAfterSignOut: 2, restDaysAfterRefusal: 4,
       firstPassDays: 14, monthlyUsd: 25,
     });
@@ -112,7 +112,7 @@ describe("installation settings", () => {
     const odd = linkedinPacingSettings({
       COMPASS_LINKEDIN_SITTING_RESULT_PAGES: "400", COMPASS_LINKEDIN_SITTING_JOB_PAGES: "-3", COMPASS_LINKEDIN_SITTING_MINUTES: "all day",
       COMPASS_LINKEDIN_DAILY_SITTINGS: "0", COMPASS_LINKEDIN_READ_WINDOW: "20:00-08:00", COMPASS_LINKEDIN_REST_DAYS_AFTER_CHECK: "3,,x",
-      COMPASS_LINKEDIN_FIRST_PASS_DAYS: "90", COMPASS_LINKEDIN_SITTING_GAP_HOURS: "0.5",
+      COMPASS_LINKEDIN_PROFILE_SAVE_SECONDS: "0", COMPASS_LINKEDIN_FIRST_PASS_DAYS: "90", COMPASS_LINKEDIN_SITTING_GAP_HOURS: "0.5",
     });
     expect(odd).toEqual(LINKEDIN_PACING_DEFAULTS);
     expect(linkedinPacingSettings({ COMPASS_LINKEDIN_READ_WINDOW: "09:00-09:30" }).windowStartMinute).toBe(480);
@@ -654,6 +654,14 @@ describe("the record kept for each sitting", () => {
     expect(troubleKeptBeside("challenge", ["signed_out", null, "slow"])).toBe("signed_out");
     expect(troubleKeptBeside("refused", ["refused", undefined, "errors"])).toBe("errors");
     expect(troubleKeptBeside("refused", ["refused", "not a word"])).toBeNull();
+  });
+
+  it("keeps the check and the refusal from contradictory pairs in either order", () => {
+    for (const [stopReason, trouble] of [["source_backoff", "challenge"], ["authentication_required", "refused"]]) {
+      expect(sittingRecord({ schemaVersion: 1, stopReason, trouble })).toMatchObject({
+        stopReason: "authentication_required", trouble: "challenge", earlierTrouble: "refused",
+      });
+    }
   });
 
   it("replaces every copy of the record a worker sends with the stored form", () => {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { stableJsonHash } from "./agent-task-contract";
-import { LINKEDIN_TROUBLES } from "./linkedin-pacing";
+import { LINKEDIN_SCAN_STOP_REASONS, LINKEDIN_TROUBLES } from "./linkedin-pacing";
 
 export const LINKEDIN_BOOTSTRAP_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 export const LINKEDIN_DAILY_LOOKBACK_SECONDS = 24 * 60 * 60;
@@ -88,7 +88,7 @@ export const linkedinScanDetailsSchema = z.object({
 // (no target roles, no place) records configuration_required instead.
 // source_backoff means LinkedIn refused a page, answered slowly or with errors:
 // the worker stopped reading at once and nothing more is read that day.
-export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget", "source_backoff"] as const;
+export { LINKEDIN_SCAN_STOP_REASONS };
 export const linkedinScanStopSchema = z.object({
   track: linkedinScanTrackSchema.default("backfill"),
   plan_hash: z.string().length(64),

@@ -21,6 +21,7 @@ export type LinkedinPacingSettings = {
   dailyJobPages: number;
   dailySeconds: number;
   /** Least time between the end of one sitting and the start of the next. */
+  profileSaveSeconds: number;
   sittingGapSeconds: number;
   /** Waking hours, as minutes after local midnight. Planned readings start and end inside them. */
   windowStartMinute: number;
@@ -45,6 +46,7 @@ export const LINKEDIN_PACING_DEFAULTS: LinkedinPacingSettings = {
   dailyResultPages: 20,
   dailyJobPages: 40,
   dailySeconds: 60 * 60,
+  profileSaveSeconds: 120,
   sittingGapSeconds: 3 * 60 * 60,
   windowStartMinute: 8 * 60,
   windowEndMinute: 20 * 60,
@@ -71,6 +73,7 @@ export const LINKEDIN_PACING_ENV = {
   COMPASS_LINKEDIN_DAILY_RESULT_PAGES: [1, 60],
   COMPASS_LINKEDIN_DAILY_JOB_PAGES: [1, 120],
   COMPASS_LINKEDIN_DAILY_MINUTES: [5, 180],
+  COMPASS_LINKEDIN_PROFILE_SAVE_SECONDS: [30, 600],
   COMPASS_LINKEDIN_SITTING_GAP_HOURS: [1, 12],
   COMPASS_LINKEDIN_RAMP_DAYS: [0, 14],
   COMPASS_LINKEDIN_REST_DAYS_AFTER_SIGN_OUT: [0, 30],
@@ -129,6 +132,7 @@ export function linkedinPacingSettings(env: Env = process.env): LinkedinPacingSe
     dailyResultPages: whole(env, "COMPASS_LINKEDIN_DAILY_RESULT_PAGES", defaults.dailyResultPages),
     dailyJobPages: whole(env, "COMPASS_LINKEDIN_DAILY_JOB_PAGES", defaults.dailyJobPages),
     dailySeconds: whole(env, "COMPASS_LINKEDIN_DAILY_MINUTES", defaults.dailySeconds / 60) * 60,
+    profileSaveSeconds: whole(env, "COMPASS_LINKEDIN_PROFILE_SAVE_SECONDS", defaults.profileSaveSeconds),
     sittingGapSeconds: whole(env, "COMPASS_LINKEDIN_SITTING_GAP_HOURS", defaults.sittingGapSeconds / 3_600) * 3_600,
     windowStartMinute,
     windowEndMinute,
@@ -221,6 +225,7 @@ export type PacingInput = {
   lastBeforeToday?: SittingSummary | null;
   /** A sitting is still running (whichever day it started), or a sign-in or a browser that may not have closed yet holds the profile. */
   open: boolean;
+  profileSaveUntil?: Date | null;
   /** What this calendar month's readings have cost so far, in US dollars. */
   monthSpentUsd?: number;
 };
@@ -234,7 +239,7 @@ export type ReadPurpose = "planned" | "search_now";
  */
 export type LinkedinPace = { maxResultPages: number; maxJobPages: number; maxSeconds: number; deadlineAt: string };
 export type ReadRefusal =
-  | { reason: "busy" }
+  | { reason: "busy" | "profile_saving" }
   | { reason: "resting"; until: string; cause: RestCause }
   | { reason: "read_recently"; hours: number }
   | { reason: "outside_hours" }
@@ -365,6 +370,7 @@ export function linkedinReadDecision(settings: LinkedinPacingSettings, input: Pa
     const cause = REST_CAUSES.includes(input.restCause ?? "") ? input.restCause as RestCause : "check";
     return { allowed: false, reason: "resting", until: input.restUntil.toISOString(), cause };
   }
+  if (input.profileSaveUntil && input.profileSaveUntil > input.now) return { allowed: false, reason: "profile_saving" };
   // Checked before a reading starts, so a month can pass its ceiling by one reading's cost.
   if (monthSpent(settings, input)) return { allowed: false, reason: "month_spent" };
   const { pace, anyLeft } = remaining(settings, input);
@@ -412,7 +418,7 @@ export function nextLinkedinReadTime(settings: LinkedinPacingSettings, input: Pa
   const resting = input.restUntil && input.restUntil.getTime() > now ? input.restUntil.getTime() : null;
   const previous = input.today.at(-1) ?? input.lastBeforeToday ?? null;
   const gapEnd = previous ? sittingEnd(previous).getTime() + settings.sittingGapSeconds * 1_000 : Number.NEGATIVE_INFINITY;
-  const earliest = Math.max(resting ?? now, gapEnd);
+  const earliest = Math.max(resting ?? now, gapEnd, input.profileSaveUntil?.getTime() ?? now);
   const day = localDay(new Date(resting ?? now), zone);
   /** The first planned day after `from`; the schedule may pass over days, and a week always holds one. */
   const later = (from: string) => {
@@ -523,6 +529,9 @@ export function readingInDoubt(record: Record<string, unknown> | null | undefine
   if (!record) return false;
   if (object(record.connection)?.held === false) return true;
   if (record.browserOpened === false) return false;
+  // In local mode a failed close is the tab itself. A hosted browser can
+  // still be awaiting provider shutdown after its tab confirmed closure.
+  if (object(record.connection)?.mode === "local" && record.browserClosed === false) return true;
   return record.finalCheck !== "clear" && record.finalCheck !== "trouble" && record.finalCheck !== "not_needed";
 }
 
@@ -638,8 +647,13 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
   // The worst trouble the worker names decides the ending, whichever of its two words holds it.
   const named = readingEnding(source.stopReason, source.trouble);
   const before = typeof source.earlierTrouble === "string" && (LINKEDIN_TROUBLES as readonly string[]).includes(source.earlierTrouble) ? source.earlierTrouble as LinkedinTrouble : null;
-  const { stopReason, trouble } = troubleRank(before) > troubleRank(named.trouble) ? readingEnding(null, before) : named;
-  const earlierTrouble = troubleKeptBeside(trouble, [before, named.trouble]);
+  // Even a contradictory pair carries evidence. Keep both the named
+  // trouble and the conservative interpretation of the stop.
+  const explicit = readingEnding(null, source.trouble).trouble;
+  const words = [before, named.trouble, explicit];
+  const worst = words.reduce((a, b) => troubleRank(b) > troubleRank(a) ? b : a, named.trouble);
+  const { stopReason, trouble } = worst ? readingEnding(null, worst) : named;
+  const earlierTrouble = troubleKeptBeside(trouble, words);
   const browserOpened = typeof source.browserOpened === "boolean" ? source.browserOpened : null;
   const browserClosed = typeof source.browserClosed === "boolean" ? source.browserClosed : null;
   const left = object(source.left);
@@ -687,6 +701,32 @@ export function sittingRecord(pace: unknown): SittingRecord | null {
       startWaitSeconds: typeof source.startWaitSeconds === "number" && Number.isFinite(source.startWaitSeconds) && source.startWaitSeconds >= 0 && source.startWaitSeconds <= 600 ? source.startWaitSeconds : null,
     },
   };
+}
+
+export const LINKEDIN_SCAN_STOP_REASONS = ["source_cap", "authentication_required", "configuration_required", "browser_unavailable", "pagination_unverified", "detail_unavailable", "page_budget", "detail_budget", "time_budget", "source_backoff"] as const;
+
+const STOP_DETAILS = [
+  ...LINKEDIN_TROUBLES, "detail_identity_mismatch", "detail_evidence_unavailable", "company_identity_unavailable",
+  "repeated_page", "result_boundary_unverified", "list_not_scrollable", "pagination_unverified", "page_not_fully_loaded",
+];
+
+/** Only categories and counts from browser stops can enter a result or checkpoint. */
+function storedStops(value: unknown) {
+  const reasons: readonly string[] = [...LINKEDIN_SCAN_STOP_REASONS, "cloud_lifecycle_uncertain"];
+  return Array.isArray(value) ? value.flatMap((item) => {
+    const stop = object(item);
+    if (!stop || typeof stop.reason !== "string" || !reasons.includes(stop.reason)) return [];
+    const kept: Record<string, unknown> = { reason: stop.reason };
+    if (stop.track === "fresh" || stop.track === "backfill") kept.track = stop.track;
+    if (stop.operation === "search" || stop.operation === "detail") kept.operation = stop.operation;
+    if (typeof stop.detail === "string" && STOP_DETAILS.includes(stop.detail)) kept.detail = stop.detail;
+    if (stop.schemaVersion === 1) kept.schemaVersion = 1;
+    for (const key of ["authenticated", "challenge", "identityMatched"]) {
+      if (typeof stop[key] === "boolean") kept[key] = stop[key];
+    }
+    if (count(stop.identityCount) !== null) kept.identityCount = stop.identityCount;
+    return [kept];
+  }) : [];
 }
 
 const PACE_HOLDERS = ["linkedin_collection", "linkedin_collection_result"] as const;
@@ -739,13 +779,14 @@ export function withStoredPace<T extends Record<string, unknown>>(value: T, atte
   const replace = (holder: Record<string, unknown>) => {
     const { pace: _pace, ...rest } = holder;
     void _pace;
+    if ("stops" in rest) rest.stops = storedStops(rest.stops);
     const stored = storedPace(holder, attempt);
     return stored ? { ...rest, pace: stored } : rest;
   };
-  let next: Record<string, unknown> = "pace" in value ? replace(value) : value;
+  let next: Record<string, unknown> = "pace" in value || "stops" in value ? replace(value) : value;
   for (const key of PACE_HOLDERS) {
     const inner = object(next[key]);
-    if (inner && "pace" in inner) next = { ...next, [key]: replace(inner) };
+    if (inner && ("pace" in inner || "stops" in inner)) next = { ...next, [key]: replace(inner) };
   }
   return next as T;
 }
@@ -755,12 +796,16 @@ export function withStoredPace<T extends Record<string, unknown>>(value: T, atte
  * checkpoint. A record another attempt left behind is not this reading's: a
  * retry that never reports counts as its whole allowance.
  */
+export function pacesFromTask(result: unknown, checkpoint: unknown, attempt: number) {
+  return [object(result), object(checkpoint)].flatMap((source) => {
+    const candidates = [object(source?.linkedin_collection)?.pace, source?.pace, object(source?.linkedin_collection_result)?.pace];
+    return candidates.flatMap((candidate) => {
+      const record = sittingRecord(candidate);
+      return record?.attempt === attempt ? [record] : [];
+    });
+  });
+}
+
 export function paceFromTask(result: unknown, checkpoint: unknown, attempt: number) {
-  const direct = object(result);
-  const candidates = [object(direct?.linkedin_collection)?.pace, direct?.pace, object(object(checkpoint)?.linkedin_collection_result)?.pace];
-  for (const candidate of candidates) {
-    const record = sittingRecord(candidate);
-    if (record && record.attempt === attempt) return record;
-  }
-  return null;
+  return pacesFromTask(result, checkpoint, attempt)[0] ?? null;
 }

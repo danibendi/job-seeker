@@ -2420,6 +2420,13 @@
           "notNull": true,
           "default": 1
         },
+        "stage_finished": {
+          "name": "stage_finished",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "purpose": {
           "name": "purpose",
           "type": "varchar(20)",
@@ -3049,6 +3056,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "track": {
           "name": "track",
           "type": "linkedin_search_track",
@@ -3141,8 +3155,8 @@
         }
       },
       "indexes": {
-        "linkedin_search_runs_task_track_unique": {
-          "name": "linkedin_search_runs_task_track_unique",
+        "linkedin_search_runs_task_track_attempt_unique": {
+          "name": "linkedin_search_runs_task_track_attempt_unique",
           "columns": [
             {
               "expression": "task_id",
@@ -3152,6 +3166,12 @@
             },
             {
               "expression": "track",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "attempt",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
