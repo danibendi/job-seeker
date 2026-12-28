@@ -856,7 +856,9 @@ class LinkedInBrowser:
     @staticmethod
     def _trouble_in(result) -> bool:
         """Whether an answer of the reader's names trouble: a refusal, a sign-in stop, or a page it could not make out."""
-        return isinstance(result, dict) and any(result.get(key) is True for key in ("refused", "signInStop", "stateUnknown"))
+        return isinstance(result, dict) and (
+            any(result.get(key) is True for key in ("refused", "signInStop", "stateUnknown"))
+            or result.get("backoff") in ("errors", "slow"))
 
     @staticmethod
     def _check_after(result) -> str:
@@ -902,7 +904,7 @@ class LinkedInBrowser:
             self._sign_in_stop_told = result.get("signInStop") is True
             self.final_check = self._check_after(result)
             return result
-        if result.get("clear") is True:
+        if result.get("clear") is True and result.get("unanswered") is not True:
             self.final_check = "clear"
         return None
 
@@ -929,8 +931,9 @@ class LinkedInBrowser:
         if self._trouble_in(result):
             self.closing_report = result
             self._sign_in_stop_told = self._sign_in_stop_told or result.get("signInStop") is True
-            self.final_check = "trouble" if self._sign_in_stop_told else self._check_after(result)
-        elif result.get("lastLook") == "unanswered" and self.final_check == "clear":
+            if self.final_check not in ("unanswered", "reader_gone"):
+                self.final_check = self._check_after(result)
+        elif result.get("lastLook") not in ("answered", "none") and self.final_check == "clear":
             self.final_check = "unanswered"
 
     def __exit__(self, *_args):
@@ -957,6 +960,10 @@ class LinkedInBrowser:
                 self.process.kill()
                 self.process.wait(timeout=5)
             finally:
+                # Closing the hosted browser later cannot answer what the tab
+                # saw between the last look and a lost close confirmation.
+                if self.final_check == "clear" and self.tab_closed is not True:
+                    self.final_check = "unanswered"
                 if self._pump is not None:
                     self._pump.join(timeout=2)
                 try:

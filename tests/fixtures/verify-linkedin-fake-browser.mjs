@@ -171,13 +171,14 @@ async function startBrowser({ before = () => {}, site = {} }) {
       browser.looks += 1;
       const page = seen();
       return { authenticated: page.shell && page.names.length === 1, challenge: page.signInCheck, identities: page.names,
-        pathname: page.pathname, title: 'Jobs', linkedin: true, needsAccountMenu: accountButtonShown() && !browser.menu,
+        pathname: page.pathname, title: 'Jobs', linkedin: true,
+        ...(browser.shown === 'sign-in' ? { signInForm: true } : {}), needsAccountMenu: accountButtonShown() && !browser.menu,
         signInCheck: page.signInCheck, shell: page.shell, names: page.names, page: browser.loads };
     }
     if (expression.includes('menuOpen: seen.accountMenus.length === 1')) {
-      if (!accountButtonShown()) return null;
+      if (!accountButtonShown()) return { look: seen(), button: null };
       const aim = JSON.parse(/const aim = (\{[^}]*\}|null);/.exec(expression)?.[1] ?? 'null');
-      return { ...ME_BUTTON, menuOpen: browser.menu, hit: Boolean(aim) && onAccountButton(aim) };
+      return { look: seen(), button: { ...ME_BUTTON, menuOpen: browser.menu, hit: Boolean(aim) && onAccountButton(aim) } };
     }
     // The reader's look before each pointer or wheel event and each page it opens.
     if (expression.includes('signInCheck')) {
@@ -455,9 +456,9 @@ const stoppedThere = (result, asked, code) => {
   }
 };
 /** A command that began after the stop: it asked the browser nothing at all. */
-const stoppedUntouched = (result, asked, code) => {
+const stoppedUntouched = (result, asked, code, looks = 0) => {
   stoppedThere(result, asked, code);
-  if (asked.total !== 0 || result._pace.clicks !== 0 || result._pace.pointerMoves !== 0 || result._pace.wheelNotches !== 0 ||
+  if (asked.total !== looks || result._pace.clicks !== 0 || result._pace.pointerMoves !== 0 || result._pace.wheelNotches !== 0 ||
       result._pace.wheelBackNotches !== 0) fail(code, { asked, pace: result._pace });
 };
 /**
@@ -479,7 +480,12 @@ const LATER = [{ op: 'details', jobId: JOB_ID }, { op: 'details', jobId: JOB_ID,
 const nothingLater = async (browser, command, code, verify = stoppedUntouched) => {
   for (const next of LATER) {
     const from = browser.requests.length;
-    verify(await command(next), browser.since(from), `${code}:${next.op}${next.byAddress ? ':by_address' : ''}`);
+    const result = await command(next);
+    const asked = browser.since(from);
+    // After a plain sign-out, the closing look still checks for a worse stop.
+    const lastLook = next.op === 'acknowledge' && result.kind === 'signed_out' && asked.total;
+    if (lastLook && (asked.total !== 2 || asked.beyondLooks)) fail('more_than_one_look_after_sign_out', asked);
+    verify(result, asked, `${code}:${next.op}${next.byAddress ? ':by_address' : ''}`, lastLook ? 2 : 0);
   }
 };
 
@@ -762,9 +768,9 @@ if (wanted('account')) {
     }
   };
   /** The same for a command that began after the reading ended: it asked the browser nothing at all. */
-  const endedUntouched = (kind, names = []) => (result, asked, code) => {
+  const endedUntouched = (kind, names = []) => (result, asked, code, looks = 0) => {
     sessionEnded(result, asked, kind, code, names);
-    if (asked.total !== 0 || result._pace.clicks !== 0 || result._pace.pointerMoves !== 0 || result._pace.wheelNotches !== 0) {
+    if (asked.total !== looks || result._pace.clicks !== 0 || result._pace.pointerMoves !== 0 || result._pace.wheelNotches !== 0) {
       fail(code, { asked, pace: result._pace });
     }
   };
@@ -775,6 +781,39 @@ if (wanted('account')) {
       if (message.method === 'Input.dispatchMouseEvent' && message.params.type === 'mouseWheel' && ++seen === nth) act(browser);
     };
   };
+
+  // One conclusive half must survive a failed peer. The page and cookie
+  // look normal again on every subsequent question.
+  for (const kind of ['challenge', 'different_account', 'signed_out']) {
+    for (const interrupted of [false, true]) {
+      let paired = false, injected = false;
+      const failed = { error: { code: -32000, message: 'Unanswered' } };
+      await withReader({ env: VIRTUAL, before: (message, browser) => {
+        if (injected) return;
+        if (browser.requests.at(-1).asks === 'auth') {
+          paired = true;
+          if (kind === 'signed_out') return interrupted ? 'silent' : failed;
+          browser.shown = kind === 'challenge' ? 'check' : 'named';
+          browser.account = OTHER_ACCOUNT;
+        } else if (paired && message.method === 'Network.getCookies') {
+          injected = true;
+          browser.shown = 'signed-in';
+          browser.account = ACCOUNT;
+          if (interrupted) setImmediate(() => browser.answerSeen(OWN_HOSTS[0]));
+          if (kind === 'signed_out') return { result: { cookies: [] } };
+          return interrupted ? 'silent' : failed;
+        }
+      } }, async ({ browser, command }) => {
+        const first = await command({ op: 'search', url: SEARCH });
+        if (!injected || first.kind !== kind || !first.signInStop || first.items.length ||
+            browser.since().input || browser.loads !== 1 || (interrupted && !first.refused)) {
+          fail('lost_half_of_look', { kind, interrupted, found: first.kind, asked: browser.since() });
+        }
+        const last = await command({ op: 'acknowledge' });
+        if (last.kind !== kind || last.clear) fail('forgot_half_of_look', { kind, last });
+      });
+    }
+  }
 
   // (a) The same session cookie on every page of a reading: the menu is opened
   // once, on the first page, and every page still reports the one account.
@@ -873,26 +912,27 @@ if (wanted('account')) {
     });
   }
   // The cookie is another one for that one look only and then the first again:
-  // the looks before the next events find nothing wrong, the menu is shut, and
-  // the name is still not accepted, because it was read with another cookie.
+  // the name is not accepted and the menu is not touched again.
   {
-    let flipped = false;
+    let flipped = false, from;
     await withReader({ env: VIRTUAL, site: MODERN, before: (message, browser) => {
       if (!flipped && browser.menu && message.method === 'Runtime.evaluate' && message.params.expression.includes('needsAccountMenu')) {
         flipped = true;
+        from = browser.requests.length;
         browser.cookie = COOKIE_B;
       } else if (flipped && message.method === 'Network.getCookies' && browser.cookie === COOKIE_B) {
         // Answered with the other cookie this once; the first one is back for the next question.
         setImmediate(() => { browser.cookie = COOKIE_A; });
       }
     } }, async ({ browser, command }) => {
-      const moving = await resultPage(command, null, 'name_accepted_across_a_cookie_that_flipped');
+      const moving = await command({ op: 'search', url: SEARCH });
+      sessionEnded(moving, browser.since(from), 'signed_out', 'name_accepted_across_a_cookie_that_flipped');
       if (!flipped) fail('cookie_never_flipped_under_the_menu');
-      if (moving._pace.accountMenus !== 1 || moving._pace.clicks !== 2) fail('flipped_cookie_menu_wrong', moving._pace);
-      menuOpened(browser, 1, 'menu_tried_again_after_the_cookie_flipped');
+      if (moving._pace.accountMenus !== 1 || moving._pace.clicks !== 1) fail('flipped_cookie_menu_wrong', moving._pace);
+      menuOpened(browser, 1, 'menu_tried_again_after_the_cookie_flipped', true);
       if (browser.loads !== 1) fail('page_asked_again_after_the_cookie_flipped', browser.loads);
       await nothingLater(browser, command, 'acted_after_a_flipped_cookie');
-      menuOpened(browser, 1, 'menu_opened_after_a_flipped_cookie');
+      menuOpened(browser, 1, 'menu_opened_after_a_flipped_cookie', true);
     });
   }
 
@@ -930,15 +970,14 @@ if (wanted('account')) {
   });
 
   // (c) A browser with no session cookie is signed in to nothing, whatever a
-  // page shows: the first page of a reading says so, and nothing on it is
-  // pressed or scrolled.
+  // page shows: no page may be opened at all.
   for (const cookie of [null, '']) {
     for (const site of [MODERN, LISTED, { cookie: COOKIE_A }]) {
       await withReader({ env: VIRTUAL, site: { ...site, cookie } }, async ({ browser, command }) => {
         const found = await command({ op: 'search', url: SEARCH });
         const asked = browser.since(0);
-        sessionEnded(found, { ...asked, pages: 0 }, 'signed_out', 'read_with_no_session_cookie');
-        if (asked.pages !== 1 || browser.menuOpens !== 0 || found._pace.clicks !== 0) {
+        sessionEnded(found, asked, 'signed_out', 'read_with_no_session_cookie');
+        if (asked.pages !== 0 || browser.menuOpens !== 0 || found._pace.clicks !== 0) {
           fail('page_touched_with_no_session_cookie', { asked, opened: browser.menuOpens, pace: found._pace });
         }
         // A cookie that appears afterwards changes nothing: the reading ended.
@@ -956,9 +995,9 @@ if (wanted('account')) {
     }, async ({ browser, command }) => {
       const found = await command({ op: 'search', url: SEARCH });
       const asked = browser.since(0);
-      unknownThere(found, { ...asked, pages: 0 }, 'read_with_an_unreadable_cookie');
+      unknownThere(found, asked, 'read_with_an_unreadable_cookie');
       const questions = browser.requests.filter(item => item.method === 'Network.getCookies').length;
-      if (asked.pages !== 1 || browser.menuOpens !== 0 || questions < 2 || questions > 6) {
+      if (asked.pages !== 0 || browser.menuOpens !== 0 || questions < 2 || questions > 6) {
         fail('unreadable_cookie_not_asked_again_within_bounds', { asked, opened: browser.menuOpens, questions });
       }
       for (const next of LATER.filter(next => next.op !== 'acknowledge')) {
@@ -1021,7 +1060,7 @@ if (wanted('account')) {
     before: message => (message.method === 'Network.getCookies' ? 'silent' : undefined),
   }, async ({ browser, command }) => {
     const found = await command({ op: 'search', url: SEARCH });
-    unknownThere(found, { ...browser.since(0), pages: 0 }, 'read_with_an_unanswered_cookie');
+    unknownThere(found, browser.since(0), 'read_with_an_unanswered_cookie');
     if (browser.menuOpens !== 0 || found.ms > 2_000) fail('unanswered_cookie_wrong', { opened: browser.menuOpens, ms: found.ms });
   });
   // No answer and no time left: the command ran out of time, and says that. It
@@ -1189,19 +1228,18 @@ if (wanted('account')) {
   // The browser is signed in to another account than the one the worker
   // expects. The reader finds that out itself, before anything of the page is
   // read: nothing is scrolled, no job is opened, and nothing read is handed
-  // over. On the current layout the two clicks on the account button, which
-  // are how the name is read, are the only input.
+  // over. On the current layout the click that opens the menu is the last input.
   for (const site of [{}, { emptyResults: true }, LISTED, MODERN]) {
     await withReader({ env: VIRTUAL, site: { ...site, account: OTHER_ACCOUNT } }, async ({ browser, command }) => {
       const found = await command({ op: 'search', url: SEARCH });
       const asked = browser.since(0);
       sessionEnded(found, { ...asked, input: 0, pages: 0 }, 'different_account', 'another_account_read', [OTHER_ACCOUNT]);
       const presses = browser.requests.filter(item => item.type === 'mousePressed').length;
-      if (asked.wheel !== 0 || asked.pages !== 1 || presses !== (site.modern ? 2 : 0) || (!site.modern && asked.input !== 0) ||
+      if (asked.wheel !== 0 || asked.pages !== 1 || presses !== (site.modern ? 1 : 0) || (!site.modern && asked.input !== 0) ||
           found._pace.wheelNotches !== 0 || browser.selected !== null) {
         fail('another_account_given_input', { asked, presses, pace: found._pace });
       }
-      menuOpened(browser, site.modern ? 1 : 0, 'menu_count_for_another_account_wrong');
+      menuOpened(browser, site.modern ? 1 : 0, 'menu_count_for_another_account_wrong', Boolean(site.modern));
       await nothingLater(browser, command, 'acted_after_another_account', endedUntouched('different_account', [OTHER_ACCOUNT]));
     });
   }
@@ -1686,6 +1724,36 @@ if (wanted('stop')) {
 // ---- Ending a session: the last question, and closing the tab. --------------
 
 if (wanted('ending')) {
+  // Two errors between commands must prevent even the address fallback.
+  await withReader({ env: VIRTUAL }, async ({ browser, command }) => {
+    wholeList(await command({ op: 'search', url: SEARCH }), 'list_before_errors_not_read');
+    const from = browser.requests.length;
+    browser.cardFound = false;
+    for (let n = 0; n < 2; n++) browser.answerSeen({ ...NOT_A_REFUSAL[6], status: 500 });
+    await quiet(30);
+    for (const next of LATER) {
+      const end = await command(next);
+      if (end.backoff !== 'errors' || end.items.length || browser.since(from).beyondLooks) {
+        fail('acted_after_two_errors', { next, asked: browser.since(from) });
+      }
+    }
+  });
+
+  // The other threshold is a second slow or unfinished page. No scrolling
+  // or third page is allowed once its load wait ends.
+  await withReader({ env: VIRTUAL, before: message => {
+    if (message.params?.expression === 'document.readyState === "complete"') return { result: { result: { value: false } } };
+  } }, async ({ browser, command }) => {
+    wholeList(await command({ op: 'search', url: SEARCH }), 'first_slow_page_not_read');
+    const from = browser.requests.length;
+    const second = await command({ op: 'search', url: SEARCH });
+    if (second.backoff !== 'slow' || second.items.length || browser.since(from).input || browser.loads !== 2) {
+      fail('acted_after_two_slow_pages', { asked: browser.since(from), stop: second.backoff });
+    }
+    const last = await command({ op: 'details', jobId: JOB_ID, byAddress: true });
+    if (last.backoff !== 'slow' || browser.loads !== 2 || browser.since(from).input) fail('third_page_after_slow_pages');
+  });
+
   /** Ends the session as the worker does. The answer says whether the tab is confirmed closed, and what was seen up to then. */
   const closing = async (attempt, code) => {
     const { reply, ms } = await attempt({ op: 'close' });
@@ -1934,7 +2002,7 @@ if (wanted('ending')) {
     refused_then_a_check: { trouble: browser => { browser.answerSeen(OWN_HOSTS[0]); browser.addressChanged(CHECK_ADDRESS); },
       seen: end => end.signInStop === true && end.refused === true && end.stopReason === 'authentication_required' },
     server_errors: { trouble: browser => { for (let n = 0; n < 2; n++) browser.answerSeen(NOT_A_REFUSAL[6]); },
-      seen: end => noTrouble(end) && end._response.serverErrors === 2 },
+      seen: end => end.backoff === 'errors' && end._response.serverErrors === 2 },
     nothing: { trouble: () => {}, seen: end => noTrouble(end) && end._response.serverErrors === 0 && end.lastLook === 'answered' },
   };
   for (const [name, { trouble, seen, notWhileClosing = false }] of Object.entries(LATE)) {

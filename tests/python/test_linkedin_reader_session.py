@@ -38,7 +38,7 @@ from scripts.compass_worker.client import CompassClient
 from scripts.compass_worker.linkedin import LinkedInCollector, SearchRoutingAdapter
 from scripts.compass_worker.linkedin_pace import Pacer
 from scripts.compass_worker.linkedin_signin import LinkedInSignin
-from scripts.compass_worker.runner import WorkerRunner
+from scripts.compass_worker.runner import AdapterResult, WorkerRunner
 from tests.python.linkedin_reader_stand_in import (
     ACCOUNT, JOB_ID, NEW_SESSION, RESULT_IDS, ScriptedChrome, check_address, no_look_answered, page_becomes, refusal,
     test_reader,
@@ -246,11 +246,11 @@ class SessionCase(unittest.TestCase):
             return reader
         return factory
 
-    def work(self, app, browser_factory, *, wall_clock=None, before=None):
+    def work(self, app, browser_factory, *, wall_clock=None, before=None, assistant=None):
         """One run of the worker: it claims the stand-in's task and carries it out. Returns the runner and its exit code."""
         ticker = self.ticker = getattr(self, "ticker", None) or Ticker()
         routing = SearchRoutingAdapter(
-            app.url, NoAssistant(),
+            app.url, assistant or NoAssistant(),
             signin=LinkedInSignin(app.url, browser_factory=browser_factory, clock=ticker.clock, sleep=ticker.sleep,
                                   **({"wall_clock": wall_clock} if wall_clock else {})))
         routing.collector = LinkedInCollector(
@@ -285,6 +285,37 @@ class SessionCase(unittest.TestCase):
 
 class ReadingSessionTest(SessionCase):
     """Readings, from the page to the app."""
+
+    def test_a_failed_public_stage_hands_over_the_completed_reading_once(self):
+        class PublicStage:
+            def run(self, claim, control):
+                self.task = claim.task
+                return AdapterResult(status="failed", summary="Synthetic public failure", retryable=True)
+
+        public = PublicStage()
+        task = reading_task()
+        task["payload"]["sources"].append("public")
+        with ScriptedChrome() as chrome, test_reader(), AppStandIn(task) as app:
+            self.unread_job(app)
+            self.work(app, self.local_reader(chrome), assistant=public)
+        progress, failure = app.last("progress"), app.last("fail")
+        checkpoint = progress["arguments"]["checkpoint"]
+        self.assertTrue(checkpoint["linkedin_collection"]["collected"])
+        self.assertTrue(failure["arguments"]["retryable"])
+        self.assertEqual(public.task["payload"]["sources"], ["public"])
+        self.contract("public-stage-failed", [progress, failure])
+
+        # A retried search keeps the public budget and gets no browser.
+        retry = reading_task(attempt=2, checkpoint=checkpoint)
+        payload = retry["payload"]
+        payload.pop("linkedinAccount")
+        payload.pop("linkedinPace")
+        payload.update(sources=["public"], requestedSources=["linkedin", "public"], linkedinCompletedAttempt=1)
+        with AppStandIn(retry) as again:
+            self.work(again, lambda **_: self.fail("opened a browser again"), assistant=public)
+        self.assertEqual(public.task["payload"]["budgets"], checkpoint["public_search_remaining_budget"]["remaining"])
+        self.assertEqual(again.of("get_linkedin_scan_state"), [])
+        self.assertEqual(again.of("progress"), [])
 
     def test_a_finished_reading_says_what_it_read_and_that_its_browser_stopped(self):
         with ScriptedChrome() as chrome, test_reader(), \
@@ -484,7 +515,7 @@ class ReadingSessionTest(SessionCase):
         self.assertIs(failed["arguments"]["retryable"], False)
         checkpoint = failed["arguments"]["checkpoint"]
         self.assertEqual(checkpoint["linkedin_collection_result"]["browser_id"], "session-123")
-        self.assertIn({"reason": "cloud_lifecycle_uncertain", "browserId": "session-123"},
+        self.assertIn({"reason": "cloud_lifecycle_uncertain"},
                       checkpoint["linkedin_collection"]["stops"])
         record = self.record(failed)
         self.assertEqual((record["browserOpened"], record["browserClosed"]), (True, False))
@@ -512,8 +543,9 @@ class ReadingSessionTest(SessionCase):
         self.assertEqual(left["targets"], 1)
         record = self.record(app.last("complete"))
         self.assertEqual((record["browserOpened"], record["browserClosed"]), (True, False))
-        self.assertEqual((record["stopReason"], record["finalCheck"]), ("finished", "clear"))
+        self.assertEqual((record["stopReason"], record["finalCheck"]), ("finished", "unanswered"))
         self.assertIs(self.readers[0].tab_closed, False)
+        self.contract("tab-open", app.last("complete"))
 
     def test_a_reader_that_died_has_nothing_to_add_and_the_record_says_so(self):
         class DiesBeforeTheEnd(LinkedInBrowser):
@@ -809,6 +841,47 @@ class ReaderRulesReachTheAppTest(SessionCase):
         self.assertEqual(app.of("ingest_linkedin_batch"), [])
         # The other name reaches nobody.
         self.assertNotIn("Blake Sample", json.dumps(app.calls))
+
+    def test_no_cookie_opens_no_page_even_on_the_first_command(self):
+        app, left = self.reading(site={"cookie": None})
+        self.assertEqual((left["input"], left["loads"]), (0, 0))
+        self.assertEqual(self.record(app.last("complete"))["trouble"], "signed_out")
+
+    def test_sign_out_cannot_hide_a_later_check_or_refusal(self):
+        for moment in ("last question", "closing", "refusal", "both"):
+            with self.subTest(moment=moment), ScriptedChrome() as chrome, test_reader(), AppStandIn(reading_task()) as app:
+                self.unread_job(app)
+                chrome.when("Input.dispatchMouseEvent", page_becomes(cookie=None), nth=3)
+                class Reader(LinkedInBrowser):
+                    def acknowledge(self):
+                        if moment == "last question":
+                            chrome.show_check()
+                        return super().acknowledge()
+                if moment != "last question":
+                    chrome.when("Target.closeTarget", *([refusal()] if moment != "closing" else []),
+                                *([check_address()] if moment != "refusal" else []))
+                self.work(app, self.local_reader(chrome, Reader))
+                record = self.record(app.last("complete"))
+                self.assertEqual(record["trouble"], "signed_out" if moment == "refusal" else "challenge")
+                self.assertEqual(chrome.state()["input"], 3)
+                self.assertEqual(record["finalCheck"], "trouble")
+                if moment in ("refusal", "both"):
+                    self.assertEqual(record["earlierTrouble"], "refused")
+                    self.assertEqual(self.told(app).count(("fresh", "source_backoff", "refused")), 1)
+                    if moment == "refusal":
+                        self.contract("sign-out-then-refusal", [*app.stops(), app.last("complete")])
+
+    def test_losing_the_navigation_as_the_tab_closes_is_a_sign_out(self):
+        with ScriptedChrome() as chrome, test_reader(), AppStandIn(reading_task()) as app:
+            self.unread_job(app)
+            class Reader(LinkedInBrowser):
+                def acknowledge(self):
+                    answer = super().acknowledge()
+                    chrome.do("set", values={"shown": "translated"})
+                    return answer
+            self.work(app, self.local_reader(chrome, Reader))
+            record = self.record(app.last("complete"))
+            self.assertEqual((record["trouble"], record["finalCheck"]), ("signed_out", "trouble"))
 
     def test_a_session_cookie_that_goes_mid_read_ends_the_reading_as_a_sign_out(self):
         app, left = self.reading(prepare=lambda chrome: chrome.when(

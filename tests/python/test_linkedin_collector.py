@@ -440,7 +440,7 @@ class LinkedInCollectorBoundaryTest(CollectorHarness, unittest.TestCase):
                 )
                 self.assertEqual(stop["operation"], "search")
                 self.assertEqual(stop["track"], "fresh")
-                self.assertTrue(stop["laneKey"].startswith("lane-"))
+                self.assertTrue({"laneKey", "jobId", "title", "pathname"}.isdisjoint(stop))
                 self.assertEqual(stop["authenticated"], bool(auth["authenticated"]))
                 self.assertEqual(stop["challenge"], bool(auth["challenge"]))
                 self.assertEqual(stop["identityCount"], len(set(auth["identities"])))
@@ -448,7 +448,7 @@ class LinkedInCollectorBoundaryTest(CollectorHarness, unittest.TestCase):
                 self.assertNotIn("identities", stop)
                 self.assertTrue(browser.exited)
 
-    def test_detail_auth_failure_retains_sanitized_job_and_lane_evidence(self) -> None:
+    def test_detail_auth_failure_retains_only_categorical_evidence(self) -> None:
         job_id = "100000011"
         auth = {
             "authenticated": False,
@@ -476,11 +476,7 @@ class LinkedInCollectorBoundaryTest(CollectorHarness, unittest.TestCase):
             "challenge": True,
             "identityCount": 1,
             "identityMatched": False,
-            "pathname": "/checkpoint/challenge/",
-            "title": "Security verification | LinkedIn",
             "operation": "detail",
-            "laneKey": backend.state["lanes"][0]["lane_key"],
-            "jobId": job_id,
         })
         self.assertEqual(result.result["stops"], checkpoint_stops)
         self.assertEqual(result.checkpoint["linkedin_collection_result"], result.result)
@@ -520,7 +516,7 @@ class LinkedInCollectorBoundaryTest(CollectorHarness, unittest.TestCase):
             )
         )
         self.assertIn(
-            {"track": "fresh", "reason": "detail_unavailable", "jobId": job_id, "detail": "detail_identity_mismatch"},
+            {"track": "fresh", "reason": "detail_unavailable", "detail": "detail_identity_mismatch"},
             result.result["stops"],
         )
 

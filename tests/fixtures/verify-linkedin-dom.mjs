@@ -348,6 +348,23 @@ try {
   await evaluate(`document.querySelector('#security-domain-copy').remove();
     document.body.insertAdjacentHTML('afterbegin', '<nav class="global-nav"></nav>')`);
 
+  // Only a visible signed-out form is evidence for a fresh sign-in, even
+  // at the real login path. No credentials are entered.
+  await evaluate("history.replaceState(null, '', '/login'); document.querySelector('.global-nav').remove()");
+  const form = '<form><input name="session_key"><input type="password"><button type="submit">Sign in</button></form>';
+  for (const [name, html, valid] of [
+    ['empty', '', false], ['form', form, true], ['hidden', '<div hidden>' + form + '</div>', false],
+    ['check', form + '<div role="alert">Security verification</div>', false],
+    ['captcha', form + '<div id="captcha-internal">Verify</div>', false],
+    ['account', form + '<nav class="global-nav"><button class="global-nav__me">Me</button></nav>', false],
+  ]) {
+    await evaluate(`document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify('<div id="proof">' + html + '</div>')})`);
+    const proof = await evaluate(authOnOwnSite);
+    if ((proof.signInForm === true) !== valid) throw new Error('sign_in_proof_wrong:' + name);
+    await evaluate("document.querySelector('#proof').remove()");
+  }
+  await evaluate(`history.replaceState(null, '', '/jobs/view/${jobId}/')`);
+
   // Signed in means this page shows LinkedIn's English navigation and names
   // exactly one account. Anything less is not signed in. All names are made up.
   const showNavigation = html => evaluate(`(() => {
@@ -381,7 +398,10 @@ try {
     }
     // A page that names one account shows whose session it is, never the other way round.
     if (auth.authenticated && !auth.shell) throw new Error(`signed_in_without_the_evidence:${code}`);
-    const button = await evaluate(ownSite ? accountButtonOnOwnSite : accountButtonExpression);
+    const { button, look } = await evaluate(ownSite ? accountButtonOnOwnSite : accountButtonExpression);
+    if (look.challenge !== auth.challenge || JSON.stringify(look.names) !== JSON.stringify(auth.identities)) {
+      throw new Error(`button_look_disagrees:${code}`);
+    }
     const seen = { authenticated: auth.authenticated, challenge: auth.challenge, shell: auth.shell,
       identities: auth.identities.join('|'), needsAccountMenu: auth.needsAccountMenu, button: button !== null };
     for (const [key, value] of Object.entries(expected)) {

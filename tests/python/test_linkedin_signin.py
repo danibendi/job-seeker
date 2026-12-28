@@ -14,7 +14,7 @@ from scripts.compass_worker.linkedin_signin import LinkedInSignin, left_sign_in,
 
 LIVE = "https://live.browser-use.com/?session=fictional#token=fictional-secret"
 SIGNED_IN = {"authenticated": True, "challenge": False, "identities": ["Alex Morgan"], "pathname": "/jobs/", "linkedin": True}
-LOGIN_PAGE = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/login/en-us/", "linkedin": True}
+LOGIN_PAGE = {"signInForm": True, "authenticated": False, "challenge": True, "identities": [], "pathname": "/login/en-us/", "linkedin": True}
 FEED_PHONE = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/feed/", "linkedin": True}
 # The provider's report for a home-type connection in the fictional country "zz".
 MANAGED = {"mode": "managed", "country": "zz", "exitIp": "203.0.113.7"}
@@ -241,6 +241,16 @@ class LinkedInSigninTest(unittest.TestCase):
         result = adapter(browser, mcp, clock).run(signin_claim(), Control())
         self.assertEqual(mcp.calls[-1], ("finish_linkedin_signin", {"outcome": "expired", **HOSTED_DONE}))
         self.assertEqual(result.result["linkedin_signin"]["outcome"], "expired")
+
+    def test_an_invalidated_connection_is_not_reported_as_saved(self):
+        class StoppedMcp(Mcp):
+            def call(self, name, **arguments):
+                value = super().call(name, **arguments)
+                return {"status": "signed_out", "outcome": "failed"} if name == "finish_linkedin_signin" else value
+
+        result = adapter(Browser([SIGNED_IN]), StoppedMcp(), Clock()).run(signin_claim(), Control())
+        self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
+        self.assertEqual(result.status, "failed")
 
     def test_a_late_connected_finish_the_app_refuses_is_reported_as_expired(self):
         clock = Clock()
@@ -602,6 +612,16 @@ class FreshSigninTest(unittest.TestCase):
                 browser = Browser([*pages, SIGNED_IN, SIGNED_IN])
                 result, mcp = self.run_fresh(browser)
                 self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+
+    def test_login_address_is_not_proof_of_a_fresh_sign_in(self):
+        for changes in ({"signInForm": False, "title": "Security verification"},
+                        {"identities": SIGNED_IN["identities"]}, {"restricted": True},
+                        {"pathname": "/login/security-verification"}):
+            with self.subTest(changes=changes):
+                browser = Browser([{**LOGIN_PAGE, **changes}, SIGNED_IN])
+                result, mcp = self.run_fresh(browser)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                self.assertEqual(browser.commands, ["forget_session", "login", "probe"])
 
     def test_a_profile_on_a_check_page_fails_and_shows_no_link(self):
         captcha = {"authenticated": False, "challenge": True, "identities": [], "pathname": "/jobs/", "linkedin": True}

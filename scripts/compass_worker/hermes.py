@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .client import TaskClaim
+from .client import TaskClaim, linkedin_stage_finished
 from .compact_evaluation import (
     CompactEvaluationFailure,
     CompactEvaluationRunner,
@@ -433,17 +433,7 @@ class HermesKanbanAdapter:
                     )
         return body
 
-    @staticmethod
-    def _linkedin_collection_completed(task: Mapping[str, Any], attempt: int) -> bool:
-        checkpoint = task.get("checkpoint")
-        if not isinstance(checkpoint, dict):
-            return False
-        collection = checkpoint.get("linkedin_collection")
-        return bool(
-            isinstance(collection, dict)
-            and (collection.get("collected") is True or collection.get("stage_finished") is True)
-            and collection.get("attempt") == attempt
-        )
+    _linkedin_collection_completed = staticmethod(linkedin_stage_finished)
 
     @staticmethod
     def _public_remaining_budget(task: Mapping[str, Any]) -> dict[str, int] | None:

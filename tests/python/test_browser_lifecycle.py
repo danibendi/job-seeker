@@ -200,7 +200,8 @@ class BrowserLifecycleTests(unittest.TestCase):
         self.assertFalse(result.retryable)
         lifecycle_stop = next(stop for stop in result.checkpoint['linkedin_collection']['stops']
                               if stop['reason'] == 'cloud_lifecycle_uncertain')
-        self.assertEqual(lifecycle_stop['browserId'], 'session-123')
+        self.assertEqual(lifecycle_stop, {'reason': 'cloud_lifecycle_uncertain'})
+        self.assertEqual(result.checkpoint['linkedin_collection_result']['browser_id'], 'session-123')
         self.assertIn('record_linkedin_scan_stop', calls)
 
 

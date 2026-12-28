@@ -94,7 +94,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # in another language, a page with no name, a browser with no session
         # cookie (nobody is signed in, whatever the page shows), and a page
         # that names another account than the one the worker expects.
-        self.pace_check("evidence", "evidence-translated", "evidence-nameless", "evidence-no-cookie",
+        self.pace_check("evidence", "evidence-translated", "evidence-nameless", "evidence-covered-menu", "evidence-no-cookie",
                         "evidence-other-account", timeout=150)
 
     def test_a_reading_goes_on_only_in_the_session_and_for_the_account_it_began_with(self) -> None:

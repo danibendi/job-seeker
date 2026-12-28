@@ -554,16 +554,26 @@ async function namelessScenario(reader) {
   await realInputOnly(reader);
 }
 
+async function coveredMenuWithoutName(reader) {
+  await reader.setSessionCookie(SESSION_COOKIE);
+  const page = await reader.command({ op: 'search', url: searchFor(VARIANTS.coveredMenu) });
+  signedOut(page, 'covered_menu_supplied_a_name');
+  const seen = await reader.tally();
+  if (reader.served.documents !== 1 || !seen.moves || seen.clicks.length || seen.wheel ||
+      page._pace.clicks || page._pace.accountMenus || page.items.length) fail('covered_account_menu_used', seen);
+  await reader.expectStopped('acted_after_covered_menu');
+  await realInputOnly(reader);
+}
+
 /**
  * The browser holds no session cookie: nobody is signed in, whatever the page
- * shows. The page the worker asked for is opened once and says so; its account
- * button is not pressed, its list is not scrolled, and nothing follows.
+ * shows. No page of the site may be opened.
  */
 async function noCookieScenario(reader) {
   const { command, served, tally } = reader;
   const found = await command({ op: 'search', url: searchUrl });
   signedOut(found, 'page_read_without_a_session_cookie');
-  if (found.signInStop !== true || found.kind !== 'signed_out' || served.documents !== 1 ||
+  if (found.signInStop !== true || found.kind !== 'signed_out' || served.documents !== 0 ||
       found._pace.clicks !== 0 || found._pace.wheelNotches !== 0 || found._pace.pointerMoves !== 0) {
     fail('acted_without_a_session_cookie', { kind: found.kind, pace: found._pace, documents: served.documents });
   }
@@ -650,7 +660,7 @@ async function cookieRemovedMidScrollScenario(reader) {
 
 /**
  * The page names somebody other than the account the worker expects. Its
- * account menu is opened and closed to read the name (two clicks), and that
+ * account menu is opened to read the name (one click), and that
  * is all: the list is not scrolled, nothing of the page is handed over, and
  * the answer names the account the page showed. Nothing follows.
  */
@@ -660,7 +670,7 @@ async function otherAccountScenario(reader) {
   const other = await command({ op: 'search', url: searchFor(VARIANTS.otherAccount) });
   if (other.signInStop !== true || other.kind !== 'different_account' || other.stopReason !== 'authentication_required' ||
       other.auth?.authenticated !== true || other.auth.identities.join() !== OTHER_ACCOUNT_NAME ||
-      other.items.length !== 0 || other._pace.clicks !== 2 || other._pace.wheelNotches !== 0 || served.documents !== 1) {
+      other.items.length !== 0 || other._pace.clicks !== 1 || other._pace.wheelNotches !== 0 || served.documents !== 1) {
     fail('another_account_read', { kind: other.kind, auth: other.auth, items: other.items?.length, pace: other._pace });
   }
   const seen = await tally();
@@ -916,6 +926,7 @@ export const scenarios = {
   'evidence-translated': translatedScenario,
   'evidence-nameless': namelessScenario,
   'evidence-no-cookie': noCookieScenario,
+  'evidence-covered-menu': coveredMenuWithoutName,
   'evidence-cookie-removed': cookieRemovedScenario,
   'evidence-cookie-removed-mid-scroll': cookieRemovedMidScrollScenario,
   'evidence-other-account': otherAccountScenario,

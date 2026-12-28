@@ -546,7 +546,7 @@ class RecordTest(Sitting):
         # A browser was started and it closed. This stand-in has no reader to ask a last question of.
         self.assertIs(record["browserOpened"], True)
         self.assertIs(record["browserClosed"], True)
-        self.assertEqual(record["finalCheck"], "not_needed")
+        self.assertEqual(record["finalCheck"], "unanswered")
         self.assertEqual((record["resultPages"], record["jobPages"], record["jobsFromList"]), (1, 3, 3))
         self.assertEqual(record["allowance"], {"resultPages": 10, "jobPages": 20, "seconds": 300})
         self.assertEqual(record["stopReason"], "finished")
@@ -666,7 +666,7 @@ class TroubleKeptTest(Sitting):
                 stops = result.checkpoint["linkedin_collection"]["stops"]
                 if label == "uncertain":
                     self.assertEqual(result.result["browser_id"], "browser-synthetic-1")
-                    self.assertIn({"reason": "cloud_lifecycle_uncertain", "browserId": "browser-synthetic-1"}, stops)
+                    self.assertIn({"reason": "cloud_lifecycle_uncertain"}, stops)
                 else:
                     self.assertNotIn("browser_id", result.result)
                 self.assertNotIn("browser_unavailable", {stop["reason"] for stop in stops})
@@ -695,7 +695,7 @@ class TroubleKeptTest(Sitting):
                     # The provider's browser has to be looked at, as without trouble.
                     self.assertEqual(result.status, "waiting_for_user")
                     self.assertEqual(result.result["browser_id"], "browser-synthetic-2")
-                    self.assertIn({"reason": "cloud_lifecycle_uncertain", "browserId": "browser-synthetic-2"},
+                    self.assertIn({"reason": "cloud_lifecycle_uncertain"},
                                   result.checkpoint["linkedin_collection"]["stops"])
                     kept = result.checkpoint["linkedin_collection_result"]
                     self.assertEqual((kept["block_reason"], kept["pace"]["trouble"]), ("source_backoff", "refused"))

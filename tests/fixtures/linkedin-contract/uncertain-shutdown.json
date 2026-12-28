@@ -46,7 +46,6 @@
               "track": "fresh"
             },
             {
-              "browserId": "session-123",
               "reason": "cloud_lifecycle_uncertain"
             }
           ],

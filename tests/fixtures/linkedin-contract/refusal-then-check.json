@@ -155,10 +155,8 @@
             "challenge": true,
             "identityCount": 1,
             "identityMatched": true,
-            "pathname": "/checkpoint/challenge/fixture",
             "reason": "authentication_required",
             "schemaVersion": 1,
-            "title": "Jobs",
             "track": "fresh"
           },
           {

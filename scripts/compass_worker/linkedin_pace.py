@@ -386,6 +386,17 @@ def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: i
     connection = getattr(browser, "connection", None) if browser is not None else None
     environment = getattr(browser, "environment", None) if browser is not None else None
     cloud = getattr(browser, "cloud", None) if browser is not None else None
+    # Interpret every exit here, including failures before acknowledgement.
+    # Provider shutdown is separate from confirmation of the reader's tab.
+    if not opened:
+        final_check = "not_needed"
+    elif final_check not in FINAL_CHECKS or final_check == "not_needed":
+        final_check = "unanswered"
+    elif final_check == "clear":
+        if getattr(browser, "tab_closed", browser_closed) is not True:
+            final_check = "unanswered"
+        elif fitting_trouble(stop_reason, trouble):
+            final_check = "trouble"
     record = {
         "schemaVersion": RECORD_SCHEMA_VERSION,
         "resultPages": counters.get("pages", 0),
@@ -402,7 +413,7 @@ def run_record(*, allowance: SittingAllowance, counters: dict, jobs_from_list: i
            and earlier_trouble != fitting_trouble(stop_reason, trouble) else {}),
         "browserOpened": opened,
         "browserClosed": True if not opened else browser_closed is True,
-        "finalCheck": final_check if final_check in FINAL_CHECKS else "not_needed",
+        "finalCheck": final_check,
         # What is still unread after this sitting: job pages, and searches with pages to go.
         "left": left if isinstance(left, dict) else None,
         "responses": guard.record() if guard else None,

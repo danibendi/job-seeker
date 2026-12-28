@@ -116,7 +116,7 @@ def _window_seconds(payload) -> int:
     return max(MIN_WINDOW_SECONDS, min(DEFAULT_WINDOW_SECONDS, value))
 
 
-SIGN_IN_SURFACE = re.compile(r"^/(?:login|uas/login|checkpoint/lg/|checkpoint/rm/sign-in|authwall|signup)")
+SIGN_IN_SURFACE = re.compile(r"/(?:uas/)?login(?:/en-us)?/?")
 
 
 def on_sign_in_page(auth) -> bool:
@@ -128,7 +128,9 @@ def on_sign_in_page(auth) -> bool:
     if not isinstance(auth, dict) or auth.get("linkedin") is not True or auth.get("authenticated"):
         return False
     path = auth.get("pathname")
-    return isinstance(path, str) and bool(SIGN_IN_SURFACE.match(path))
+    return (isinstance(path, str) and bool(SIGN_IN_SURFACE.fullmatch(path))
+            and auth.get("signInForm") is True and not auth.get("restricted")
+            and auth.get("authenticated") is False and auth.get("identities") == [])
 
 
 def browser_stopped(browser) -> bool:
@@ -416,6 +418,8 @@ class LinkedInSignin:
             return self._result("failed", "The sign-in browser did not confirm its connection, so the LinkedIn sign-in was not saved.",
                                 "failed", browser)
         finished = self._finish(mcp, browser, "connected", account_name=account, connection=connection)
+        if isinstance(finished, dict) and finished.get("outcome") == "failed":
+            return self._result("failed", "LinkedIn needs a new sign-in. Nothing was saved.", "failed", browser)
         if isinstance(finished, dict) and finished.get("outcome") == "expired":
             return self._result("succeeded", "The LinkedIn sign-in finished after its window closed. Nothing was saved.",
                                 "expired", browser)

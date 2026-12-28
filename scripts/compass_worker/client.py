@@ -6,7 +6,7 @@ import json
 import time
 from dataclasses import dataclass
 from http.client import HTTPException, IncompleteRead
-from typing import Any
+from typing import Any, Mapping
 from urllib.error import HTTPError
 from urllib.parse import quote, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -60,6 +60,18 @@ def encode_json_body(body: dict[str, Any]) -> bytes:
 
 
 _READING_RECORD_HOLDERS = ("linkedin_collection", "linkedin_collection_result")
+
+
+def linkedin_stage_finished(task: Mapping[str, Any], attempt: int) -> bool:
+    """Only this attempt or a collection the app retained for a public retry."""
+    checkpoint = task.get("checkpoint")
+    stage = checkpoint.get("linkedin_collection") if isinstance(checkpoint, dict) else None
+    if not isinstance(stage, dict) or not (stage.get("collected") is True or stage.get("stage_finished") is True):
+        return False
+    payload = task.get("payload")
+    prior = payload.get("linkedinCompletedAttempt") if isinstance(payload, dict) else None
+    return (stage.get("attempt") == attempt or
+            (type(prior) is int and type(attempt) is int and 0 < prior < attempt and stage.get("attempt") == prior))
 
 
 def without_reading_record(checkpoint: Any) -> dict[str, Any]:

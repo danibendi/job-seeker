@@ -153,7 +153,10 @@ let response = newResponseLog();
 // Answers from LinkedIn's own hosts over the whole session, and how many of
 // them the worker has been told about. Each answer to the worker carries what
 // arrived since the one before, so none is lost between two commands.
-const arrived = { refused: 0, serverErrors: 0 };
+// Evidence accumulates until the tab is gone. The counters sent with an
+// answer are deltas, but a stop never depends on which answer carried them.
+const readingEvidence = { refused: 0, serverErrors: 0, slow: 0, signIn: null, unknown: false, refusalAuth: null };
+const backoff = () => readingEvidence.serverErrors >= 2 ? 'errors' : readingEvidence.slow >= 2 ? 'slow' : null;
 const told = { refused: 0, serverErrors: 0 };
 let pointer = null;
 let viewport = null;
@@ -172,8 +175,8 @@ let knownAccount = null;
 // read. From then on the reader acts only while the browser's cookie is that
 // one; another cookie, or none, ends the reading.
 let held = null;
-// The cookie's hash while the name is being read for the first time: the two
-// clicks that open and close the account menu rely on it.
+// Bind the first page and the account menu to the session present before
+// the first navigation, even before the account name is known.
 let pendingSession = null;
 // Whose account the worker expects, folded for comparison; null when it named
 // none (a sign-in session). A reading does not start without it.
@@ -182,21 +185,6 @@ const documentResponses = new Map();
 // True once this session reads job pages. A sign-in session never does: the
 // owner drives that page herself.
 let reading = false;
-// The first refusal LinkedIn gave in this session. It is never cleared: after
-// it the reader opens, presses and scrolls nothing more.
-let refusal = null;
-// The first time a page of this reading was a sign-in page or a check, or did
-// not show whose account it is. Like a refusal it is never cleared: after it
-// the reader opens, presses and scrolls nothing more. `auth` is what the page
-// said about the account, read once; `pathname` is where the browser was sent
-// when a change of address gave it away; `check` says the page asked for a
-// sign-in or a check (and not only failed to name the account); `kind` names
-// the trouble when the reader knows it ('different_account', 'signed_out').
-let signInStop = null;
-// Set once the reader could not establish what the page shows, or what the
-// session cookie is, for as long as it looks again (lookAgainMs). Like a
-// refusal it is never cleared: nothing more is opened, pressed or scrolled.
-let unknownStop = null;
 // The page's own frame, so a change of address inside an embedded frame is
 // not taken for the page's.
 let mainFrameId = null;
@@ -216,16 +204,12 @@ let ending = false;
 // being answered: the only things still done once the reader is ending.
 let lastWords = false;
 
-/** True once this reading must do nothing more: a refusal, sign-in trouble, or a page it cannot make out. */
-const stopped = () => reading && Boolean(signInStop || refusal || unknownStop);
+// One gate for all input, navigation and returning results.
+const stopped = () => reading && Boolean(readingEvidence.signIn || readingEvidence.refused || readingEvidence.unknown || backoff());
 
-/** Stops the reader the moment trouble is known, or it was told to end. */
 function guard() {
   if (ending && !lastWords) throw new Error('reader_ending');
-  if (!reading) return;
-  if (signInStop) throw new Error('linkedin_sign_in_stop');
-  if (refusal) throw new Error('linkedin_refused');
-  if (unknownStop) throw new Error('page_state_unknown');
+  if (stopped()) throw new Error('linkedin_stopped');
 }
 
 /**
@@ -249,22 +233,27 @@ function stopNow(code = 'linkedin_stopped') {
   }
 }
 
-function noteRefusal(status) {
-  arrived.refused += 1;
-  if (refusal) return;
-  refusal = { status, auth: null };
-  stopNow();
+function noteRefusal() {
+  if (++readingEvidence.refused === 1) stopNow();
 }
 
 function noteSignInStop({ auth = null, pathname = null, check = true, kind = null } = {}) {
-  if (!reading || signInStop) return;
-  signInStop = { auth, pathname, check, kind };
+  if (!reading) return;
+  const path = pathname ?? auth?.pathname;
+  const plainLogin = /^\/(?:login|signup|authwall|uas\/login|m\/login)(?:\/|$)/i.test(path ?? '') &&
+    !/checkpoint|challenge|captcha|verif/i.test(path);
+  const word = kind ?? (check && (!plainLogin || auth?.restricted || /verif|captcha|challenge/i.test(auth?.title ?? ''))
+    ? 'challenge' : 'signed_out');
+  // A check or another account outranks a plain sign-out, even at close.
+  const rank = word === 'signed_out' ? 3 : 4;
+  if (rank <= (readingEvidence.signIn?.rank ?? 0)) return;
+  readingEvidence.signIn = { auth, pathname: path, kind: word, rank };
   stopNow();
 }
 
 function noteUnknownStop() {
-  if (!reading || unknownStop) return;
-  unknownStop = { at: now() };
+  if (!reading || readingEvidence.unknown) return;
+  readingEvidence.unknown = true;
   stopNow();
 }
 
@@ -313,10 +302,10 @@ function newResponseLog() {
  * says so. Taking the snapshot marks those as told.
  */
 function responseSnapshot() {
-  const snapshot = { ...response, refused: Math.max(refusal ? 1 : 0, arrived.refused - told.refused),
-    serverErrors: arrived.serverErrors - told.serverErrors };
-  told.refused = arrived.refused;
-  told.serverErrors = arrived.serverErrors;
+  const snapshot = { ...response, refused: Math.max(readingEvidence.refused ? 1 : 0, readingEvidence.refused - told.refused),
+    serverErrors: readingEvidence.serverErrors - told.serverErrors };
+  told.refused = readingEvidence.refused;
+  told.serverErrors = readingEvidence.serverErrors;
   return snapshot;
 }
 
@@ -640,11 +629,11 @@ function observeResponse(params) {
   // page asks for, at any time: remembered for the rest of the session. A
   // refusal from any other host is not LinkedIn refusing the reader.
   if (!linkedinOwned(host)) return;
-  if (REFUSAL_STATUSES.has(status)) noteRefusal(status);
+  if (REFUSAL_STATUSES.has(status)) noteRefusal();
   // A server error from LinkedIn, on a page or on anything a page asks for,
   // while a command runs or between two: every one is counted, over the whole
   // session, and none is stored.
-  else if (status >= 500) arrived.serverErrors += 1;
+  else if (status >= 500 && ++readingEvidence.serverErrors === 2) stopNow();
 }
 
 async function evaluate(expression, patienceMs = null) {
@@ -681,16 +670,32 @@ const sameAccount = (left, right) => left.length === 1 && right.length === 1 && 
 async function lookOnce(expression = LOOK, patienceMs = lookMs) {
   const patience = Math.max(1, Math.min(lookMs, patienceMs));
   const [page, cookie] = await Promise.allSettled([evaluate(expression, patience), sessionCookie(patience)]);
+  // A successful half still counts if the other half timed out, was
+  // interrupted by a refusal or signal, or failed at the transport.
+  const value = page.status === 'fulfilled' ? page.value : null;
+  const session = cookie.status === 'fulfilled' ? cookie.value : { answered: false, mark: null };
+  observeLook(value, session);
   for (const answer of [page, cookie]) {
     // Out of time, told to end, stopped by an answer that arrived meanwhile,
     // or the browser is gone: that is what happened, not an unanswered look.
     if (answer.status === 'rejected' && !unanswered(answer.reason)) throw answer.reason;
   }
-  const value = page.status === 'fulfilled' ? page.value : null;
   const readable = Boolean(value) && typeof value === 'object' && typeof value.signInCheck === 'boolean' &&
     typeof value.shell === 'boolean' && Array.isArray(value.names) && value.names.every(name => typeof name === 'string');
-  return { page: readable ? value : null,
-    cookie: cookie.status === 'fulfilled' ? cookie.value : { answered: false, mark: null } };
+  return { page: readable ? value : null, cookie: session };
+}
+
+function observeLook(page, cookie) {
+  if (!reading) return;
+  if (page?.signInCheck === true || page?.challenge === true) {
+    noteSignInStop({ auth: page.authenticated === undefined ? null : authEvidence(page), pathname: page.pathname,
+      kind: page.restricted ? 'challenge' : null });
+  }
+  const names = page?.names ?? page?.identities;
+  if (Array.isArray(names) && names.every(name => typeof name === 'string') && names.length &&
+      (names.length !== 1 || fold(names[0]) !== expectedAccount)) noteSessionLost({ ...page, names });
+  const session = held?.session ?? pendingSession;
+  if (cookie?.answered && (cookie.mark === null || (session !== null && session !== cookie.mark))) noteSessionLost(null);
 }
 
 /**
@@ -731,20 +736,36 @@ function noteSessionLost(page) {
  * anything on it is touched. An event is never sent in that state.
  */
 async function clearToAct({ forPage = false } = {}) {
-  if (!reading || !pageOpened) return;
+  if (!reading) return;
   const until = now() + lookAgainMs;
   for (let tries = 1; ; tries++) {
     guard();
+    if (!pageOpened) {
+      // The first navigation is the first exposure. Inspect the browser
+      // before sending it there, and bind even the first page to this cookie.
+      if (!forPage) throw new Error('page_not_open');
+      const cookie = await sessionCookie(lookMs);
+      observeLook(null, cookie);
+      guard();
+      if (cookie.answered) {
+        pendingSession = cookie.mark;
+        return;
+      }
+      if (tries >= LOOK_TRIES || now() >= until) {
+        noteUnknownStop();
+        guard();
+      }
+      await sleep(lookPauseMs);
+      continue;
+    }
     const { page, cookie } = await lookOnce();
     guard();
-    if (page?.signInCheck) noteSignInStop({ pathname: typeof page.pathname === 'string' ? page.pathname : null });
-    const session = held ? held.session : pendingSession;
-    // No session cookie: nobody is signed in, whatever the page shows.
-    if (cookie.answered && (session !== null ? cookie.mark !== session : cookie.mark === null)) noteSessionLost(page);
-    if (page && held && page.names.length > 0 && !sameAccount(page.names, held.names)) noteSessionLost(page);
-    guard();
+    const session = held?.session ?? pendingSession;
     const answered = Boolean(page) && cookie.answered;
-    if (answered && (session !== null ? page.shell : forPage)) return;
+    if (answered && (session !== null ? page.shell : forPage)) {
+      if (session === null) pendingSession = cookie.mark;
+      return;
+    }
     if (tries >= LOOK_TRIES || now() >= until) {
       if (answered) {
         noteSignInStop({ check: false, kind: 'signed_out', auth: { authenticated: false, challenge: false,
@@ -879,13 +900,16 @@ async function navigate(value) {
   const pageAnswer = () => {
     const status = documentResponses.get(result.loaderId) ?? null;
     response = { ...response, status };
-    if (REFUSAL_STATUSES.has(status) && !refusal) noteRefusal(status);
+    if (REFUSAL_STATUSES.has(status) && !readingEvidence.refused) noteRefusal();
     guard();
   };
   response = { ...response, commitMs: now() - started };
   pageAnswer();
+  const slow = response.commitMs > 12_000;
+  if (reading && slow && ++readingEvidence.slow === 2) guard();
   response = { ...response, complete: await pageLoaded() };
   pageAnswer();
+  if (reading && !slow && !response.complete && ++readingEvidence.slow === 2) guard();
 }
 
 /** Waits for the page to finish loading, looking at uneven intervals. */
@@ -971,12 +995,25 @@ const PAGE_CHECK = String.raw`(() => {
   const restrictionSurfaces = [...document.querySelectorAll(
     '[role="alert"], [role="dialog"], .global-alert, .artdeco-toast-item, .artdeco-inline-feedback'
   )].filter(visible);
-  const challenge = ${CHECK_PATH}.test(path) ||
+  const restricted =
     [...document.querySelectorAll('iframe[src*="captcha"], #captcha-internal')].some(visible) ||
     restrictionSurfaces.some(element => restriction.test(element.innerText || '')) ||
     // Words of a job description are not a check when the page has LinkedIn's
     // navigation around them, whatever language that is in.
-    (!legacyShell && navs.length === 0 && restriction.test(document.body.innerText));
+    (!legacyShell && navs.length === 0 && restriction.test(document.body.innerText)) ||
+    (/^\/(?:uas\/)?login(?:\/|$)/.test(path) && /verification|captcha|challenge|restricted/i.test(document.title));
+  const challenge = ${CHECK_PATH}.test(path) || restricted;
+  // A route alone proves nothing. Check only structure and visibility, never
+  // the contents of the owner's input fields.
+  const signInForm = linkedin && /^\/(?:uas\/)?login(?:\/en-us)?\/?$/.test(path) && !restricted &&
+    !legacyShell && navs.length === 0 && !accountMenus.length && !identities.length &&
+    ![...document.querySelectorAll('.global-nav__me, img.global-nav__me-photo, header button')].some(
+      el => shown(el) && (el.matches('.global-nav__me, img.global-nav__me-photo') || label(el) === 'Me')) &&
+    [...document.forms].some(form => {
+      const has = selector => [...form.querySelectorAll(selector)].some(el => shown(el) && !el.disabled);
+      return has('input[name="session_key"], input[autocomplete="username"], input#username') &&
+        has('input[type="password"]') && has('button[type="submit"], input[type="submit"]');
+    });
   // Exactly one account button, whether the name is already on the page or
   // still inside the closed account menu.
   const photoNamed = Boolean(accountButton) && photos.length === 1 && accountButton.contains(photos[0]) &&
@@ -987,7 +1024,7 @@ const PAGE_CHECK = String.raw`(() => {
   // photo, that one photo inside the button.
   const shell = linkedin && !challenge && Boolean(accountButton) &&
     (photoLayout ? photos.length === 1 && accountButton.contains(photos[0]) : photos.length === 0);
-  return {challenge, path, linkedin, accountButton, accountMenus, identities, shell,
+  return {challenge, restricted, signInForm, path, linkedin, accountButton, accountMenus, identities, shell,
     // Signed in means this page itself shows the English navigation with
     // exactly one account button and exactly one account name. A page that
     // shows no name, more than one, or more than one account button is not
@@ -1002,14 +1039,16 @@ const PAGE_CHECK = String.raw`(() => {
 // opens itself: is this a sign-in page or a check, and does it still show
 // whose session it is (and, when a name is on the page, which).
 const LOOK = `(() => { const seen = ${PAGE_CHECK};
-  return {signInCheck: seen.challenge, pathname: seen.path, shell: seen.shell, names: seen.identities}; })()`;
+  return {signInCheck: seen.challenge, restricted: seen.restricted, pathname: seen.path, shell: seen.shell, names: seen.identities}; })()`;
 
 // DOM interpretation here is structural extraction. Eligibility and relevance
 // are model decisions performed later against full evidence and current policy.
 const AUTH = `(() => {
   const seen = ${PAGE_CHECK};
   return {authenticated: seen.signedIn, challenge: seen.challenge, identities: seen.identities, pathname: seen.path,
-          title: document.title, linkedin: seen.linkedin, needsAccountMenu: seen.needsMenu,
+          title: document.title, linkedin: seen.linkedin,
+          ...(seen.signInForm ? {signInForm: true} : {}), ...(seen.restricted ? {restricted: true} : {}),
+          needsAccountMenu: seen.needsMenu,
           // What the look before an event gives as well.
           signInCheck: seen.challenge, shell: seen.shell, names: seen.identities,
           // Which page this is: the same until the browser loads another one.
@@ -1025,13 +1064,21 @@ function shouldRetryMissingAuth(auth) {
 // what lies under a given point.
 const meButton = (point = null) => `(() => {
   const seen = ${PAGE_CHECK};
-  if (!seen.accountButton || seen.challenge) return null;
+  const look = {challenge: seen.challenge, restricted: seen.restricted, pathname: seen.path, names: seen.identities};
+  if (!seen.accountButton || seen.challenge) return {look, button: null};
   const box = seen.accountButton.getBoundingClientRect();
   const aim = ${point ? JSON.stringify({ x: point.x, y: point.y }) : 'null'};
   const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
-  return {x: box.x, y: box.y, width: box.width, height: box.height, menuOpen: seen.accountMenus.length === 1,
-    hit: Boolean(under && seen.accountButton.contains(under))};
+  return {look, button: {x: box.x, y: box.y, width: box.width, height: box.height, menuOpen: seen.accountMenus.length === 1,
+    hit: Boolean(under && seen.accountButton.contains(under))}};
 })()`;
+
+async function readButton(point) {
+  const result = await evaluate(meButton(point));
+  observeLook(result?.look);
+  guard();
+  return result?.button;
+}
 
 /**
  * Opens or closes the account menu with a real click on the account button.
@@ -1040,19 +1087,19 @@ const meButton = (point = null) => `(() => {
  * as it is and the page simply shows no account name.
  */
 async function pressAccountButton(wantOpen) {
-  let button = await evaluate(meButton());
+  let button = await readButton();
   if (!button) return false;
   if (button.menuOpen === wantOpen) return true;
   if (!(button.width > 4 && button.height > 4)) return false;
   try {
-    await clickAt(targetPoint(rng, button), async at => (await evaluate(meButton(at)))?.hit === true);
+    await clickAt(targetPoint(rng, button), async at => (await readButton(at))?.hit === true);
   } catch (error) {
     // A sign-in session's page showed a check or did not answer: not pressed.
     if (error.message !== 'pointer_withheld') throw error;
     return false;
   }
   await pause(thinkDelay(rng));
-  button = await evaluate(meButton());
+  button = await readButton();
   return Boolean(button) && button.menuOpen === wantOpen;
 }
 
@@ -1194,26 +1241,10 @@ async function authenticateReading() {
       await sleep(lookPauseMs);
     }
   };
-  const nobody = (auth, lost = null) => ({ ...auth, authenticated: false, identities: [], needsAccountMenu: false,
-    ...(lost ? { lost } : {}) });
-  const another = (auth, names) => ({ ...auth, authenticated: true, identities: names, needsAccountMenu: false,
-    lost: 'different_account' });
+  const nobody = auth => ({ ...auth, authenticated: false, identities: [], needsAccountMenu: false });
   const look = async () => {
     let { auth, mark } = await fullLook();
-    if (auth.challenge) return auth;
-    // No session cookie: nobody is signed in, whatever the page shows.
-    if (mark === null) return nobody(auth, 'signed_out');
     if (held) {
-      // The session the name was read in must be the one the browser is in
-      // now, and a name the page shows itself must be that name.
-      if (mark !== held.session) {
-        return auth.identities.length === 1 && !sameAccount(auth.identities, held.names)
-          ? another(auth, auth.identities) : nobody(auth, 'signed_out');
-      }
-      if (auth.identities.length > 0 && !sameAccount(auth.identities, held.names)) {
-        return auth.identities.length === 1 ? another(auth, auth.identities) : nobody(auth, 'signed_out');
-      }
-      // Still to be drawn, perhaps: judged again on the second look.
       if (!auth.shell) return nobody(auth);
       return { ...auth, authenticated: true, identities: held.names, needsAccountMenu: false };
     }
@@ -1222,27 +1253,17 @@ async function authenticateReading() {
     else if (auth.needsAccountMenu) {
       // The account name sits in a menu. It is opened once in a reading, with
       // a real click, and the name read there is kept with the cookie's hash.
-      pendingSession = mark;
-      try {
-        if (await pressAccountButton(true)) {
-          pace.accountMenus += 1;
-          const shown = await fullLook();
-          await pressAccountButton(false);
-          // The cookie just after the name was read must be the one from
-          // just before the menu was opened. If it changed meanwhile, nobody
-          // can say which session the name belongs to: it is not accepted.
-          if (shown.auth.authenticated && shown.mark !== mark) return { ...nobody(shown.auth), unsettled: true };
-          if (shown.auth.authenticated) named = { names: shown.auth.identities, session: mark };
-          auth = shown.auth;
-        }
-      } finally {
-        pendingSession = null;
+      if (await pressAccountButton(true)) {
+        pace.accountMenus += 1;
+        const shown = await fullLook();
+        // A changed cookie or another name would already have stopped the
+        // reading. Only close the menu if it is still safe to send input.
+        if (shown.auth.authenticated) named = { names: shown.auth.identities, session: shown.mark };
+        auth = shown.auth;
+        await pressAccountButton(false);
       }
     }
     if (!named) return auth;
-    // The name is compared here, before anything of the page is read or
-    // scrolled: another account's page gets no further input.
-    if (fold(named.names[0]) !== expectedAccount) return another(auth, named.names);
     held = named;
     return { ...auth, authenticated: true, identities: named.names, needsAccountMenu: false };
   };
@@ -1250,18 +1271,12 @@ async function authenticateReading() {
   // A page that is still drawing its navigation gets one more look, a moment
   // later. Nothing that was decided (a check, a lost session, another
   // account, a name that moved under the look) is looked at twice.
-  if (!auth.unsettled && !auth.lost && shouldRetryMissingAuth(auth)) {
+  if (shouldRetryMissingAuth(auth)) {
     await pause(between(rng, 600, 1300));
     auth = await look();
   }
-  const kind = auth.lost ?? null;
   const evidence = authEvidence(auth);
-  // A page of a reading that does not show whose account it is, or shows
-  // another account, ends the reading: nothing more is opened, pressed or
-  // scrolled in this session.
-  if (kind === 'different_account' || !evidence.authenticated) {
-    noteSignInStop({ auth: evidence, check: evidence.challenge === true, kind });
-  }
+  if (!evidence.authenticated) noteSignInStop({ auth: evidence, check: evidence.challenge === true });
   guard();
   return evidence;
 }
@@ -1980,6 +1995,7 @@ async function pageEvidence(until = Math.min(operationDeadline - 1_000, now() + 
     auth = await evaluate(AUTH, Math.max(1, Math.min(lookMs, until - now()))).catch(() => null);
     if (!auth && now() < until) await sleep(testMode || virtualClock ? 0 : 500);
   }
+  observeLook(auth);
   return auth ? authEvidence(auth) : null;
 }
 
@@ -2003,20 +2019,22 @@ const NOBODY = { authenticated: false, challenge: false, identities: [], linkedi
  */
 async function troubleResult({ look = true, until = undefined } = {}) {
   const nothing = { items: [], exhausted: false, fullyLoaded: false };
-  if (signInStop) {
-    if (!signInStop.auth) {
-      const shown = look ? await pageEvidence(until) : null;
-      signInStop.auth = { identities: [], linkedin: true, ...(shown ?? {}),
-        // Where the browser was sent, when that is what gave the page away.
-        ...(signInStop.pathname ? { pathname: signInStop.pathname } : {}), authenticated: false, challenge: true };
-    }
-    return { signInStop: true, ...(refusal ? { refused: true } : {}), ...(signInStop.kind ? { kind: signInStop.kind } : {}),
-      auth: signInStop.auth, ...nothing, stopReason: 'authentication_required' };
+  if (look && pageOpened && !readingEvidence.signIn && readingEvidence.refused && !readingEvidence.refusalAuth) {
+    readingEvidence.refusalAuth = await pageEvidence(until);
   }
-  if (refusal) {
-    if (!refusal.auth && look) refusal.auth = await pageEvidence(until);
-    return { refused: true, auth: refusal.auth ?? NOBODY, ...nothing, stopReason: 'refused' };
+  if (look && readingEvidence.signIn && !readingEvidence.signIn.auth) {
+    const shown = await pageEvidence(until);
+    const stop = readingEvidence.signIn;
+    stop.auth ??= { ...NOBODY, ...(shown ?? {}), ...(stop.pathname ? { pathname: stop.pathname } : {}),
+      authenticated: false, challenge: true };
   }
+  const stop = readingEvidence.signIn;
+  if (stop) {
+    return { signInStop: true, ...(readingEvidence.refused ? { refused: true } : {}), kind: stop.kind,
+      auth: stop.auth ?? { ...NOBODY, challenge: true, pathname: stop.pathname }, ...nothing, stopReason: 'authentication_required' };
+  }
+  if (readingEvidence.refused) return { refused: true, auth: readingEvidence.refusalAuth ?? NOBODY, ...nothing, stopReason: 'refused' };
+  if (backoff()) return { backoff: backoff(), ...nothing, stopReason: 'source_backoff' };
   return { stateUnknown: true, auth: NOBODY, ...nothing, stopReason: 'page_state_unknown' };
 }
 
@@ -2032,36 +2050,23 @@ async function troubleResult({ look = true, until = undefined } = {}) {
  */
 async function lookAtTheEnd(forMs) {
   if (!reading || !pageOpened) return 'none';
-  // The worst is known already: nothing a look could add.
-  if (signInStop) return 'answered';
-  const until = Math.min(now() + forMs, operationDeadline);
-  for (let tries = 1; tries <= LOOK_TRIES && now() < until; tries++) {
-    let page = null, cookie = { answered: false, mark: null };
+  const until = now() + forMs;
+  let missingShell = false;
+  for (let tries = 0; tries < LOOK_TRIES && now() < until; tries++) {
+    if (readingEvidence.signIn?.rank === 4) return 'answered';
     try {
-      ({ page, cookie } = await lookOnce(LOOK, until - now()));
+      const { page, cookie } = await lookOnce(LOOK, until - now());
+      if (page && cookie.answered) {
+        if (readingEvidence.signIn || page.shell) return 'answered';
+        missingShell = true;
+      }
     } catch {
-      // Stopped by an answer that arrived meanwhile, or out of time.
-      break;
+      // lookOnce kept any conclusive half before reporting the interruption.
     }
-    if (signInStop) return 'answered';
-    if (page?.signInCheck) {
-      noteSignInStop({ pathname: typeof page.pathname === 'string' ? page.pathname : null });
-      return 'answered';
-    }
-    // The session the name was read in is gone, whatever else went wrong
-    // before: that is sign-in trouble, which is worse than a refusal.
-    if (held && ((cookie.answered && cookie.mark !== held.session) ||
-        (page && page.names.length > 0 && !sameAccount(page.names, held.names)))) {
-      noteSessionLost(page);
-      return 'answered';
-    }
-    // After a refusal, or a page the reader could not make out, nothing more
-    // is read, so a cookie the browser would not name leaves no question open.
-    const reads = !refusal && !unknownStop;
-    if (page && (cookie.answered || !held || !reads)) return 'answered';
-    if (now() < until) await sleep(lookPauseMs);
+    if (now() < until) await sleep(Math.min(lookPauseMs, until - now()));
   }
-  return signInStop ? 'answered' : 'unanswered';
+  if (missingShell && !readingEvidence.signIn) noteSessionLost(null);
+  return readingEvidence.signIn ? 'answered' : 'unanswered';
 }
 
 const READING_OPERATIONS = new Set(['search', 'details', 'open_job']);
@@ -2132,7 +2137,7 @@ try {
       // The page may have turned into a sign-in page or a check, or left the
       // session, while the reader was idle: looked at before anything is
       // read, opened or pressed.
-      if (READING_OPERATIONS.has(command.op)) await clearToAct({ forPage: true });
+      if (READING_OPERATIONS.has(command.op) && pageOpened) await clearToAct({ forPage: true });
       if (command.op === 'connect' && !socket) {
         expectedAccount = typeof command.expectedAccount === 'string' && fold(command.expectedAccount)
           ? fold(command.expectedAccount) : null;
@@ -2188,7 +2193,7 @@ try {
         // question, which follows.
         if (reading && pageOpened && !stopped() && !ending) {
           const page = await evaluate(LOOK, lookMs).catch(() => null);
-          if (page?.signInCheck === true) noteSignInStop({ pathname: typeof page.pathname === 'string' ? page.pathname : null });
+          observeLook(page);
         }
         // LinkedIn refused a request, or the page turned into a sign-in page
         // or a check, left the session or stopped answering, while the

@@ -828,7 +828,7 @@ class LastQuestionTest(Sitting):
                 self.assertTrue(browser.exited)
                 record = result.result["pace"]
                 self.assertEqual(record["stopReason"], stop)
-                self.assertEqual(record["finalCheck"], "clear")
+                self.assertEqual(record["finalCheck"], "trouble" if stop in ("source_backoff", "authentication_required") else "clear")
 
     def test_a_refusal_after_the_last_page_is_told_at_once_and_counted(self) -> None:
         for name, browser, arguments, ticker, _stop in self.endings()[:4]:
@@ -1096,13 +1096,13 @@ class WorstTroubleTest(Sitting):
                     self.assertEqual(result.result["block_reason"], "authentication_required")
                     self.assertEqual(result.result["pace"]["finalCheck"], "trouble")
 
-    def test_milder_or_equal_trouble_later_changes_nothing_and_sends_nothing(self) -> None:
+    def test_later_refusal_is_kept_and_told_once_without_softening_worse_trouble(self) -> None:
         cases = {
             "a refusal after a check": (dict(auth=CHECK, late=LATE_REFUSAL, late_response=LATE_REFUSAL_RESPONSE),
-                                        self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+                                        [*self.CHECK_TOLD, *self.REFUSAL_TOLD], ("authentication_required", "challenge", "refused")),
             "a refusal while closing after a check": (
                 dict(auth=CHECK, closing=LATE_REFUSAL, closing_response=LATE_REFUSAL_RESPONSE),
-                self.CHECK_TOLD, ("authentication_required", "challenge", None)),
+                [*self.CHECK_TOLD, *self.REFUSAL_TOLD], ("authentication_required", "challenge", "refused")),
             "a second check after a check": (dict(auth=CHECK, late=LATE_CHECK, closing=LATE_CHECK),
                                              self.CHECK_TOLD, ("authentication_required", "challenge", None)),
             "another account after a check": (dict(auth=CHECK, late=LATE_OTHER_ACCOUNT),
@@ -1115,15 +1115,15 @@ class WorstTroubleTest(Sitting):
                 self.REFUSAL_TOLD, ("source_backoff", "refused", None)),
             "a refusal after a sign-out": (dict(auth=SIGNED_OUT, late=LATE_REFUSAL, late_response=LATE_REFUSAL_RESPONSE),
                                            [("fresh", "authentication_required", "signed_out"),
-                                            ("backfill", "authentication_required", "signed_out")],
-                                           ("authentication_required", "signed_out", None)),
+                                            ("backfill", "authentication_required", "signed_out"), *self.REFUSAL_TOLD],
+                                           ("authentication_required", "signed_out", "refused")),
         }
         for name, (arguments, told, ending) in cases.items():
             with self.subTest(case=name):
                 backend, _browser, result = self.reading(**arguments)
                 self.assertEqual(self.told(backend), told)
                 self.assertEqual(self.ending(result), ending)
-                self.assertNotIn("earlierTrouble", result.result["pace"])
+                self.assertEqual("earlierTrouble" in result.result["pace"], ending[2] is not None)
 
     def test_each_worse_trouble_is_told_once_as_it_is_seen(self) -> None:
         # Slow answers end the reading; then the reader reports a refusal at

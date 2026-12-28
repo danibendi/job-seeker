@@ -37,6 +37,7 @@ async function scenario(
       const result = (() => {
         if (message.method === 'Target.createTarget') return { targetId: 'fixture-target' };
         if (message.method === 'Target.attachToTarget') return { sessionId };
+        if (message.method === 'Network.getCookies') return { cookies: [{ name: 'li_at', value: 'synthetic' }] };
         if (message.method === 'Runtime.evaluate') return { result: { value: {
           authenticated: false, challenge: true, identities: [], pathname: '/checkpoint/',
           title: 'Fixture challenge', needsAccountMenu: false,

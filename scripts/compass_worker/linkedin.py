@@ -37,7 +37,7 @@ import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .browser import BrowserDeadline, BrowserError, CloudLifecycleUncertain, ConnectionRefused, configured_browser
-from .client import ApiError, without_reading_record
+from .client import ApiError, linkedin_stage_finished, without_reading_record
 from .mcp import TaskMcp
 from .linkedin_pace import (
     MAX_GAP_SECONDS, SIGN_IN_TROUBLES, Pacer, ResponseGuard, SittingAllowance, SourceBackoff, fitting_trouble,
@@ -204,20 +204,10 @@ def sanitized_auth_evidence(auth, expected, *, operation=None, track=None,
         "identityCount": len(identities),
         "identityMatched": identities == {normalized_expected},
     }
-    pathname = auth.get("pathname")
-    if isinstance(pathname, str) and pathname.startswith("/") and len(pathname) <= 500:
-        evidence["pathname"] = pathname
-    title = auth.get("title")
-    if isinstance(title, str) and title.strip() and len(title) <= 500:
-        evidence["title"] = " ".join(title.split())
     if operation in {"search", "detail"}:
         evidence["operation"] = operation
     if track in {"fresh", "backfill"}:
         evidence["track"] = track
-    if isinstance(lane_key, str) and lane_key.startswith("lane-") and len(lane_key) <= 160:
-        evidence["laneKey"] = lane_key
-    if isinstance(job_id, str) and job_id.isdigit() and 6 <= len(job_id) <= 40:
-        evidence["jobId"] = job_id
     return evidence
 
 
@@ -235,7 +225,7 @@ def expected_account_name(task) -> str:
 def assert_account(auth, expected, **context):
     evidence = sanitized_auth_evidence(auth, expected, **context)
     if not auth.get("authenticated") or auth.get("challenge"):
-        raise AuthenticationRequired(SIGNED_OUT_MESSAGE, evidence)
+        raise AuthenticationRequired(SIGNED_OUT_MESSAGE, evidence, trouble_from_auth({**auth, **evidence}))
     identities = {
         " ".join(value.casefold().split())
         for value in auth.get("identities", [])
@@ -329,7 +319,9 @@ class LinkedInCollector:
             states[track] = mcp.call("record_linkedin_scan_stop", **arguments)["state"]
             if reason in {"source_cap", "pagination_unverified", "detail_unavailable"}:
                 counters["terminal_gap_receipts"] += 1
-            stops.append({"track": track, "reason": reason, **({"lane": lane_key} if lane_key else {}), **evidence})
+            # Lane, job and browser IDs belong to their own receipts. A stop
+            # explains what happened without carrying arbitrary page content.
+            stops.append({"track": track, "reason": reason, **evidence})
 
         def may_tell_the_app():
             """Whether this worker still holds the task.
@@ -369,12 +361,19 @@ class LinkedInCollector:
 
             The first trouble stands until a worse one is seen: a check after
             a refusal is told to the app as well, with another stop call, and
-            becomes how the reading ended. Trouble that is no worse than what
-            the reading already has changes nothing and sends nothing. True
+            becomes how the reading ended. A refusal has a rest of its own
+            even after a sign-out or check. True
             when this trouble is now the reading's.
             """
             reason, kind = trouble_word(error)
             if first_trouble and trouble_rank(kind) <= trouble_rank(first_trouble["kind"]):
+                if kind == "refused" and kind not in (first_trouble["kind"], first_trouble["earlier"]):
+                    first_trouble["earlier"] = kind
+                    if may_tell_the_app():
+                        try:
+                            record_stop(active_track, reason, trouble=kind, detail=kind)
+                        except ApiError:
+                            pass  # The final record carries it too.
                 return False
             if isinstance(error, AuthenticationRequired):
                 evidence = {key: value for key, value in error.evidence.items() if key != "track"}
@@ -471,7 +470,7 @@ class LinkedInCollector:
             if not isinstance(cleanup_error, CloudLifecycleUncertain):
                 return {}, []
             return ({"browser_id": cleanup_error.browser_id},
-                    [{"reason": "cloud_lifecycle_uncertain", "browserId": cleanup_error.browser_id}])
+                    [{"reason": "cloud_lifecycle_uncertain"}])
 
         def after_trouble(error=None):
             """The result of a sitting that ended on trouble, whatever went wrong after it.
@@ -630,6 +629,7 @@ class LinkedInCollector:
                 auth = named.get("auth") if isinstance(named.get("auth"), dict) else {}
                 reason = sitting["guard"].observe(response, ending=ending)
                 refused = reason == "refused" or named.get("refused") is True
+                backoff = named.get("backoff")
                 unknown = named.get("stateUnknown") is True
                 found = []
                 if refused:
@@ -638,6 +638,8 @@ class LinkedInCollector:
                     # The reader could not establish what the page showed, or
                     # whose session it was, and sent it nothing more.
                     found.append(SourceBackoff("errors"))
+                elif backoff in ("slow", "errors"):
+                    found.append(SourceBackoff(backoff))
                 elif reason:
                     found.append(SourceBackoff(reason))
                 if named.get("signInStop") is True:
@@ -647,10 +649,11 @@ class LinkedInCollector:
                     if kind is None and not (evidence["authenticated"] and not evidence["identityMatched"]):
                         # The reader stopped for the page, not for the name on it.
                         evidence = {**evidence, "authenticated": False, "challenge": True}
+                    kind = kind or trouble_from_auth({**auth, **evidence})
                     found.append(AuthenticationRequired(
-                        OTHER_ACCOUNT_MESSAGE if (kind or trouble_from_auth(evidence)) == "different_account"
+                        OTHER_ACCOUNT_MESSAGE if kind == "different_account"
                         else SIGNED_OUT_MESSAGE, evidence, kind))
-                elif isinstance(page, dict) and not unknown and (not refused or auth.get("challenge")):
+                elif isinstance(page, dict) and not unknown and backoff not in ("slow", "errors") and (not refused or auth.get("challenge")):
                     try:
                         assert_account(auth, expected, **where)
                     except AuthenticationRequired as error:
@@ -735,16 +738,16 @@ class LinkedInCollector:
                 actual = urlsplit(detail.get("sourceUrl", ""))
                 if actual.scheme != "https" or actual.hostname not in {"linkedin.com", "www.linkedin.com"} or actual.path.rstrip("/") != f"/jobs/view/{job_id}":
                     record_stop(track, "detail_unavailable", detail_job_id=job_id,
-                                jobId=job_id, detail="detail_identity_mismatch")
+                                detail="detail_identity_mismatch")
                     return False
                 if not detail.get("title") or not detail.get("company") or not detail.get("description") or len(detail["description"]) > 100_000:
                     record_stop(track, "detail_unavailable", detail_job_id=job_id,
-                                jobId=job_id, detail="detail_evidence_unavailable")
+                                detail="detail_evidence_unavailable")
                     return False
                 item = compact({**detail, "jobId": job_id})
                 if "company" not in item:
                     record_stop(track, "detail_unavailable", detail_job_id=job_id,
-                                jobId=job_id, detail="company_identity_unavailable")
+                                detail="company_identity_unavailable")
                     return False
                 item.update({"funnelState": "snapshot_ready", "snapshot": {
                     "description": detail["description"], "sourceUrl": item["canonicalUrl"],
@@ -834,8 +837,9 @@ class LinkedInCollector:
                         if (page.get("stopReason") and not source_cap) or not page.get("fullyLoaded"):
                             record_stop(track, "pagination_unverified", lane_key,
                                         pending_detail_job_ids=pending,
-                                        detail=page.get("stopReason") or "page_not_fully_loaded",
-                                        verification=page.get("verification"), footer=page.get("footer"))
+                                        detail=page["stopReason"] if page.get("stopReason") in (
+                                            "result_boundary_unverified", "list_not_scrollable", "pagination_unverified"
+                                        ) else "page_not_fully_loaded")
                             stopped_lanes[track].add(lane_key)
                             continue
                         arguments = {"track": track, "plan_hash": state["plan_hash"], "lane_key": lane_key,
@@ -1212,7 +1216,7 @@ class LinkedInCollector:
                 block_reason="browser_unavailable")
             return AdapterResult(status="waiting_for_user", summary=str(error), cleanup_confirmed=False,
                                  checkpoint=failure_checkpoint(failure_result,
-                                     [{"reason": "cloud_lifecycle_uncertain", "browserId": error.browser_id}]),
+                                     [{"reason": "cloud_lifecycle_uncertain"}]),
                                  result=failure_result)
         except ConnectionRefused as error:
             # No LinkedIn page was opened, and no other connection was tried.
@@ -1336,6 +1340,17 @@ class SearchRoutingAdapter:
             return self.signin.run(claim, control)
         sources = claim.task.get("payload", {}).get("sources", [])
         if claim.task.get("kind") != "search" or "linkedin" not in sources:
+            if (claim.task.get("kind") == "search" and claim.task.get("payload", {}).get("linkedinCompletedAttempt")
+                    and linkedin_stage_finished(claim.task, claim.task["attemptCount"])):
+                # The public stage still has only the budget left by the
+                # completed collection, even when another worker takes over.
+                shared = claim.task["checkpoint"].get("public_search_remaining_budget")
+                left = shared.get("remaining") if isinstance(shared, dict) else None
+                if isinstance(left, dict):
+                    limits = {key: min(self._budget(claim.task, key, default),
+                                       self._budget({"payload": {"budgets": left}}, key, 0))
+                              for key, default in (("maxPages", 10), ("maxDetailFetches", 30), ("maxDurationSeconds", 1200))}
+                    claim = self._with_budgets(claim, limits)
             return self.hermes.run(claim, control)
         # Watchlist roles and sites need the semantic stage just as public search does.
         if "public" not in sources and "watchlist" not in sources:
