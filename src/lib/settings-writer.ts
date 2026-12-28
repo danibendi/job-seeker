@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { activityLog, eventsOutbox, notificationPreferences, searchReviews, searchSettings, weeklyTargets } from "@/db/schema";
 import { lockSearchSettings } from "@/lib/search-settings-store";
@@ -21,6 +21,15 @@ export async function currentTimeZone(tx: SettingsTx) {
   const workspace = await getWorkspace(tx);
   const [row] = await tx.select({ timeZone: notificationPreferences.timeZone }).from(notificationPreferences).where(eq(notificationPreferences.id, WORKSPACE_ID)).limit(1);
   return row?.timeZone && isValidTimeZone(row.timeZone) ? row.timeZone : workspace.timeZone || DEFAULT_TIME_ZONE;
+}
+
+/** What Settings → General shows before a save: the time zone, follow-up days and this week's goals (null when none is stored). Takes the writer lock first. */
+export async function currentGeneralSettings(tx: SettingsTx) {
+  await lockSettingsWriters(tx);
+  const timeZone = await currentTimeZone(tx);
+  const { followUpDays } = await lockSearchSettings(tx);
+  const [target] = await tx.select({ applicationsTarget: weeklyTargets.applicationsTarget, conversationsTarget: weeklyTargets.conversationsTarget }).from(weeklyTargets).where(lte(weeklyTargets.weekStart, startOfWeek(new Date(), timeZone))).orderBy(desc(weeklyTargets.weekStart)).limit(1);
+  return { timeZone, followUpDays, target: target ?? null };
 }
 
 /**

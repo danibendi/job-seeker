@@ -14,7 +14,8 @@ import { SearchNow } from "@/components/search-now";
 import { SubmitButton } from "@/components/submit-button";
 import { retryRequest } from "@/lib/actions";
 import { getActivityData } from "@/lib/data";
-import { formatShortDate, formatTime, humanize } from "@/lib/format";
+import { formatShortDate, formatTime, humanize, roleName } from "@/lib/format";
+import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
 
@@ -68,6 +69,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
   const hasAssistant = assistantStatus.state !== "none";
   const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
+  // Running means a worker has it now: not paused with the assistant, and not left behind by a worker that stopped.
+  const searchRunning = !waitingOnOwner && data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && request.status === "in_progress" && !interruptedRequests.has(request.id));
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
@@ -75,15 +78,15 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   return <>
     <HashScroll />
     <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
-    <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} />} />
+    <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} running={searchRunning} />} />
     <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />
     <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
     {tab === "timeline" && (grouped.size ? <div className="card card-pad">{[...grouped.entries()].map(([day, events]) => <div key={day}>
       <div className="overline timeline-day">{day}</div>
-      <div className="timeline">{events.map(({ entry, job }) => { const { Icon, tone } = iconFor(entry.type, entry.actor); return <div className="timeline-item" key={entry.id}>
+      <div className="timeline">{events.map(({ entry, job, company }) => { const { Icon, tone } = iconFor(entry.type, entry.actor); return <div className="timeline-item" key={entry.id}>
         <span className={`timeline-icon ${tone}`}><Icon aria-hidden /></span>
-        <div><div className="timeline-text">{entry.message}{job && <> <Link href={`/jobs/${job.id}`}>Open</Link></>}</div><div className="timeline-sub">{entry.actor === "assistant" ? "Assistant" : entry.actor === "system" ? "System" : "You"} · {humanize(entry.type)}</div></div>
+        <div><div className="timeline-text">{plainStageNames(entry.message)}{job && <> <Link href={`/jobs/${job.id}`}>{roleName(job.title, company?.name)}</Link></>}</div><div className="timeline-sub">{entry.actor === "assistant" ? "Assistant" : entry.actor === "system" ? "System" : "You"} · {humanize(entry.type)}</div></div>
         <div className="timeline-time">{formatTime(entry.createdAt, timeZone)}</div>
       </div>; })}</div>
     </div>)}</div> : <EmptyState title="Nothing logged yet" />)}

@@ -11,7 +11,7 @@ import { SubmitButton } from "@/components/submit-button";
 import { Button } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/input";
 import { daysAgo, initials } from "@/lib/format";
-import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, type JobDestination } from "@/lib/job-workflow";
+import { canReachDestination, jobDestinations, JOB_DESTINATION_LABELS, JOB_STATUS_LABELS, stageLabel, type JobDestination } from "@/lib/job-workflow";
 import { passesFitFilter, pipelineSearch, pipelineViewFromSearch } from "@/lib/pipeline-view";
 
 type Status = "sourced" | "to_apply" | "applied" | "screening" | "interviewing" | "offer" | "rejected" | "withdrawn" | "irrelevant" | "archived";
@@ -35,11 +35,12 @@ const BOARD_STAGES = STAGES.filter((stage) => stage.id !== "active");
 const MIN_OPTIONS = [0, 50, 60, 70, 80, 90];
 const BOARD_PAGE = 6;
 
+/** In Closed, roles a posting check moved (the only archived roles the client gets) come before the person's own passes; the order within each group stays. */
+const closedFirst = (stage: Stage, list: PipelineItem[]) => stage.id === "closed" ? [...list].sort((a, b) => Number(b.job.status === "archived") - Number(a.job.status === "archived")) : list;
 const matches = (stage: Stage, item: PipelineItem) => stage.statuses.includes(item.job.status) && (stage.where?.(item) ?? true);
 const destinationsOf = (item: PipelineItem) => jobDestinations(item.job.status, Boolean(item.job.triagedAt));
 /** The first destination in a column that this job is actually allowed to reach, or null when the column is not a valid drop. */
 const dropTarget = (item: PipelineItem, stage: Stage) => stage.targets?.find((to) => canReachDestination(item.job.status, Boolean(item.job.triagedAt), to)) ?? null;
-const currentLabel = (item: PipelineItem) => item.job.status === "sourced" ? (item.job.triagedAt ? "Saved for later" : "To review") : JOB_STATUS_LABELS[item.job.status];
 
 /**
  * `minimumFitScore` is the search's minimum, which a link to To review without `min` uses. The
@@ -59,15 +60,26 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
   const [moveError, setMoveError] = useState("");
   const tabs = useRef<HTMLDivElement>(null);
 
-  // Opened on a stage further along (Home links to Closed): bring its tab into view.
+  // Bring the chosen stage's tab fully into view: opened on a stage further along (Home links
+  // to Closed), or a tap on a tab half hidden at either edge. Only when the stage (or the view
+  // that shows the tabs) changes, so it never fights the person's own sideways scrolling.
   useEffect(() => {
     const scroller = tabs.current;
     const active = scroller?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!scroller || !active) return;
-    const overflow = active.offsetLeft + active.offsetWidth - (scroller.scrollLeft + scroller.clientWidth);
-    if (overflow > 0) scroller.scrollLeft += overflow + 16;
-    // Only on first render; later stage changes come from taps on visible tabs.
-  }, []);
+    const box = scroller.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    if (tab.left >= box.left && tab.right <= box.right) return;
+    // The strip settles with some tab at its left edge and springs back from a smaller nudge,
+    // so go to the nearest such resting place that shows the whole tab.
+    const startOf = (item: Element) => scroller.scrollLeft + item.getBoundingClientRect().left - box.left;
+    const end = scroller.scrollWidth - scroller.clientWidth;
+    const start = startOf(active);
+    const rests = [...scroller.querySelectorAll('[role="tab"]')].map((item) => Math.min(startOf(item), end))
+      .filter((rest) => rest <= start && start + tab.width <= rest + scroller.clientWidth);
+    const from = scroller.scrollLeft;
+    scroller.scrollLeft = rests.length ? rests.reduce((best, rest) => Math.abs(rest - from) < Math.abs(best - from) ? rest : best) : Math.min(start, end);
+  }, [stage, view]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -76,7 +88,10 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       .filter((item) => !needle || item.job.title.toLowerCase().includes(needle) || item.company.name.toLowerCase().includes(needle) || (item.job.location ?? "").toLowerCase().includes(needle));
   }, [items, min, query]);
   const counts = useMemo(() => Object.fromEntries(STAGES.map((option) => [option.id, filtered.filter((item) => matches(option, item)).length])), [filtered]);
-  const visible = useMemo(() => filtered.filter((item) => matches(STAGES.find((option) => option.id === stage) ?? STAGES[0], item)), [filtered, stage]);
+  const visible = useMemo(() => {
+    const current = STAGES.find((option) => option.id === stage) ?? STAGES[0];
+    return closedFirst(current, filtered.filter((item) => matches(current, item)));
+  }, [filtered, stage]);
 
   function sync(next: { stage?: string; min?: number; view?: "list" | "board" }) {
     const nextStage = next.stage ?? stage;
@@ -122,7 +137,7 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       <div className="scroller" role="tablist" aria-label="Stage" ref={tabs}>
         {STAGES.map((option) => <button key={option.id} role="tab" aria-selected={stage === option.id} type="button" className={`seg ${stage === option.id ? "active" : ""}`} onClick={() => sync({ stage: option.id })}>{option.label}<span className="count">{counts[option.id]}</span></button>)}
       </div>
-      {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list">
+      {visible.length ? <div className="card" style={{ marginTop: 8 }}><div className="list pipe-list">
         {visible.map(({ job, company, posting }) => <Link className="row interactive" href={`/jobs/${job.id}`} key={job.id}>
           <span className="monogram sm" aria-hidden>{initials(company.name)}</span>
           <span style={{ minWidth: 0 }}>
@@ -131,7 +146,7 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
               <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""}</span>
               <span className={`note truncate ${posting ? "warn" : ""}`}>{posting ?? JOB_STATUS_LABELS[job.status]}</span>
             </> : <>
-              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? JOB_STATUS_LABELS[job.status] : daysAgo(job.statusChangedAt)}</span>
+              <span className="meta truncate">{company.name}{job.location ? ` · ${job.location}` : ""} · {stage === "active" ? stageLabel(job.status, job.triagedAt) : daysAgo(job.statusChangedAt)}</span>
               {posting && <span className="note warn truncate">{posting}</span>}
             </>}
           </span>
@@ -140,7 +155,7 @@ export function Pipeline({ items, minimumFitScore }: { items: PipelineItem[]; mi
       </div></div> : <div className="card empty" style={{ marginTop: 8 }}><strong>Nothing here</strong><span className="small">{min > 0 ? "Lower the minimum fit or pick another stage." : "Pick another stage."}</span></div>}
     </> : <Board items={filtered} onMove={openMove} />}
 
-    <Sheet open={Boolean(moving)} onClose={closeMove} title={moving ? `Move ${moving.item.job.title}` : ""} subtitle={moving ? `Now: ${currentLabel(moving.item)} · ${moving.item.company.name}` : undefined} initialFocus="select">
+    <Sheet open={Boolean(moving)} onClose={closeMove} title={moving ? `Move ${moving.item.job.title}` : ""} subtitle={moving ? `Now: ${stageLabel(moving.item.job.status, moving.item.job.triagedAt)} · ${moving.item.company.name}` : undefined} initialFocus="select">
       {moving && <form action={async (form) => { try { await moveJob(form); closeMove(); } catch (cause) { setMoveError(cause instanceof Error ? cause.message : "Could not move this role"); } }}>
         <input type="hidden" name="jobId" value={moving.item.job.id} />
         <label className="label" htmlFor="board-status">Move to</label>
@@ -158,7 +173,7 @@ function Board({ items, onMove }: { items: PipelineItem[]; onMove: (item: Pipeli
   const [over, setOver] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, number>>({});
-  const grouped = useMemo(() => Object.fromEntries(BOARD_STAGES.map((stage) => [stage.id, items.filter((item) => matches(stage, item))])) as Record<string, PipelineItem[]>, [items]);
+  const grouped = useMemo(() => Object.fromEntries(BOARD_STAGES.map((stage) => [stage.id, closedFirst(stage, items.filter((item) => matches(stage, item)))])) as Record<string, PipelineItem[]>, [items]);
   const dragged = dragging ? items.find((item) => item.job.id === dragging) ?? null : null;
   const reset = () => { setDragging(null); setOver(null); };
 
