@@ -8,7 +8,8 @@ import { ReviewNext, type ReviewRow } from "@/components/review-next";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getTodayData } from "@/lib/data";
-import { getLinkedinSignInNeeded } from "@/lib/linkedin-connection";
+import { homeAssistantStatus } from "@/lib/assistant-status";
+import { getHomeLinkedinPhase } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
@@ -26,8 +27,10 @@ export const dynamic = "force-dynamic";
 const REVIEW_ROWS = 5;
 
 export default async function HomePage() {
-  const [data, linkedinSignIn] = await Promise.all([getTodayData(), getLinkedinSignInNeeded()]);
+  const [data, phase] = await Promise.all([getTodayData(), getHomeLinkedinPhase()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
+  const linkedinSignIn = phase === "signed_out";
+  const headline = homeAssistantStatus(data.assistantStatus, phase);
   const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
   const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
   // Questions and a proposal wait here; while the assistant works, the status row names the review.
@@ -50,11 +53,11 @@ export default async function HomePage() {
     posting: postingRowWarning(job, now, data.timeZone),
   }));
 
-  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0 || reviewWaiting;
+  const busy = headline.status.state === "working" || data.pendingRequests > 0 || reviewWaiting;
 
   return <>
     <RefreshWhenStale renderedAt={now.getTime()} />
-    <TaskRefresh active={busy || data.assistantStatus.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
+    <TaskRefresh active={busy || headline.status.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
     <header className="page-head">
       <div><div className="overline">{longDate}</div><h1>{greeting}, {data.workspace.ownerName}</h1></div>
       <Link href="/settings" className="icon-btn raised" aria-label="Settings"><SlidersHorizontal aria-hidden /></Link>
@@ -69,7 +72,7 @@ export default async function HomePage() {
       </div>
     </section>
 
-    <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
+    <AssistantStatusRow {...headline} variant="home" />
 
     <NeedsYou prompts={data.applyPrompts.map(({ job, company, openedAt }) => ({ jobId: job.id, title: job.title, company: company.name, openedAt: openedAt.toISOString() }))} otherCount={otherNeeds}>
       {reviewNeedsYou && <ReviewLinkRow view={reviewNeedsYou} assistantLabel={data.workspace.assistantLabel} timeZone={data.timeZone} context="home" />}

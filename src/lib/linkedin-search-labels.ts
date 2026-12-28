@@ -23,6 +23,22 @@ export function firstPassCoverageName(backfill: unknown) {
   return days === 1 ? "Initial search, past day" : `Initial search, past ${days} days`;
 }
 
+function dailyWindow(value: unknown) {
+  const fresh = record(value);
+  const lookback = fresh?.lookback_seconds_at_start;
+  const started = typeof fresh?.scan_started_at === "string" ? new Date(fresh.scan_started_at) : null;
+  const days = typeof lookback === "number" ? linkedinLookbackDays(lookback) : 1;
+  // A read never looks back more than 30 days, so a larger stored number is read as that
+  // limit, as the day count is; a start the calendar cannot show falls back to the plain line.
+  const since = started && typeof lookback === "number" ? new Date(started.getTime() - Math.min(lookback, LINKEDIN_CATCH_UP_MAX_SECONDS) * 1_000) : null;
+  return days <= 1 || !since || Number.isNaN(since.getTime()) ? null : { days, since };
+}
+
+export function dailyCoverageName(fresh: unknown) {
+  const window = dailyWindow(fresh);
+  return window ? `Past ${window.days} days` : "Past day";
+}
+
 /**
  * Which days a search's LinkedIn read covered, in the app's own words: the first
  * read looks back as many days as the installation sets (14 unless it says
@@ -36,15 +52,9 @@ export function linkedinReadLabel(result: Record<string, unknown> | null | undef
     return days === 1 ? "LinkedIn initial search: past day." : `LinkedIn initial search: past ${days} days.`;
   }
   if (coverage?.phase !== "daily_1d") return null;
-  const fresh = record(coverage.fresh);
-  const lookback = fresh?.lookback_seconds_at_start;
-  const started = typeof fresh?.scan_started_at === "string" ? new Date(fresh.scan_started_at) : null;
-  const days = typeof lookback === "number" ? linkedinLookbackDays(lookback) : 1;
-  // A read never looks back more than 30 days, so a larger stored number is read as that
-  // limit, as the day count is; a start the calendar cannot show falls back to the plain line.
-  const since = started && typeof lookback === "number" ? new Date(started.getTime() - Math.min(lookback, LINKEDIN_CATCH_UP_MAX_SECONDS) * 1_000) : null;
-  if (days <= 1 || !since || Number.isNaN(since.getTime())) return "LinkedIn daily search: past day.";
-  return `LinkedIn search: past ${days} days, since ${formatShortDate(since, timeZone)}.`;
+  const window = dailyWindow(coverage.fresh);
+  if (!window) return "LinkedIn daily search: past day.";
+  return `LinkedIn search: past ${window.days} days, since ${formatShortDate(window.since, timeZone)}.`;
 }
 
 const REST_CAUSES: Record<string, string> = {
@@ -62,6 +72,7 @@ export function linkedinSkippedLabel(linkedinSkipped: unknown, detail?: unknown,
   if (linkedinSkipped === "signed_out") return "LinkedIn skipped: signed out. Sign in again in Settings → Search.";
   if (linkedinSkipped === "not_connected") return "LinkedIn skipped: not connected.";
   if (linkedinSkipped === "daily_done") return "LinkedIn skipped: today's reading is done.";
+  if (linkedinSkipped === "profile_saving") return "LinkedIn skipped: the browser is saving your sign-in.";
   if (linkedinSkipped === "busy") return "LinkedIn skipped: a LinkedIn reading is already running.";
   if (linkedinSkipped === "outside_hours") return "LinkedIn skipped: outside its reading hours.";
   if (linkedinSkipped === "month_spent") return "LinkedIn skipped: this month's LinkedIn budget is used up.";

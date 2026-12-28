@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activityOffersResume,
+  homeAssistantStatus,
   computeAssistantStatus,
   getMostRecentElapsedDueOccurrence,
   getNextScheduledSearch,
@@ -41,6 +42,22 @@ function baseInput(overrides: Partial<AssistantStatusInput> = {}): AssistantStat
 }
 
 describe("assistant status derivation", () => {
+  it("shows every LinkedIn sign-in phase on Home through a pause and keeps Resume in Activity", () => {
+    const paused = computeAssistantStatus(baseInput({
+      workerPauses: [{ workerId: "codex-main", executor: "codex", reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") }],
+    }));
+    expect(paused).toMatchObject({ state: "paused", resumable: true });
+    for (const [phase, title] of [
+      ["opening", "Opening LinkedIn sign-in"], ["ready", "Orbit is waiting for your LinkedIn sign-in"], ["finishing", "Finishing LinkedIn sign-in"],
+    ] as const) {
+      expect(homeAssistantStatus(paused, phase)).toMatchObject({
+        status: { state: "working", title, meta: "Settings → Search" }, href: "/settings?tab=search#linkedin",
+      });
+    }
+    expect(homeAssistantStatus(paused, null)).toEqual({ status: paused, href: "/activity" });
+    expect(homeAssistantStatus(paused, "signed_out").status.state).toBe("paused");
+  });
+
   it("reports ready with last successful search and next scheduled search", () => {
     const status = computeAssistantStatus(baseInput());
     expect(status).toMatchObject({

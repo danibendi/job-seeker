@@ -25,6 +25,20 @@ export type AssistantStatus = {
   resumable: boolean;
 };
 
+/** Signing in can still proceed while the assistant is paused. Activity keeps its Resume action. */
+export function homeAssistantStatus(status: AssistantStatus, phase: "opening" | "ready" | "finishing" | "signed_out" | null) {
+  if (!phase || phase === "signed_out") return { status, href: "/activity" };
+  const title = {
+    opening: "Opening LinkedIn sign-in",
+    ready: workingHeadline(status.assistantLabel, "linkedin_signin"),
+    finishing: "Finishing LinkedIn sign-in",
+  }[phase];
+  return {
+    status: { ...status, state: "working", tone: "brand", title, meta: "Settings → Search" } satisfies AssistantStatus,
+    href: "/settings?tab=search#linkedin",
+  };
+}
+
 export type ScheduledOccurrenceInfo = {
   localDate: string;
   occurrenceKey: string;

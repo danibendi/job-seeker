@@ -6,7 +6,7 @@ import { getDb, hasDatabase } from "@/db";
 import { activityLog, agentTasks, agentWorkerContacts, linkedinConnection, linkedinSearchPages } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
-import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
+import { endLinkedinSignin, eraseExpiredSigninLink, lockLinkedinConnection, readLinkedinConnection, signinWindowSeconds } from "@/lib/linkedin-connection-store";
 import { linkedinCardState, linkedinSigninMode, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -150,9 +150,10 @@ export async function cancelLinkedinSignin(taskId: string, now = new Date()) {
   });
 }
 
-/** Home's Needs you row: LinkedIn is a search source and signed the owner out. */
-export async function getLinkedinSignInNeeded() {
-  if (!hasDatabase()) return false;
-  const execution = await getAgentExecutionSettings();
-  return linkedinSignInNeeded(getDb(), execution.searchSources);
+/** Only Settings gets the live URL. Home needs the phase and a shortcut to Settings. */
+export async function getHomeLinkedinPhase() {
+  const state = (await getLinkedinCard())?.state;
+  if (state?.kind === "window_closed" && state.settling) return "finishing";
+  if (state?.kind === "opening" || state?.kind === "ready" || state?.kind === "signed_out") return state.kind;
+  return null;
 }

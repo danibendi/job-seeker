@@ -11,7 +11,7 @@ import { assignableExecutors, selectableExecutors, supportedExecutor, type Worke
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
 import { linkedinContinuesLater } from "@/lib/linkedin-continuation";
-import { firstPassCoverageName, linkedinReadLabel, linkedinReadingLine, linkedinSkippedNote, type LinkedinReadingSummary } from "@/lib/linkedin-search-labels";
+import { dailyCoverageName, firstPassCoverageName, linkedinReadLabel, linkedinReadingLine, linkedinSkippedNote, type LinkedinReadingSummary } from "@/lib/linkedin-search-labels";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -37,7 +37,7 @@ function coverageSummary(task: AgentTaskRecord) {
   if (!coverage || coverage.complete !== false) return [];
   // An early look this task took for new roles is part of what it read, and of what it left.
   if (coverage.phase === "bootstrap_30d") return [trackCoverage(firstPassCoverageName(coverage.backfill), coverage.backfill), trackCoverage("New roles", coverage.fresh)].filter((line): line is string => Boolean(line));
-  if (coverage.phase === "daily_1d") return [trackCoverage("Past day", coverage.fresh)].filter((line): line is string => Boolean(line));
+  if (coverage.phase === "daily_1d") return [trackCoverage(dailyCoverageName(coverage.fresh), coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
 }
 
