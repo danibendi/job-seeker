@@ -3,28 +3,42 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Search } from "lucide-react";
+import { AppBar } from "@/components/app-bar";
+import { ReviewError } from "@/components/search-review/review-form";
 import { queueSearchNow } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 import { Button } from "@/components/ui/button";
 
-/** `running` says a worker has started the queued search, so the label does not read "queued" beside a running row. */
-export function SearchNow({ queued, running = false, className = "btn-secondary btn-sm" }: { queued: boolean; running?: boolean; className?: string }) {
+/**
+ * An app bar with the app's one Search now in it. Its error opens the page below, so the sticky bar keeps its height
+ * and title (DEV-192). `running` says a worker has started the queued search, so the label does not read "queued"
+ * beside a running row.
+ */
+export function SearchNowAppBar({ title, back, queued, running }: { title: string; back: string; queued: boolean; running: boolean }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const router = useRouter();
-  if (queued) return <span className="pill brand"><Check aria-hidden />{running ? "Search running" : "Search queued"}</span>;
+  // A search queued meanwhile, here or elsewhere, settles an earlier refusal.
+  if (queued && error) setError("");
+  const start = async () => {
+    setError("");
+    setPending(true);
+    // A tap on this button submits no form, so the page would often keep its old text (DEV-140).
+    wakeAfterSubmit();
+    try {
+      const result = await queueSearchNow();
+      if (result.ok) router.refresh();
+      else setError(result.error);
+    } catch {
+      setError("Could not queue a search. Please retry.");
+    } finally {
+      setPending(false);
+    }
+  };
   return <>
-    <Button className={className} type="button" disabled={pending} onClick={async () => {
-      setError("");
-      setPending(true);
-      try {
-        await queueSearchNow();
-        router.refresh();
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Could not queue a search");
-      } finally {
-        setPending(false);
-      }
-    }}><Search aria-hidden />{pending ? "Queueing…" : "Search now"}</Button>
-    {error && <span className="error tiny" role="alert">{error}</span>}
+    <AppBar title={title} back={back} actions={queued
+      ? <span className="pill brand"><Check aria-hidden />{running ? "Search running" : "Search queued"}</span>
+      : <Button className="btn-secondary btn-sm" type="button" disabled={pending} onClick={start}><Search aria-hidden />{pending ? "Queueing…" : "Search now"}</Button>} />
+    <ReviewError error={error} />
   </>;
 }

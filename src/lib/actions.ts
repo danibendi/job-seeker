@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import { isOpenAccess } from "@/lib/open-access";
+import { CANCELLED_IN_APP, DISMISSED_REVIEW } from "@/lib/owner-cancel";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db";
@@ -21,7 +22,6 @@ import {
   jobs,
   jobPostingOpens,
   jobStatusHistory,
-  notificationPreferences,
   rejections,
   requests,
   searchReviews,
@@ -36,7 +36,7 @@ import {
 } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, enqueueCvTailoringTask, enqueueQuestionTask, enqueueSearchTask, getAgentExecutionSettings, legacyRequestTask, resumeAfterUsageLimit, resumeAgentWorker, retryAgentTask, updateAgentExecutionSettings } from "@/lib/agent-tasks";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
-import { assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch, selectableExecutors } from "@/lib/executor-options";
+import { SearchRefusedError, assertSearchExecutorSources, assignableExecutors, directApiCanRunSearch, selectableExecutors } from "@/lib/executor-options";
 import { schedulePostingRecheck } from "@/lib/posting-checks";
 import { isPostingMoved } from "@/lib/posting-status";
 import { cancelLinkedinSignin, LinkedinSigninUnavailable, startLinkedinSignin } from "@/lib/linkedin-connection";
@@ -52,6 +52,8 @@ import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-stor
 import { settingsFromRow } from "@/lib/data";
 import { LIMITS, SCHEDULE_FREQUENCIES, WEEKDAYS, WORK_MODES, cutText, generalSettingsMessage, normalizeLocations, normalizeRemote, uniqueTokens, type SearchSettingsValues } from "@/lib/settings";
 import { isValidTimeZone } from "@/lib/time";
+import type { StoredPreferences } from "@/lib/notification-actions";
+import { storedReport, writePreferences } from "@/lib/notifications";
 import { applySearchReviewInTransaction, currentGeneralSettings, emitOwnerEvent, lockSearchReviewRow as lockReview, lockSettingsWriters, persistSettings, saveMaxJobsInTransaction, saveScheduleInTransaction, undoSearchReviewInTransaction } from "@/lib/settings-writer";
 import { REVIEW_LIMITS, ReviewValidationError, isActiveReviewStatus, parseReviewAnswers, storableOwnerText } from "@/lib/search-review";
 import { runReviewAction, type ReviewActionResult } from "@/lib/search-review-action";
@@ -706,7 +708,8 @@ export async function recordRejection(form: FormData) {
   revalidatePath("/insights");
 }
 
-export async function updateNotificationPreferences(form: FormData) {
+/** Returns what it stored, so the form that sent it knows its save went through and when, without waiting for the page to be read again. */
+export async function updateNotificationPreferences(form: FormData): Promise<StoredPreferences> {
   await requireAgentControlSession();
   const minimumFitScore = boundedInt(form, "minimumFitScore", 0, 100);
   const interviewReminderHours = boundedInt(form, "interviewReminderHours", 1, 168);
@@ -723,13 +726,14 @@ export async function updateNotificationPreferences(form: FormData) {
     automationFailures: on("automationFailures"),
     minimumFitScore,
     interviewReminderHours,
-    updatedAt: new Date(),
   };
-  await getDb().transaction(async (tx) => {
-    await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, ...values }).onConflictDoUpdate({ target: notificationPreferences.id, set: values });
-    await emitOwnerEvent(tx, "notification_preferences_updated", { ...values, updatedAt: undefined }, "Updated notification preferences.");
+  const row = await getDb().transaction(async (tx) => {
+    const written = await writePreferences(tx, values);
+    await emitOwnerEvent(tx, "notification_preferences_updated", values, "Updated notification preferences.");
+    return written;
   });
   revalidatePath("/settings");
+  return storedReport(row);
 }
 
 export async function saveGeneralSettings(form: FormData) {
@@ -742,7 +746,7 @@ export async function saveGeneralSettings(form: FormData) {
   await getDb().transaction(async (tx) => {
     const before = await currentGeneralSettings(tx);
     const now = new Date();
-    await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, timeZone, updatedAt: now }).onConflictDoUpdate({ target: notificationPreferences.id, set: { timeZone, updatedAt: now } });
+    await writePreferences(tx, { timeZone });
     await tx.update(workspaces).set({ timeZone, updatedAt: now }).where(eq(workspaces.id, WORKSPACE_ID));
     await persistSettings(tx, { followUpDays }, { applicationsTarget, conversationsTarget }, generalSettingsMessage(before, { timeZone, followUpDays, applicationsTarget, conversationsTarget }));
   });
@@ -768,8 +772,7 @@ export async function saveWorkspaceProfile(form: FormData) {
     }
     await tx.insert(workspaces).values({ id: WORKSPACE_ID, ...values, onboardingCompletedAt: now, updatedAt: now })
       .onConflictDoUpdate({ target: workspaces.id, set: { ...values, onboardingCompletedAt: now, updatedAt: now } });
-    await tx.insert(notificationPreferences).values({ id: WORKSPACE_ID, timeZone: values.timeZone, updatedAt: now })
-      .onConflictDoUpdate({ target: notificationPreferences.id, set: { timeZone: values.timeZone, updatedAt: now } });
+    await writePreferences(tx, { timeZone: values.timeZone });
     await emitOwnerEvent(tx, "workspace_updated", { candidate_id: values.candidateId, locale: values.locale, time_zone: values.timeZone }, "Updated workspace identity.");
   });
   revalidatePath("/", "layout");
@@ -882,12 +885,19 @@ export async function saveScheduleSettings(form: FormData) {
   revalidateSettings();
 }
 
-export async function queueSearchNow() {
+/** Returns a refusal instead of throwing it: production builds replace the text of a thrown error. */
+export async function queueSearchNow(): Promise<{ ok: true } | { ok: false; error: string }> {
   await requireAgentControlSession();
-  const result = await enqueueSearchTask({ purpose: "search_now" });
+  let result: Awaited<ReturnType<typeof enqueueSearchTask>>;
+  try {
+    result = await enqueueSearchTask({ purpose: "search_now" });
+  } catch (error) {
+    if (error instanceof SearchRefusedError) return { ok: false, error: error.message };
+    throw error;
+  }
   if (result.created) schedulePostingRecheck(result.task.id);
   revalidatePath("/"); revalidatePath("/activity"); revalidatePath("/settings"); revalidatePath("/operator");
-  return result.created ? "queued" as const : "already_queued" as const;
+  return { ok: true };
 }
 
 export async function saveAgentExecution(form: FormData) {
@@ -917,7 +927,7 @@ export async function controlAgentTask(form: FormData) {
   await requireAgentControlSession();
   const id = required(form, "taskId");
   const operation = required(form, "operation");
-  if (operation === "cancel") await cancelAgentTask(id, "Cancelled from Job Seeker");
+  if (operation === "cancel") await cancelAgentTask(id, CANCELLED_IN_APP);
   else if (operation === "retry") await retryAgentTask(id);
   else if (operation === "assign") {
     const executor = required(form, "executor");
@@ -1234,7 +1244,7 @@ export async function dismissSearchReview(form: FormData): Promise<SearchReviewA
       const tasks = await lockReviewTasks(tx, id);
       const review = await lockReview(tx, id);
       if (!isActiveReviewStatus(review.status)) throw new ReviewValidationError("This review is already closed");
-      for (const task of tasks) if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, "Search review dismissed", undefined, tx);
+      for (const task of tasks) if (["queued", "running", "waiting_for_user"].includes(task.status)) await cancelAgentTask(task.id, DISMISSED_REVIEW, undefined, tx);
       await tx.update(searchReviews).set({ status: "dismissed", closedAt: new Date(), updatedAt: new Date() }).where(eq(searchReviews.id, id));
       await emitOwnerEvent(tx, "search_review_dismissed", { review_id: id }, "Dismissed a search review.");
     });

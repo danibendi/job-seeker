@@ -25,6 +25,9 @@ async function seed() {
             ${parent.created_at}::timestamptz - make_interval(hours => ${hour}), ${parent.created_at}::timestamptz - make_interval(hours => ${hour}),
             ${parent.created_at}::timestamptz - make_interval(hours => ${hour}), ${sql.json({ summary: "Synthetic older task for the browser check." })})`;
       }
+      await tx`insert into agent_tasks (kind, executor, status, dedupe_key, attempt_count, last_error, completed_at, created_at, updated_at)
+        values ('search', 'api', 'failed', 'browser-navigation:failed-search', 1, 'Synthetic search failure for the browser check.',
+          ${parent.created_at}::timestamptz - interval '1 day', ${parent.created_at}::timestamptz - interval '1 day', ${parent.created_at}::timestamptz - interval '1 day')`;
       const [held] = await tx`insert into agent_tasks (kind, executor, status, dedupe_key, parent_task_id)
         values ('linkedin_evaluate', 'codex', 'queued', 'browser-navigation:held', ${parent.id}) returning id`;
       await tx`insert into agent_worker_pauses (worker_id, executor, reason, task_id)

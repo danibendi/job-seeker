@@ -12,6 +12,8 @@ export type SearchRowTask = {
   status: string;
   createdAt: Date;
   leaseExpiresAt: Date | null;
+  /** When a worker last took it. */
+  startedAt?: Date | null;
   result: Record<string, unknown> | null;
 };
 
@@ -39,14 +41,31 @@ function rolesChecked(count: number) {
   return `${count} ${count === 1 ? "role" : "roles"} checked`;
 }
 
+const MINUTE_MS = 60_000;
+
+/** How long this person's searches take: the middle one of the latest finished runs, in minutes, or null with fewer than three to go by. */
+export function usualSearchMinutes(searches: ReadonlyArray<{ status: string; startedAt: Date | null; completedAt: Date | null }>) {
+  const runs = searches
+    .flatMap(({ status, startedAt, completedAt }) => status === "succeeded" && startedAt && completedAt && completedAt > startedAt ? [completedAt.getTime() - startedAt.getTime()] : [])
+    .slice(0, 5)
+    .sort((left, right) => left - right);
+  return runs.length < 3 ? null : Math.max(1, Math.round(runs[Math.floor(runs.length / 2)] / MINUTE_MS));
+}
+
+/** "Searching · 3 min, usually about 5": how long it has run and what is normal, since a search reports nothing while it runs. */
+function runningLabel(startedAt: Date | null | undefined, usualMinutes: number | null, now: Date) {
+  const minutes = startedAt ? Math.floor((now.getTime() - startedAt.getTime()) / MINUTE_MS) : 0;
+  const parts = [minutes >= 1 ? `${minutes} min` : null, usualMinutes ? `usually about ${usualMinutes}${minutes >= 1 ? "" : " min"}` : null].filter(Boolean);
+  return parts.length ? `Searching · ${parts.join(", ")}` : "Searching";
+}
+
 /**
  * One search in the job seeker's words: no worker names, attempts or log text.
- * `waitReason` is the assistant-wide reason (for example "Orbit is paused"),
- * given only when the whole assistant is paused or offline, so a queued search
- * says why it has not started. "Checking roles · 6 of 14" counts finished
+ * `waitReason` is what a queued search waits for (for example "Orbit is paused",
+ * see taskWaitReason). "Checking roles · 6 of 14" counts finished
  * checks, failed ones included, as progress.
  */
-export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date()): SearchOutcome {
+export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date(), usualMinutes: number | null = null): SearchOutcome {
   if (task.status === "succeeded") {
     if (evaluations.active > 0) {
       return { kind: "checking", tone: "brand", label: `Checking roles · ${evaluations.total - evaluations.active} of ${evaluations.total}` };
@@ -63,7 +82,7 @@ export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts
   if (task.status === "failed") return { kind: "failed", tone: "bad", label: "Didn’t finish" };
   if (task.status === "cancelled") return { kind: "cancelled", tone: "neutral", label: "Cancelled" };
   if (task.status === "waiting_for_user") return { kind: "hold", tone: "warn", label: "On hold" };
-  if (task.status === "running" && !isInterruptedTask(task, now)) return { kind: "running", tone: "brand", label: "Searching" };
+  if (task.status === "running" && !isInterruptedTask(task, now)) return { kind: "running", tone: "brand", label: runningLabel(task.startedAt, usualMinutes, now) };
   // Queued, or running on a worker that stopped: it starts again when a worker can take it.
   return { kind: "waiting", tone: "neutral", label: waitReason ? `Waiting · ${waitReason}` : "Waiting" };
 }

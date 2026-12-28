@@ -21,12 +21,22 @@ export function pipelineViewFromSearch(params: { get(name: string): string | nul
   return { stage, min, view: params.get("view") === "board" ? "board" : "list" };
 }
 
-/** The query string (without `?`) that pipelineViewFromSearch reads back as the same view. */
-export function pipelineSearch({ stage, min, view }: PipelineView) {
+/** The text in Pipeline's search box, as its address records it. */
+export function pipelineQueryFromSearch(params: { get(name: string): string | null }) {
+  return params.get("q") ?? "";
+}
+
+/**
+ * The query string (without `?`) that pipelineViewFromSearch reads back as the same view, and
+ * pipelineQueryFromSearch as the same search text: Back from a role returns to the list she had
+ * narrowed down. An empty or blank search is left out.
+ */
+export function pipelineSearch({ stage, min, view }: PipelineView, query = "") {
   const params = new URLSearchParams();
   if (stage !== "active") params.set("stage", stage);
   // On To review a missing `min` means the search's minimum, so Any (0) has to be written out.
   if (min > 0 || stage === "sourced") params.set("min", String(min));
   if (view === "board") params.set("view", "board");
+  if (query.trim()) params.set("q", query);
   return params.toString();
 }

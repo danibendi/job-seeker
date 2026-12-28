@@ -75,10 +75,17 @@ export function searchExecutorSourcesRefusal(executor: string, sources: readonly
   return null;
 }
 
+/** Where search sources are switched on, and where LinkedIn is connected. Messages link these words to the screen (PlaceText). */
+export const SETUP_PLACE = "Operator → Setup";
+export const LINKEDIN_PLACE = "Settings → Search";
+
+/** Why a search cannot be queued, in words meant for the person who asked for it. */
+export class SearchRefusedError extends Error {}
+
 /** Refuses a search configuration the direct model API cannot run, in Operator → Setup and when a search is queued. */
 export function assertSearchExecutorSources(executor: string, sources: readonly string[]) {
   const refusal = searchExecutorSourcesRefusal(executor, sources);
-  if (refusal) throw new Error(refusal);
+  if (refusal) throw new SearchRefusedError(refusal);
 }
 
 /**

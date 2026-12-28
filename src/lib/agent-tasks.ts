@@ -39,6 +39,7 @@ import {
   type SearchExecutionSnapshot,
 } from "@/lib/agent-task-contract";
 import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
+import { CANCELLED_BY_ASSISTANT } from "@/lib/owner-cancel";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
 import { linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
@@ -60,7 +61,7 @@ import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } fro
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
-import { assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
+import { SETUP_PLACE, SearchRefusedError, assertSearchExecutorSources, searchExecutorSourcesRefusal, supportedExecutor } from "@/lib/executor-options";
 
 type Database = ReturnType<typeof getDb>;
 export type AgentTaskTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -309,10 +310,10 @@ export async function enqueueSearchTask(input: SearchTaskInput, tx?: AgentTaskTr
   });
 }
 
-const NO_SEARCH_SOURCE = "Enable at least one search source before starting a search";
+const NO_SEARCH_SOURCE = `Enable at least one search source in ${SETUP_PLACE} first`;
 
 export function assertSearchSourcesConfigured(sources: readonly string[]) {
-  if (!sources.length) throw new Error(NO_SEARCH_SOURCE);
+  if (!sources.length) throw new SearchRefusedError(NO_SEARCH_SOURCE);
 }
 
 /**
@@ -737,7 +738,8 @@ function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint 
   return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
-function requestResponse(result: AgentTaskResult) {
+/** What a finished task answered, in the text its request shows as the answer. */
+export function requestResponse(result: AgentTaskResult) {
   for (const key of ["responseMd", "summaryMd", "response", "summary"] as const) {
     if (typeof result[key] === "string" && result[key].trim()) return result[key];
   }
@@ -796,7 +798,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
     if (current.kind === "linkedin_signin") {
       const connection = await readLinkedinConnection(store);
       if (connection?.signinTaskId !== current.id || connection.signinOutcome === null) {
-        return { task: await failAgentTask(taskId, grant, "The worker finished without reporting the LinkedIn sign-in.", { retryable: false, now }, store), replayed: false };
+        const task = await failAgentTask(taskId, grant, "The worker finished without reporting the LinkedIn sign-in.", { retryable: false, now }, store);
+        await assertLeaseStillLive(store, current);
+        return { task, replayed: false };
       }
     }
     if (current.kind === "search_review") await assertSearchReviewTaskDelivered(current, store);
@@ -1217,7 +1221,7 @@ export async function resumeAfterUsageLimit(now = new Date(), tx?: AgentTaskTran
   });
 }
 
-export async function cancelAgentTask(taskId: string, reason = "Cancelled", now = new Date(), tx?: AgentTaskTransaction) {
+export async function cancelAgentTask(taskId: string, reason = CANCELLED_BY_ASSISTANT, now = new Date(), tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const [before] = await store.select({ id: agentTasks.id, kind: agentTasks.kind, status: agentTasks.status, startedAt: agentTasks.startedAt, leaseExpiresAt: agentTasks.leaseExpiresAt })
       .from(agentTasks).where(eq(agentTasks.id, taskId)).limit(1).for("update");
@@ -1228,6 +1232,8 @@ export async function cancelAgentTask(taskId: string, reason = "Cancelled", now 
     if (before) await cancelSigninCleanup(store, before, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("failed"), errorMd: requestErrorUnlessSaved(reason), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
     await emitTaskEvent(store, "owner", "agent_task_cancelled", { task_id: updated.id, reason }, `Cancelled ${updated.kind.replaceAll("_", " ")} task.`);
+    // The job seeker's timeline leaves out task bookkeeping, but it says a search was queued, so it also says it was stopped.
+    if (updated.kind === "search") await store.insert(activityLog).values({ actor: "owner", type: "search_cancelled", payload: { task_id: updated.id }, message: "Cancelled a job search." });
     return publicTask(updated);
   });
 }

@@ -4,6 +4,7 @@ import { Markdown } from "@/components/markdown";
 import { answerEntryId } from "@/lib/answer-link";
 import { roleQuestionStatusLabel, type AssistantStatus } from "@/lib/assistant-status";
 import { formatShortDate } from "@/lib/format";
+import { cancelledByOwner } from "@/lib/owner-cancel";
 
 type Request = { id: string; text: string; status: "open" | "in_progress" | "answered" | "failed" | "dismissed"; responseMd: string | null; errorMd: string | null; createdAt: Date; answeredAt: Date | null };
 
@@ -12,11 +13,13 @@ export function QaList({
   limit = 6,
   assistantStatus,
   interruptedRequestIds = [],
+  requestWaitReasons,
 }: {
   requests: Request[];
   limit?: number;
   assistantStatus?: AssistantStatus;
   interruptedRequestIds?: readonly string[];
+  requestWaitReasons?: Readonly<Record<string, string>>;
 }) {
   // Mounted even with no questions, so an answer link to one that is gone still loses its parameter.
   if (!requests.length) return <AnswerFocus />;
@@ -24,7 +27,9 @@ export function QaList({
   // Older questions are on the page but hidden, so an answer's notification can still show the one it names.
   return <div className="qa">{requests.map((request, index) => {
     const statusText = assistantStatus
-      ? roleQuestionStatusLabel(request, assistantStatus, interrupted)
+      ? roleQuestionStatusLabel(request, assistantStatus, interrupted, requestWaitReasons)
+      : cancelledByOwner(request)
+        ? "Cancelled by you"
       : request.status === "failed"
         ? `Failed · ${request.errorMd ?? "no details"}`
         : request.status === "dismissed"

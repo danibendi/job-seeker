@@ -9,7 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const url = process.env.JOB_SEEKER_TEST_DATABASE_URL;
 const enabled = Boolean(url) && process.env.JOB_SEEKER_DISPOSABLE_DATABASE === "true";
@@ -35,11 +35,14 @@ describe.skipIf(!enabled)("posting check candidates on PostgreSQL", () => {
     companyId = company.id;
   });
 
+  // Each case starts without the roles of the one before: a role checked "today" is due again once the
+  // workspace's day changes, so roles left over would be fetched by a later case in a run that crosses midnight.
+  afterEach(async () => {
+    if (companyId) await db.getDb().delete(schema.jobs).where(eq(schema.jobs.companyId, companyId));
+  });
+
   afterAll(async () => {
-    if (companyId) {
-      await db.getDb().delete(schema.jobs).where(eq(schema.jobs.companyId, companyId));
-      await db.getDb().delete(schema.companies).where(eq(schema.companies.id, companyId));
-    }
+    if (companyId) await db.getDb().delete(schema.companies).where(eq(schema.companies.id, companyId));
     if (savedUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = savedUrl;
   });
@@ -70,5 +73,19 @@ describe.skipIf(!enabled)("posting check candidates on PostgreSQL", () => {
     expect(fetched.filter((fetchedUrl) => fetchedUrl.includes(tag))).toEqual([publicUrl]);
     expect(mine.find((row) => row.id === due.id)?.checkedAt).not.toBeNull();
     expect(mine.filter((row) => row.id !== due.id && (row.checkedAt !== null || row.status !== "sourced"))).toEqual([]);
+  }, 60_000);
+
+  it("moves a LinkedIn role not seen open for 30 days without fetching it", async () => {
+    const [old] = await db.getDb().insert(schema.jobs).values({
+      companyId, title: "Role aged", url: `https://www.linkedin.com/jobs/view/${tag}-aged`, source: " LinkedIn ", status: "sourced" as const,
+      dedupeKey: `candidate-check-${tag}-aged`, discoveredAt: new Date(Date.now() - 40 * 86_400_000),
+    }).returning({ id: schema.jobs.id });
+
+    const fetched: string[] = [];
+    await checks.recheckSavedPostings({ check: async ({ url: fetchedUrl }) => { fetched.push(fetchedUrl); return "unknown"; } });
+
+    const [row] = await db.getDb().select({ status: schema.jobs.status, reason: schema.jobs.postingMovedReason, checkedAt: schema.jobs.postingCheckedAt }).from(schema.jobs).where(eq(schema.jobs.id, old.id));
+    expect(fetched.filter((fetchedUrl) => fetchedUrl.includes(tag))).toEqual([]);
+    expect(row).toMatchObject({ status: "archived", reason: "not_seen_open", checkedAt: null });
   }, 60_000);
 });

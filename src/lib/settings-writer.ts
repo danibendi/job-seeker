@@ -79,11 +79,11 @@ export async function saveScheduleInTransaction(tx: SettingsTx, input: { enabled
   await persistSettings(tx, { schedule, tailorCvSuggestions: input.tailorCvSuggestions }, undefined, "Updated the search schedule.");
 }
 
-/** Operator → Setup: the public-role limit is stored with the schedule; only the limit changes here. */
+/** Operator → Setup: the limit on roles saved per search is stored with the schedule; only the limit changes here. */
 export async function saveMaxJobsInTransaction(tx: SettingsTx, maxJobs: number) {
   await lockSettingsWriters(tx);
   const { schedule } = await lockSearchSettings(tx);
-  if (schedule.maxJobs !== maxJobs) await persistSettings(tx, { schedule: { ...schedule, maxJobs } }, undefined, "Updated the public roles saved per search.");
+  if (schedule.maxJobs !== maxJobs) await persistSettings(tx, { schedule: { ...schedule, maxJobs } }, undefined, "Updated the limit on roles saved per search.");
 }
 
 export async function lockSearchReviewRow(tx: SettingsTx, id: string) {

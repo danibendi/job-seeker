@@ -100,7 +100,7 @@ export default async function InterviewPage({ params }: { params: Promise<{ id: 
       <div className="section-head"><h2>Ask assistant</h2></div>
       <div className="card card-pad stack" style={{ gap: 12 }}>
         <AskAssistant jobId={job.id} suggestions={suggestions} placeholder="Ask something specific about this interview" />
-        <QaList requests={data.requests.filter((request) => request.purpose !== CV_TAILORING_PURPOSE)} limit={4} assistantStatus={data.assistantStatus} interruptedRequestIds={data.interruptedRequestIds} />
+        <QaList requests={data.requests.filter((request) => request.purpose !== CV_TAILORING_PURPOSE)} limit={4} assistantStatus={data.assistantStatus} interruptedRequestIds={data.interruptedRequestIds} requestWaitReasons={data.requestWaitReasons} />
       </div>
     </section>
 

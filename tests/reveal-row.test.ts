@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { JUST_ADDED_CLASS, JUST_ADDED_MS, revealWhenRendered, watchlistRowId, watchlistTabAfterAdd } from '@/components/reveal-row';
+import { JUST_ADDED_CLASS, JUST_ADDED_MS, openedRowScrollDelta, revealWhenRendered, watchlistRowId, watchlistTabAfterAdd } from '@/components/reveal-row';
 
 // After "Add source" the new Watchlist row was often below the visible part of a phone
 // screen, so nothing showed that the save worked (DEV-132).
@@ -97,5 +97,22 @@ describe('showing a Watchlist site just added', () => {
     expect(css).toMatch(/\.disclosure\.just-added \{ animation: just-added 2800ms ease-out; \}/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.disclosure\.just-added \{ animation: none;/);
     expect(JUST_ADDED_MS).toBe(2800);
+  });
+});
+
+// Opening a row near the bottom of a phone screen showed only its first line above the tab bar.
+describe('a Watchlist row opened near the bottom of the screen', () => {
+  const view = { top: 66, bottom: 750 };
+
+  it('stays put while its end is in view', () => {
+    expect(openedRowScrollDelta({ top: 300, bottom: 700 }, view)).toBe(0);
+  });
+
+  it('scrolls just far enough to show its end', () => {
+    expect(openedRowScrollDelta({ top: 690, bottom: 1000 }, view)).toBe(262);
+  });
+
+  it('brings a row taller than the space to just under the app bar', () => {
+    expect(openedRowScrollDelta({ top: 690, bottom: 1500 }, view)).toBe(612);
   });
 });
