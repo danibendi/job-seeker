@@ -4,7 +4,7 @@ import { useState } from "react";
 import { MapPin, Plus, X } from "lucide-react";
 import { saveLocationSettings } from "@/lib/actions";
 import { COUNTRY_OPTIONS, MAJOR_CITIES, countryName } from "@/lib/geography";
-import { LIMITS, WORK_MODES, type OfficeLocation, type RemoteSearchLocation, type RemoteSettings } from "@/lib/settings";
+import { DEFAULT_RADIUS_KM, LIMITS, WORK_MODES, type OfficeLocation, type RemoteSearchLocation, type RemoteSettings } from "@/lib/settings";
 import { SaveForm } from "@/components/save-form";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
@@ -20,7 +20,7 @@ function CountrySelect({ value, onChange, label, id }: { value: string; onChange
 
 export function LocationsForm({ locations: initialLocations, workModes, remote: initialRemote }: Props) {
   const [locations, setLocations] = useState(initialLocations);
-  const [draft, setDraft] = useState<OfficeLocation>({ city: "", country: "", radiusKm: 30 });
+  const [draft, setDraft] = useState<OfficeLocation>({ city: "", country: "", radiusKm: DEFAULT_RADIUS_KM });
   const [customCity, setCustomCity] = useState(false);
   const [remote, setRemote] = useState(initialRemote);
   const [remoteSearchLocations, setRemoteSearchLocations] = useState<RemoteSearchLocation[]>(
@@ -40,7 +40,7 @@ export function LocationsForm({ locations: initialLocations, workModes, remote: 
     if (!canAdd) return;
     const city = draft.city.trim();
     if (!locations.some((item) => item.city.toLowerCase() === city.toLowerCase() && item.country === draft.country)) setLocations([...locations, { ...draft, city }]);
-    setDraft({ city: "", country: "", radiusKm: 30 }); setCustomCity(false);
+    setDraft({ city: "", country: "", radiusKm: DEFAULT_RADIUS_KM }); setCustomCity(false);
   }
   function toggleCountry(code: string) {
     if (!code) return;

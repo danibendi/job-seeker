@@ -24,6 +24,7 @@ import {
   rejections,
   prepBriefs,
   requests,
+  searchReviews,
   searchSettings,
   weeklyTargets,
   type JobStatus,
@@ -36,6 +37,7 @@ import {
   WORKER_OFFLINE_MS,
   type AssistantStatus,
 } from "@/lib/assistant-status";
+import { closedReviewTaskIds, reviewTaskTarget } from "@/lib/search-review";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { APPLY_PROMPT_STATUSES } from "@/lib/review";
@@ -229,6 +231,14 @@ async function loadAssistantStatus(
   });
 
   return { status, lastSuccessfulSearchAt };
+}
+
+/** Whether Activity's status row offers Resume right now: a usage-limit pause is holding the assistant. */
+export async function isAssistantResumable() {
+  if (!hasDatabase()) return false;
+  const [settings, timeZone, workspace] = await Promise.all([getSearchSettings(), getAppTimeZone(), getWorkspace()]);
+  const { status } = await loadAssistantStatus(getDb(), { settings, timeZone, assistantLabel: workspace.assistantLabel, now: new Date() });
+  return status.resumable;
 }
 
 export async function getTodayData() {
@@ -559,7 +569,7 @@ export async function getActivityData(searchLimit: number) {
  * pauses, and the legacy run log of automation runs reported from outside.
  */
 export async function getOperatorData() {
-  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
+  if (!hasDatabase()) return { tasks: [], dismissedRequestIds: [] as string[], closedReviewTaskIds: [] as string[], interruptedTaskIds: [] as string[], runs: [], workerPauses: [], heldExecutors: [], offlineSiblingExecutors: [] as string[], registeredExecutors: [] as string[], timeZone: DEFAULT_TIME_ZONE, assistantStatus: defaultAssistantStatus() };
   const db = getDb();
   const now = new Date();
   const [timeZone, settings, workspace] = await Promise.all([getAppTimeZone(), getSearchSettings(), getWorkspace()]);
@@ -585,6 +595,11 @@ export async function getOperatorData() {
       const dismissedRequests = taskRequestIds.length
         ? await tx.select({ id: requests.id }).from(requests).where(and(inArray(requests.id, taskRequestIds), eq(requests.status, "dismissed")))
         : [];
+      // Review tasks whose review has moved on or was dismissed; their Retry would be refused.
+      const reviewIds = [...new Set(tasks.map((task) => reviewTaskTarget(task)?.reviewId).filter((id): id is string => Boolean(id)))];
+      const reviewStatuses = reviewIds.length
+        ? await tx.select({ id: searchReviews.id, status: searchReviews.status }).from(searchReviews).where(inArray(searchReviews.id, reviewIds))
+        : [];
       const { status: assistantStatus } = await loadAssistantStatus(tx, {
         settings,
         timeZone,
@@ -595,14 +610,15 @@ export async function getOperatorData() {
         workerPauses,
         workerContacts,
       });
-      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), assistantStatus };
+      return { tasks, workerPauses, workerContacts, dismissedRequestIds: dismissedRequests.map((row) => row.id), closedReviewTaskIds: closedReviewTaskIds(tasks, reviewStatuses), assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
-  const { tasks, workerPauses, workerContacts, dismissedRequestIds, assistantStatus } = snapshot;
+  const { tasks, workerPauses, workerContacts, dismissedRequestIds, closedReviewTaskIds: closedReviewTasks, assistantStatus } = snapshot;
   const registry = registeredWorkers();
   return {
     tasks: tasks.map(({ claimTokenHash, ...task }) => { void claimTokenHash; return task; }),
     dismissedRequestIds,
+    closedReviewTaskIds: closedReviewTasks,
     interruptedTaskIds: tasks.filter((task) => isInterruptedTask(task, now)).map((task) => task.id),
     runs,
     workerPauses,
