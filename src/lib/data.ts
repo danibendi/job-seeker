@@ -1,4 +1,5 @@
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
+import { MOVED_TO_CLOSED_DAYS } from "@/lib/posting-status";
 import "server-only";
 import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { getDb, hasDatabase } from "@/db";
@@ -34,12 +35,14 @@ import {
   computeAssistantStatus,
   getMostRecentElapsedDueOccurrence,
   interruptedRequestIdsFor,
+  requestsWithTakenTasks,
   isInterruptedTask,
   taskWaitReason,
   workerSeenSinceQueued,
   type AssistantStatus,
 } from "@/lib/assistant-status";
 import { closedReviewTaskIds, reviewTaskTarget } from "@/lib/search-review";
+import { readSigninCardKind } from "@/lib/linkedin-connection-store";
 import { DEFAULT_SEARCH_SETTINGS, normalizeLocations, normalizeRemote, normalizeSchedule, type SearchSettingsValues } from "@/lib/settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, startOfWeek } from "@/lib/time";
 import { OWNER_CANCEL_REASONS } from "@/lib/owner-cancel";
@@ -129,6 +132,7 @@ async function loadAssistantStatus(
   const readExecution = () => store.select({
     searchExecutor: agentExecutionSettings.searchExecutor,
     evaluationExecutor: agentExecutionSettings.evaluationExecutor,
+    searchSources: agentExecutionSettings.searchSources,
   }).from(agentExecutionSettings).where(eq(agentExecutionSettings.id, WORKSPACE_ID)).limit(1).then((rows) => rows[0]);
   const readContacts = () => options.workerContacts
     ? Promise.resolve(options.workerContacts)
@@ -163,8 +167,8 @@ async function loadAssistantStatus(
     .where(and(inArray(automationRuns.workflow, ["daily_search", "search"]), eq(automationRuns.status, "succeeded")))
     .orderBy(sql`coalesce(${automationRuns.completedAt}, ${automationRuns.startedAt}) desc nulls last`)
     .limit(1);
-  const readQueuedSearch = () => store.select({ id: agentTasks.id }).from(agentTasks)
-    .where(and(eq(agentTasks.kind, "search"), eq(agentTasks.status, "queued"))).limit(1);
+  const readOpenSearches = () => store.select({ status: agentTasks.status, leaseExpiresAt: agentTasks.leaseExpiresAt }).from(agentTasks)
+    .where(and(eq(agentTasks.kind, "search"), inArray(agentTasks.status, ["queued", "running"])));
   const readElapsedOccurrence = () => elapsedDue
     ? store.select({ key: agentScheduleOccurrences.occurrenceKey })
       .from(agentScheduleOccurrences)
@@ -179,7 +183,7 @@ async function loadAssistantStatus(
   let waitingRequests: number;
   let latestTaskSearch: Awaited<ReturnType<typeof readLatestTaskSearch>>;
   let latestLegacySearch: Awaited<ReturnType<typeof readLatestLegacySearch>>;
-  let queuedSearch: Awaited<ReturnType<typeof readQueuedSearch>>;
+  let openSearches: Awaited<ReturnType<typeof readOpenSearches>>;
   let elapsedOccurrence: Awaited<ReturnType<typeof readElapsedOccurrence>>;
 
   if (sequential) {
@@ -190,7 +194,7 @@ async function loadAssistantStatus(
     waitingRequests = await readWaiting();
     latestTaskSearch = await readLatestTaskSearch();
     latestLegacySearch = await readLatestLegacySearch();
-    queuedSearch = await readQueuedSearch();
+    openSearches = await readOpenSearches();
     elapsedOccurrence = await readElapsedOccurrence();
   } else {
     [
@@ -201,7 +205,7 @@ async function loadAssistantStatus(
       waitingRequests,
       latestTaskSearch,
       latestLegacySearch,
-      queuedSearch,
+      openSearches,
       elapsedOccurrence,
     ] = await Promise.all([
       readExecution(),
@@ -211,7 +215,7 @@ async function loadAssistantStatus(
       readWaiting(),
       readLatestTaskSearch(),
       readLatestLegacySearch(),
-      readQueuedSearch(),
+      readOpenSearches(),
       readElapsedOccurrence(),
     ]);
   }
@@ -224,6 +228,9 @@ async function loadAssistantStatus(
   const searchExecutor = supportedExecutor(executionRow?.searchExecutor);
   const evaluationExecutor = supportedExecutor(executionRow?.evaluationExecutor);
 
+  // While a sign-in runs, the status says what its card in Settings shows.
+  const signinCard = runningTasks.some((task) => task.kind === "linkedin_signin") ? await readSigninCardKind(store) : undefined;
+
   const status = computeAssistantStatus({
     assistantLabel,
     timeZone,
@@ -234,8 +241,10 @@ async function loadAssistantStatus(
     workerContacts,
     workerPauses,
     runningTasks,
+    signinCard,
     waitingRequests,
-    searchQueued: queuedSearch.length > 0 || runningTasks.some((task) => task.kind === "search" && isInterruptedTask(task, now)),
+    openSearches,
+    noSearchSource: !executionRow?.searchSources.length,
     lastSuccessfulSearchAt,
     schedule: settings.schedule,
     hasElapsedScheduleOccurrence: elapsedOccurrence.length > 0,
@@ -282,7 +291,7 @@ export async function isAssistantResumable() {
 export async function getTodayData() {
   if (!hasDatabase()) return {
     jobs: [], applyPrompts: [], tailorings: [], interviews: [], followUps: [], failedRequests: [], pendingRequests: 0, recentFailure: null,
-    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0, movedToClosed: 0 }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
+    stats: { applications: 0, target: 0, interviewing: 0, review: 0, hidden: 0, movedToClosed: { posting_closed: 0, not_seen_open: 0 } }, timeZone: DEFAULT_TIME_ZONE, workspace: DEFAULT_WORKSPACE,
     assistantStatus: defaultAssistantStatus(),
   };
   const db = getDb();
@@ -317,7 +326,10 @@ export async function getTodayData() {
       .orderBy(desc(jobPostingOpens.openedAt)).limit(5),
     // Roles a posting check moved in the past 7 days that are still in Closed for it (the rule of isPostingMoved),
     // so the number matches the rows from those 7 days that Pipeline's Closed marks; one brought back or decided since no longer counts.
-    db.select({ count: sql<number>`count(*)::int` }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - 7 * 86_400_000)))),
+    db.select({
+      posting_closed: sql<number>`(count(*) filter (where ${jobs.postingMovedReason} = 'posting_closed'))::int`,
+      not_seen_open: sql<number>`(count(*) filter (where ${jobs.postingMovedReason} = 'not_seen_open'))::int`,
+    }).from(jobs).where(and(eq(jobs.status, "archived"), sql`${jobs.postingMovedReason} is not null`, sql`${jobs.postingMovedAt} >= ${jobs.statusChangedAt}`, gte(jobs.postingMovedAt, new Date(now.getTime() - MOVED_TO_CLOSED_DAYS * 86_400_000)))),
   ]);
   const waitingRequests = pendingRequests[0]?.count ?? 0;
   const { status: assistantStatus } = await loadAssistantStatus(db, {
@@ -345,7 +357,7 @@ export async function getTodayData() {
       interviewing: interviewCount[0]?.count ?? 0,
       review: reviewCount[0]?.count ?? 0,
       hidden: Math.max(0, (totalCount[0]?.count ?? 0) - (reviewCount[0]?.count ?? 0)),
-      movedToClosed: movedToClosed[0]?.count ?? 0,
+      movedToClosed: movedToClosed[0] ?? { posting_closed: 0, not_seen_open: 0 },
     },
   };
 }
@@ -389,7 +401,7 @@ export async function getJobDetail(id: string) {
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(watchedRequests, requestTasks, now);
   const requestWaitReasons = requestWaitReasonsFor(requestTasks, taskWaits({ assistantLabel: assistantStatus.assistantLabel, workerPauses, workerContacts, now }));
-  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: jobRequests, assistantStatus, interruptedRequestIds, requestWaitReasons, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests };
+  return { ...rows[0], history, activity: notes, tailorings, feedback: jobFeedback, interviews: jobInterviews, rejection: rejection[0] ?? null, requests: requestsWithTakenTasks(jobRequests, requestTasks, now), assistantStatus, interruptedRequestIds, requestWaitReasons, workspace, hasCv: (cvCount[0]?.count ?? 0) > 0, tailoringRequests: requestsWithTakenTasks(tailoringRequests, requestTasks, now) };
 }
 
 export async function getInterviewCandidateJobs() {
@@ -427,7 +439,7 @@ export async function getInterviewDetail(id: string) {
   ]);
   const interruptedRequestIds = interruptedRequestIdsFor(interviewRequests, requestTasks, now);
   const requestWaitReasons = requestWaitReasonsFor(requestTasks, taskWaits({ assistantLabel: assistantStatus.assistantLabel, workerPauses, workerContacts, now }));
-  return { ...rows[0], interviewers: people, briefs, requests: interviewRequests, assistantStatus, interruptedRequestIds, requestWaitReasons };
+  return { ...rows[0], interviewers: people, briefs, requests: requestsWithTakenTasks(interviewRequests, requestTasks, now), assistantStatus, interruptedRequestIds, requestWaitReasons };
 }
 
 /** A role's CV: the copy saved with a proposal, for the review and the finished CV. */
@@ -622,12 +634,12 @@ export async function getOperatorData() {
       const workerPauses = await tx.select().from(agentWorkerPauses).orderBy(agentWorkerPauses.pausedAt);
       const workerContacts = await tx.select().from(agentWorkerContacts);
       // Every task running (including interrupted), waiting for the owner, queued
-      // as a search or for a request (Activity links to it), or held by a paused worker stays reachable when newer tasks push it out
+      // as a search or for a request, or a cancelled search (Activity links to these), or held by a paused worker stays reachable when newer tasks push it out
       // of the recent window.
       const listedTaskIds = tasks.map((task) => task.id);
       const pausedTaskIds = workerPauses.map((pause) => pause.taskId).filter((id): id is string => Boolean(id));
       tasks.push(...await tx.select().from(agentTasks).where(and(
-        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.status, "queued"), or(isNotNull(agentTasks.requestId), eq(agentTasks.kind, "search"))), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
+        or(eq(agentTasks.status, "running"), eq(agentTasks.status, "waiting_for_user"), and(eq(agentTasks.kind, "search"), eq(agentTasks.status, "cancelled")), and(eq(agentTasks.status, "queued"), or(isNotNull(agentTasks.requestId), eq(agentTasks.kind, "search"))), pausedTaskIds.length ? inArray(agentTasks.id, pausedTaskIds) : undefined),
         listedTaskIds.length ? notInArray(agentTasks.id, listedTaskIds) : undefined,
       )).orderBy(desc(agentTasks.updatedAt)));
       // After the out-of-window additions, so those tasks carry the dismissal too.

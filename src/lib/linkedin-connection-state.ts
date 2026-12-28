@@ -118,6 +118,11 @@ export function linkedinCardState(input: { row: LinkedinConnectionRow | null; ta
   return { kind: "not_connected", attemptFailed };
 }
 
+/** Settings shows the card while LinkedIn is a search source, and until an open sign-in ends when it no longer is. */
+export function linkedinCardShown(state: LinkedinCardState, isSource: boolean) {
+  return isSource || state.kind === "opening" || state.kind === "ready" || (state.kind === "window_closed" && state.settling === true);
+}
+
 /** Whether a sign-in session should be ended now, and why. */
 export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: SigninTaskRef | null, now: Date): LinkedinSigninOutcome | null {
   if (!row?.signinTaskId || row.signinOutcome !== null) return null;

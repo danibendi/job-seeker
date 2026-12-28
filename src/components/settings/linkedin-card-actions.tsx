@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { cancelLinkedinConnect, connectLinkedin } from "@/lib/actions";
+import { isOffline } from "@/lib/page-refresh";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 const FOLLOW_UP_MS = [1_000, 3_000, 7_000];
 
@@ -14,11 +16,22 @@ const FOLLOW_UP_MS = [1_000, 3_000, 7_000];
  * (seen on about one press in four over HTTP/2), and only its next update shows it. A card that is
  * waiting for a sign-in refreshes itself on a timer, but a signed-out one does not, so without these
  * follow-ups it stayed on its old state until the page was reloaded.
+ *
+ * That is the DEV-140 stall, so each button also starts the wake (src/lib/router-wake.ts) before its
+ * action: a tap raises no submit event to start it. Each refresh starts it again, because the wake
+ * lasts 30 seconds and an action can answer later than that. The follow-ups stay as a second line of defence.
  */
 function useRefreshAfterAction() {
   const router = useRouter();
   const timers = useRef<number[]>([]);
   const mounted = useRef(false);
+  // A refresh that fell while the device was offline (see `isOffline`): a signed-out card has no timer of its own, so this one is made up when the device is back.
+  const owed = useRef(false);
+  const refresh = useCallback(() => {
+    owed.current = isOffline(navigator);
+    if (owed.current) return;
+    wakeAfterSubmit(); router.refresh();
+  }, [router]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -27,14 +40,19 @@ function useRefreshAfterAction() {
       timers.current = [];
     };
   }, []);
+  useEffect(() => {
+    const onOnline = () => { if (owed.current && mounted.current) refresh(); };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [refresh]);
   return useCallback(() => {
     // The button can be gone before its action answers: the user left the page, or the card changed under it.
     // Then nothing is refreshed; a card still waiting for a sign-in refreshes itself, and any other page is none of this button's business.
     if (!mounted.current) return;
-    router.refresh();
+    refresh();
     timers.current.forEach((timer) => window.clearTimeout(timer));
-    timers.current = FOLLOW_UP_MS.map((ms) => window.setTimeout(() => router.refresh(), ms));
-  }, [router]);
+    timers.current = FOLLOW_UP_MS.map((ms) => window.setTimeout(refresh, ms));
+  }, [refresh]);
 }
 
 /** Just after the last follow-up refresh: by then the card has changed, or it is not going to. */
@@ -82,6 +100,7 @@ export function LinkedinStartButton({ label, className }: { label: string; class
       setPending(true);
       let held = false;
       try {
+        wakeAfterSubmit();
         const result = await connectLinkedin();
         if (result.error) setError(result.error);
         else { refresh(); holdAfterSuccess(); held = true; }
@@ -105,6 +124,7 @@ export function LinkedinCancelButton({ taskId }: { taskId: string }) {
       setPending(true);
       let held = false;
       try {
+        wakeAfterSubmit();
         await cancelLinkedinConnect(taskId);
         refresh();
         holdAfterSuccess();

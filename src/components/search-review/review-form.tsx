@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { PlaceText } from "@/components/place-text";
 import { Button } from "@/components/ui/button";
 import type { SearchReviewActionResult } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 export type ReviewAction = (form: FormData) => Promise<SearchReviewActionResult>;
 
@@ -33,7 +34,8 @@ export function useReviewSubmit(actions: Record<string, ReviewAction>) {
       const result = await actions[name](form);
       if (!result.ok) { setError(result.error); return; }
       if (result.href) router.push(result.href);
-      else router.refresh();
+      // The submission's own wake lasts 30 seconds and the action can answer later, so the refresh starts it again (DEV-140).
+      else { wakeAfterSubmit(); router.refresh(); }
     } catch {
       setError("That did not work. Please retry.");
     } finally {

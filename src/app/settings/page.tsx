@@ -1,4 +1,3 @@
-import { Fragment } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AppBar } from "@/components/app-bar";
@@ -11,9 +10,9 @@ import { NotificationsTab } from "@/components/settings/notifications-tab";
 import { LinkedinCardView } from "@/components/settings/linkedin-card";
 import { getLinkedinCard } from "@/lib/linkedin-connection";
 import { Input, Select, Textarea } from "@/components/ui/input";
-import { saveGeneralSettings, saveSearchPreferences, updateNotificationPreferences } from "@/lib/actions";
+import { saveGeneralSettings, saveSearchPreferences } from "@/lib/actions";
 import { getSettingsData } from "@/lib/data";
-import { LIMITS, searchFormValues } from "@/lib/settings";
+import { LIMITS, searchFormValues, type SearchFormField } from "@/lib/settings";
 import { timeZoneOptions } from "@/lib/time";
 import { vapidConfig } from "@/lib/web-push";
 import { ALL_NOTIFICATION_SWITCHES } from "@/lib/notification-messages";
@@ -35,18 +34,6 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
-const NOTIFICATION_SWITCHES = [
-  { name: "highFitJobs", label: "New high-fit roles" },
-  { name: "dailySummary", label: "Search summary after each run" },
-  { name: "weeklyDigest", label: "Weekly digest" },
-  { name: "tailoringReady", label: "CV suggestions ready" },
-  { name: "requestAnswered", label: "Assistant answered a question" },
-  { name: "interviewReminders", label: "Interview reminders" },
-  { name: "followUpsDue", label: "Follow-ups due" },
-  { name: "watchlistFindings", label: "Watchlist findings" },
-  { name: "automationFailures", label: "Automation hit a problem" },
-] as const;
-
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ tab?: string; review?: string }> }) {
   const { tab: requested, review: reviewFlash } = await searchParams;
   const tab: Tab = TABS.some((option) => option.id === requested) ? requested as Tab : "general";
@@ -56,6 +43,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     tab === "search" && hasDatabase() ? getWorkspace() : Promise.resolve(null),
     tab === "search" ? getLinkedinCard() : Promise.resolve(null),
   ]);
+  // A field of "What to look for" starts again from its saved value when that value changes; the form and its other fields stay as they are.
+  const saved = searchFormValues(settings);
+  const fieldKey = (field: SearchFormField) => `${field}:${stableJsonHash(saved[field]).slice(0, 16)}`;
 
   return <>
     <AppBar title="Settings" back="/more" />
@@ -75,16 +65,13 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     {tab === "search" && <div className="stack">
     {review && <SearchReviewCard active={review.active} lastApplied={review.lastApplied} assistantLabel={workspace?.assistantLabel.trim() || "Assistant"} timeZone={timeZone} flash={reviewFlash} />}
     <SaveForm action={saveSearchPreferences} className="card card-pad settings-card">
-      {/* Keyed inside the form: the fields start again from the saved values when those change (a review applied, an undo), while the form keeps its "Saved". */}
-      <Fragment key={stableJsonHash(searchFormValues(settings)).slice(0, 16)}>
       <h2>What to look for</h2>
-      <TokenField name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Programme manager" />
-      <FitSlider initial={settings.minimumFitScore} />
-      <TokenField name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
-      <TokenField name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
-      <TokenField name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Unpaid internship" />
-      <div><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} rows={6} style={{ fieldSizing: "content", minHeight: 96, maxHeight: 310 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
-      </Fragment>
+      <TokenField key={fieldKey("targetRoles")} name="targetRoles" label="Target roles" initial={settings.targetRoles} limit={LIMITS.roles} placeholder="Programme manager" />
+      <FitSlider key={fieldKey("minimumFitScore")} initial={settings.minimumFitScore} />
+      <TokenField key={fieldKey("languages")} name="languages" label="Languages I can work in" initial={settings.languages} limit={LIMITS.languages} placeholder="English" />
+      <TokenField key={fieldKey("excludedCompanies")} name="excludedCompanies" label="Skip these companies" initial={settings.excludedCompanies} limit={LIMITS.companies} placeholder="Company name" />
+      <TokenField key={fieldKey("excludedKeywords")} name="excludedKeywords" label="Roles to exclude" initial={settings.excludedKeywords} limit={LIMITS.keywords} placeholder="Unpaid internship" />
+      <div key={fieldKey("notesMd")}><label className="label" htmlFor="notes">Additional role preferences <span className="opt">optional</span></label><Textarea id="notes" name="notesMd" defaultValue={settings.notesMd ?? ""} rows={6} style={{ fieldSizing: "content", minHeight: 96, maxHeight: 310 }} /><p className="small muted">Use Where for locations and work arrangements. The language and minimum-score settings above apply directly.</p></div>
     </SaveForm>
     {linkedin && <LinkedinCardView card={linkedin} timeZone={timeZone} />}
     </div>}
@@ -93,15 +80,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
     {tab === "schedule" && <ScheduleForm schedule={settings.schedule} tailorCvSuggestions={settings.tailorCvSuggestions} timeZone={timeZone} />}
 
-    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} switches={ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join("")} savedAt={"updatedAt" in preferences ? preferences.updatedAt.toISOString() : ""}>
-      <SaveForm action={updateNotificationPreferences} className="card card-pad settings-card">
-      <h2>What to send</h2>
-      <div>{NOTIFICATION_SWITCHES.map((item) => <label className="switch-row" key={item.name}><span className="switch-text">{item.label}</span><span className="switch"><input type="checkbox" name={item.name} defaultChecked={preferences[item.name]} /><span /></span></label>)}</div>
-      <div className="field-grid">
-        <div><label className="label" htmlFor="notify-min">High-fit means a score of at least</label><Input id="notify-min" type="number" name="minimumFitScore" min={0} max={100} inputMode="numeric" defaultValue={preferences.minimumFitScore} required /></div>
-        <div><label className="label" htmlFor="remind">Remind me before an interview</label><Select id="remind" name="interviewReminderHours" defaultValue={String(preferences.interviewReminderHours)}>{[1, 2, 3, 6, 12, 24, 48].map((hours) => <option value={hours} key={hours}>{hours === 1 ? "1 hour" : hours < 24 ? `${hours} hours` : hours === 24 ? "1 day" : "2 days"} before</option>)}</Select></div>
-      </div>
-      </SaveForm>
-    </NotificationsTab>}
+    {tab === "notifications" && <NotificationsTab publicKey={vapidConfig()?.publicKey ?? null} stored={{
+      savedAt: "updatedAt" in preferences ? preferences.updatedAt.toISOString() : "",
+      switches: ALL_NOTIFICATION_SWITCHES.map((key) => (preferences[key] ? "1" : "0")).join(""),
+      minimumFitScore: preferences.minimumFitScore,
+      interviewReminderHours: preferences.interviewReminderHours,
+    }} />}
   </>;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SEARCH_SETTINGS, cutText, effectiveSearchPolicy, generalSettingsMessage, normalizeLocations, normalizeRemote, normalizeRemoteSearchLocations, normalizeSchedule, parseList, scheduleSummary, searchFormValues, uniqueTokens } from "../src/lib/settings";
+import { DEFAULT_SEARCH_SETTINGS, SEARCH_FORM_FIELDS, cutText, effectiveSearchPolicy, generalSettingsMessage, normalizeLocations, normalizeRemote, normalizeRemoteSearchLocations, normalizeSchedule, parseList, scheduleSummary, searchFormValues, uniqueTokens } from "../src/lib/settings";
 
 describe("settings", () => {
   it("parses comma, semicolon, and newline separated lists without duplicates", () => {
@@ -24,13 +24,15 @@ describe("settings", () => {
     expect(JSON.stringify([...places, ...uniqueTokens([`${"y".repeat(119)}😀`], 5)])).not.toMatch(/\\ud[89ab]/i);
   });
 
-  it("rebuilds the What to look for form only when its own fields change", () => {
+  it("rebuilds a What to look for field only when its own saved value changes", () => {
     const base = { ...DEFAULT_SEARCH_SETTINGS, targetRoles: ["Design lead"] };
-    const key = (settings: typeof base) => JSON.stringify(searchFormValues(settings));
-    expect(key({ ...base, schedule: { ...base.schedule, enabled: !base.schedule.enabled }, followUpDays: base.followUpDays + 1, workModes: ["remote"] })).toBe(key(base));
-    expect(key({ ...base, targetRoles: ["Design lead", "Service designer"] })).not.toBe(key(base));
-    expect(key({ ...base, minimumFitScore: base.minimumFitScore + 5 })).not.toBe(key(base));
-    expect(key({ ...base, notesMd: "Mostly remote" })).not.toBe(key(base));
+    const rebuilt = (settings: typeof base) => SEARCH_FORM_FIELDS.filter((field) => JSON.stringify(searchFormValues(settings)[field]) !== JSON.stringify(searchFormValues(base)[field]));
+    expect(Object.keys(searchFormValues(base)).sort()).toEqual([...SEARCH_FORM_FIELDS].sort());
+    expect(rebuilt({ ...base, schedule: { ...base.schedule, enabled: !base.schedule.enabled }, followUpDays: base.followUpDays + 1, workModes: ["remote"] })).toEqual([]);
+    expect(rebuilt({ ...base, targetRoles: ["Design lead", "Service designer"] })).toEqual(["targetRoles"]);
+    expect(rebuilt({ ...base, minimumFitScore: base.minimumFitScore + 5 })).toEqual(["minimumFitScore"]);
+    expect(rebuilt({ ...base, notesMd: "Mostly remote" })).toEqual(["notesMd"]);
+    expect(rebuilt({ ...base, languages: ["English"], excludedCompanies: ["Northwind"], excludedKeywords: ["Unpaid"] })).toEqual(["languages", "excludedCompanies", "excludedKeywords"]);
   });
 
   it("normalises stored JSON defensively", () => {

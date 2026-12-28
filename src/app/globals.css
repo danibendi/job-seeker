@@ -511,7 +511,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .show-more { margin-top: 12px; }
-#more-searches, [id^="task-"] { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
+#more-searches { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
 /* The card a task link points to (hash-scroll.tsx). */
 [id^="task-"][aria-current] { outline: 2px solid var(--brand); }
 .timeline-icon.spin svg { animation: icon-spin 1.1s linear infinite; }
@@ -617,10 +617,12 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .dya-text .title { text-wrap: pretty; }
 /* Needs-you titles end in the company's name, so they take a second line before they are cut. */
 .ny-list .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
-/* Their second line names the role, which a phone would cut after one line; in Pipeline it holds the company and the place. */
-.ny-list .meta.truncate, .pipe-list .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
-/* Similar long role titles in Pipeline and Review next only differ near their end, so they take a second line too. */
+/* Their second line names the role, which a phone would cut after one line; in Pipeline and Review next it holds the company and the place. */
+.ny-list .meta.truncate, .pipe-list .meta.truncate, .rv-head .meta.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* Similar long role titles in Pipeline and Review next only differ near their end, so they take a second line too; also once decided, beside Undo. */
 .pipe-list .title.truncate, .rv-head .title.truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; text-wrap: pretty; }
+/* A decided row names its role in full: beside Add a reason and Undo the title has little width, and two lines cut a three-word title. */
+.rv-role.truncate { overflow: visible; white-space: normal; text-wrap: pretty; overflow-wrap: anywhere; }
 .dya-text .hit { inset: -12px -14px -4px -64px; }
 .dya-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
 .dya-ask .dya-err { grid-column: 2; margin-top: 0; }

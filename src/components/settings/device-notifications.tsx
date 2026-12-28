@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Bell, BellOff, Share, Smartphone, SquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getPushDeviceState, registerPushDevice, removePushDevice, sendTestPush, setPushDeviceScope } from "@/lib/notification-actions";
+import { getPushDeviceState, registerPushDevice, removePushDevice, sendTestPush, setPushDeviceScope, type StoredPreferences } from "@/lib/notification-actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 type Scope = "all" | "problems";
 type State =
@@ -53,7 +54,8 @@ export function deviceOnMeta(scope: Scope, nothingSwitchedOn: boolean) {
   return scope === "all" && nothingSwitchedOn ? "On · nothing switched on below" : "On";
 }
 
-export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (at: string) => void }) {
+/** `onSwitchedOn` is called when the answer to registering this device says the first device switched four kinds on, with What to send as the server stored it then. */
+export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSwitchedOn }: { publicKey: string | null; nothingSwitchedOn?: boolean; onSwitchedOn?: (stored: StoredPreferences) => void }) {
   const [state, setState] = useState<State>({ kind: "checking" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
@@ -66,6 +68,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
     try {
       const subscription = await (await serviceWorker()).pushManager.getSubscription();
       if (!subscription || Notification.permission !== "granted") return setState({ kind: "off" });
+      // Only reads, and runs when the card appears rather than on a tap: its answer carries no page update, so it starts no wake (DEV-140).
       const device = await getPushDeviceState(subscription.endpoint);
       setState(device.ok && device.registered ? { kind: "on", endpoint: subscription.endpoint, scope: device.scope === "problems" ? "problems" : "all" } : { kind: "off" });
     } catch {
@@ -99,10 +102,13 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
       }
       subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       const json = subscription.toJSON();
+      // The first device switches four kinds on and the page is refreshed to show them. A tap raises no submit event,
+      // so start the wake that lets that update land (DEV-140); here, not at the tap, because the permission prompt can wait long.
+      wakeAfterSubmit();
       const result = await registerPushDevice({ endpoint: subscription.endpoint, p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" });
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       setState({ kind: "on", endpoint: subscription.endpoint, scope: result.scope === "problems" ? "problems" : "all" });
-      if (result.switchedOnAt) onSwitchedOn?.(result.switchedOnAt);
+      if (result.stored) onSwitchedOn?.(result.stored);
     } catch {
       setMessage({ text: "Notifications could not be turned on. Try again.", bad: true });
     } finally {
@@ -115,6 +121,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
     setBusy(true);
     setMessage(null);
     try {
+      wakeAfterSubmit();
       const result = await removePushDevice(state.endpoint);
       if (!result.ok) return setMessage({ text: result.error, bad: true });
       const subscription = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
@@ -132,6 +139,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
     const previous = state.scope;
     setState({ ...state, scope });
     setMessage(null);
+    wakeAfterSubmit();
     const result = await setPushDeviceScope(state.endpoint, scope).catch(() => null);
     if (!result?.ok) {
       setState({ ...state, scope: previous });
@@ -144,6 +152,7 @@ export function DeviceNotifications({ publicKey, nothingSwitchedOn = false, onSw
     setBusy(true);
     setMessage(null);
     try {
+      wakeAfterSubmit();
       const result = await sendTestPush(state.endpoint);
       if (result.ok) return setMessage({ text: "Test sent", bad: false });
       if (result.gone) setState({ kind: "off" });

@@ -95,7 +95,7 @@ export function wakeAfterNavigation(href: string, navigationType: "push" | "repl
   else waitFor({ giveUpMs: thenSubmit ? MOVE_GIVE_UP_MS : FAST_FOR_MS, navigation: true, thenSubmit });
 }
 
-/** Called for each form submission: a server action updates the router the same way. */
+/** Called for each form submission, and by a button that runs a server action without one: the action updates the router the same way. */
 export function wakeAfterSubmit() {
   if (wake && wake.navigation && rerender) {
     // Next runs the submission after the pending navigation. Help it quickly for 30 seconds

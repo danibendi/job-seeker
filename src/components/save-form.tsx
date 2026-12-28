@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { SubmitButton } from "@/components/submit-button";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 
 type Props<Result> = {
   action: (form: FormData) => Promise<Result>;
@@ -17,7 +18,10 @@ type Props<Result> = {
   buttonAriaLabel?: string;
 };
 
-/** A form that reports "Saved" or the server error inline instead of navigating away. */
+/**
+ * A form that reports "Saved" or the server error inline instead of navigating away. The refresh after a save starts
+ * the wake again: the one its submission started lasts 30 seconds, and a slow save can answer later (DEV-140).
+ */
 export function SaveForm<Result = void>({ action, children, label = "Save", pendingLabel = "Saving…", buttonClass = "btn-primary", className = "", onSaved, buttonAriaLabel }: Props<Result>) {
   const router = useRouter();
   const [message, setMessage] = useState("");
@@ -27,7 +31,7 @@ export function SaveForm<Result = void>({ action, children, label = "Save", pend
     onChange={() => setMessage("")}
     action={async (form) => {
       setMessage("");
-      try { const result = await action(form); setFailed(false); setMessage("Saved"); onSaved?.(result); window.setTimeout(() => router.refresh(), 0); } catch (cause) { setFailed(true); setMessage(cause instanceof Error ? cause.message : "That did not save. Please retry."); }
+      try { const result = await action(form); setFailed(false); setMessage("Saved"); onSaved?.(result); window.setTimeout(() => { wakeAfterSubmit(); router.refresh(); }, 0); } catch (cause) { setFailed(true); setMessage(cause instanceof Error ? cause.message : "That did not save. Please retry."); }
     }}
   >
     {children}

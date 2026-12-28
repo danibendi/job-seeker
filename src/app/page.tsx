@@ -5,7 +5,9 @@ import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { FoldedRows } from "@/components/folded-rows";
 import { NeedsYou } from "@/components/needs-you";
 import { RefreshWhenStale } from "@/components/refresh-when-stale";
+import { MovedToClosed } from "@/components/moved-to-closed";
 import { ReviewNext, type ReviewRow } from "@/components/review-next";
+import { SectionLink } from "@/components/section-link";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getSearchSettings, getTodayData } from "@/lib/data";
@@ -72,13 +74,15 @@ export default async function HomePage() {
     <section className="hero" aria-label="This week">
       <div className="overline">This week</div>
       <div className="hero-stats">
-        {/* Roles waiting for a decision, at or above the search's minimum fit. When that hides some, the label says so ("fit ≥ 70"), as Pipeline's filter does. */}
-        <Link className="hero-stat" href="/pipeline?stage=sourced"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review{data.stats.hidden > 0 && <small>fit ≥ {settings.minimumFitScore}</small>}</span></Link>
+        {/* Roles waiting for a decision, at or above the search's minimum fit. When that hides some, the label says so ("fit ≥ 70"), as Pipeline's filter does.
+            The number jumps to Review next below, which decides them with one tap and links to all of them when it shows fewer. */}
+        <SectionLink className="hero-stat" section="review-next"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review{data.stats.hidden > 0 && <small>fit ≥ {settings.minimumFitScore}</small>}</span></SectionLink>
         {/* This week's applications against the weekly goal. */}
         <Link className="hero-stat" href="/insights"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
         {/* Roles in screening, interviews or at an offer. */}
         <Link className="hero-stat" href="/pipeline?stage=interviewing"><span className="value">{data.stats.interviewing}</span><span className="label">In talks</span></Link>
       </div>
+      <MovedToClosed counts={data.stats.movedToClosed} />
     </section>
 
     <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
@@ -120,7 +124,7 @@ export default async function HomePage() {
       </Link>}
     </NeedsYou>
 
-    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} movedToClosed={data.stats.movedToClosed} assistantLabel={data.workspace.assistantLabel} />
+    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} assistantLabel={data.workspace.assistantLabel} />
 
     {data.interviews.length > 0 && <section className="section">
       <div className="section-head"><h2>Coming up</h2><Link href="/interviews">All</Link></div>

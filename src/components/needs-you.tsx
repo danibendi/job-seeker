@@ -5,6 +5,8 @@ import Link from "next/link";
 import { Check, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { answerApplyPrompt, undoDecision } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
+import { guardTap, rowsMoved, watchRows } from "@/lib/tap-guard";
 import type { DecisionResult } from "@/lib/review";
 
 /** `openedAt` identifies the opening the question is about: Not yet hides only that one. */
@@ -55,14 +57,19 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
       form.set("jobId", id);
       form.set("answer", choice);
       form.set("openedAt", prompt.openedAt);
+      // A tap raises no submit event, so start the wake that lets the action's page update land (DEV-140).
+      wakeAfterSubmit();
       const receipt = await answerApplyPrompt(form);
       setOrder(shown);
       if (choice === "applied") {
         if (!receipt) throw new Error("Not recorded");
         setFlag<Applied>(setApplied, id, { prompt, receipt });
         setFocusUndo(id);
+        // The row shrinks and the ones under it move up; this row stays, and its Undo works at once (see guardTap).
+        rowsMoved(`apply:${id}`);
       } else {
         setAnswered((current) => new Set(current).add(`${id}@${prompt.openedAt}`));
+        rowsMoved();
       }
     } catch {
       setFlag<string>(setErrors, id, FAILED);
@@ -79,8 +86,10 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
     try {
       const form = new FormData();
       form.set("receipt", entry.receipt.token);
+      wakeAfterSubmit();
       await undoDecision(form);
       setFlag<Applied>(setApplied, id, undefined);
+      rowsMoved();
     } catch {
       setFlag<string>(setErrors, id, FAILED);
     } finally {
@@ -92,13 +101,13 @@ export function NeedsYou({ prompts, otherCount, children }: { prompts: ApplyProm
 
   return <section className="section">
     <div className="section-head"><h2>Needs you</h2></div>
-    <div className="card ny-card"><div className="list ny-list">
+    <div className="card ny-card"><div className="list ny-list" ref={watchRows} onClickCapture={guardTap}>
       {list.map((id) => {
         const done = applied[id];
         const error = errors[id];
         if (done) {
           const { prompt } = done;
-          return <div className="dya" key={id}>
+          return <div className="dya" key={id} data-row={`apply:${id}`}>
             <div className="row dya-done">
               <span className="menu-icon st-good"><Check aria-hidden /></span>
               <span style={{ minWidth: 0 }} aria-live="polite"><span className="title truncate">Applied to {prompt.company}</span><span className="meta truncate">{prompt.title}</span></span>

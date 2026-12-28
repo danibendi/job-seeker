@@ -6,6 +6,7 @@ import {
   getNextScheduledSearch,
   interruptedRequestIdsFor,
   isInterruptedTask,
+  requestsWithTakenTasks,
   resolveScheduledInstant,
   roleQuestionStatusLabel,
   taskWaitReason,
@@ -54,9 +55,35 @@ describe("assistant status derivation", () => {
     });
   });
 
+  const waitingSearch = { status: "queued", leaseExpiresAt: null };
+
   it("names a queued search in place of the last one", () => {
-    expect(computeAssistantStatus(baseInput({ searchQueued: true }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search queued · Next Fri 09:00" });
-    expect(computeAssistantStatus(baseInput({ searchQueued: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
+    expect(computeAssistantStatus(baseInput({ openSearches: [waitingSearch] }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search queued · Next Fri 09:00" });
+    expect(computeAssistantStatus(baseInput({ openSearches: [waitingSearch], hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject({ state: "missed", meta: "Search queued" });
+  });
+
+  it("says a search runs while a worker holds it that is not among the chosen ones", () => {
+    const at = (value: string) => new Date(`2026-11-26T${value}:00Z`);
+    const held = { status: "running", leaseExpiresAt: at("10:21") };
+    const task = { id: "t1", kind: "search" as const, executor: "codex" as const, requestId: null, ...held, startedAt: at("10:19"), updatedAt: at("10:19"), createdAt: at("10:19") };
+    // Its worker was removed, or belongs to an executor no longer chosen.
+    for (const runningTasks of [[{ ...task, claimedBy: "codex-removed" }], [{ ...task, executor: "hermes" as const, claimedBy: "hermes-1" }]]) {
+      expect(computeAssistantStatus(baseInput({ runningTasks, openSearches: [held] }))).toMatchObject({ state: "ready", title: "Orbit is ready", meta: "Search running · Next Fri 09:00" });
+    }
+    // A worker took it after the running tasks were read; another search waits behind it.
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, openSearches: [waitingSearch, held] }))).toMatchObject({ title: "Orbit is ready", meta: "Search running · No search source" });
+    // Its worker stopped: it waits for another one.
+    expect(computeAssistantStatus(baseInput({ openSearches: [{ ...held, leaseExpiresAt: at("10:20") }] }))).toMatchObject({ meta: "Search queued · Next Fri 09:00" });
+  });
+
+  it("asks for a search source while none is switched on, and names where", () => {
+    const needsSource = { state: "ready", tone: "warn", title: "Orbit needs a search source", meta: "Switch one on in Operator → Setup", waitReason: null };
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true }))).toMatchObject(needsSource);
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, lastSuccessfulSearchAt: null, schedule: { ...WEEKDAYS_0900, enabled: false } }))).toMatchObject(needsSource);
+    // A scheduled search that did not start had no source to start with.
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, hasElapsedScheduleOccurrence: false, lastSuccessfulSearchAt: null }))).toMatchObject(needsSource);
+    // A search queued before the last source was switched off still runs.
+    expect(computeAssistantStatus(baseInput({ noSearchSource: true, openSearches: [waitingSearch] }))).toMatchObject({ state: "ready", tone: "good", title: "Orbit is ready", meta: "Search queued · No search source" });
   });
 
   it("reports working for searching, answering a question, and scoring a role", () => {
@@ -466,6 +493,22 @@ describe("assistant status derivation", () => {
       waitingRequests: 1,
     }));
     expect(roleQuestionStatusLabel({ id: "req-1", status: "in_progress", errorMd: null }, offlineStatus, new Set(["req-1"]))).toBe("Waiting · Orbit is offline");
+  });
+
+  it("shows a question as in progress when a worker took its task just after the question was read", () => {
+    const now = new Date("2026-11-26T10:20:00Z");
+    const open = { id: "req-1", status: "open", errorMd: null };
+    const label = (task: { status: string; leaseExpiresAt: Date | null }) => {
+      const [request] = requestsWithTakenTasks([open], [{ requestId: "req-1", ...task }], now);
+      return roleQuestionStatusLabel(request, computeAssistantStatus(baseInput()), new Set(), { "req-1": "Orbit stopped before finishing" });
+    };
+    expect(label({ status: "running", leaseExpiresAt: new Date("2026-11-26T10:21:00Z") })).toBe("Orbit is working on it");
+    // Its worker stopped, or none has taken it: still waiting.
+    expect(label({ status: "running", leaseExpiresAt: now })).toBe("Waiting · Orbit stopped before finishing");
+    expect(label({ status: "queued", leaseExpiresAt: null })).toBe("Waiting · Orbit stopped before finishing");
+    // Only an open question changes, and only by its own task.
+    const others = [{ id: "req-1", status: "answered" }, { id: "req-2", status: "open" }];
+    expect(requestsWithTakenTasks(others, [{ requestId: "req-1", status: "running", leaseExpiresAt: null }], now)).toEqual(others);
   });
 
   it("shows a waiting question's own reason before the assistant's general one", () => {

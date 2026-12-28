@@ -48,13 +48,17 @@ export type SearchSettingsValues = {
 /** What the "What to look for" form in Settings edits and saves. */
 export const SEARCH_FORM_FIELDS = ["minimumFitScore", "targetRoles", "languages", "excludedCompanies", "excludedKeywords", "notesMd"] as const satisfies readonly (keyof SearchSettingsValues)[];
 
+export type SearchFormField = (typeof SEARCH_FORM_FIELDS)[number];
+
 /**
- * The values the "What to look for" form shows. The form is rebuilt when these
- * change (an applied or undone search review), and only then: a save on another
- * tab, such as Schedule, must not throw away what the person is still typing here.
+ * The saved values the "What to look for" form shows, by field. A field is
+ * rebuilt when its own value changes (a save, an applied or undone search
+ * review, a change made on another device), and only then: neither that nor a
+ * save on another tab, such as Schedule, may throw away what the person is
+ * still typing in the other fields.
  */
 export function searchFormValues(settings: SearchSettingsValues) {
-  return Object.fromEntries(SEARCH_FORM_FIELDS.map((field) => [field, settings[field]]));
+  return Object.fromEntries(SEARCH_FORM_FIELDS.map((field) => [field, settings[field]])) as Pick<SearchSettingsValues, SearchFormField>;
 }
 
 export type EffectiveSearchPolicy = {

@@ -60,6 +60,14 @@ export function isPostingMoved(job: Pick<PostingFields, "status" | "postingMoved
   return job.status === "archived" && job.postingMovedReason != null && job.postingMovedAt != null && job.postingMovedAt.getTime() >= job.statusChangedAt.getTime();
 }
 
+/** How far back Home's "moved to Closed" line and Closed's first group look. */
+export const MOVED_TO_CLOSED_DAYS = 7;
+
+/** A posting check moved the role to Closed in the past MOVED_TO_CLOSED_DAYS days: the roles Home's line counts. */
+export function movedToClosedRecently(job: Pick<PostingFields, "status" | "postingMovedReason" | "postingMovedAt" | "statusChangedAt">, now: Date) {
+  return isPostingMoved(job) && job.postingMovedAt != null && job.postingMovedAt.getTime() >= now.getTime() - MOVED_TO_CLOSED_DAYS * 86_400_000;
+}
+
 function checkInProgress(job: PostingFields, now: Date) {
   return Boolean(job.postingCheckClaimedAt && now.getTime() - job.postingCheckClaimedAt.getTime() < POSTING_CHECK_CLAIM_MS);
 }
@@ -121,6 +129,13 @@ export function postingRowWarning(job: PostingFields, now: Date, timeZone: strin
   if (isPostingMoved(job)) return job.postingMovedReason === "posting_closed" ? "Posting closed" : `Not seen open since ${formatShortDate(postingLastSeenOpen(job), timeZone)}`;
   const notice = postingNotice(job, now, timeZone);
   return notice?.warn ? notice.text : null;
+}
+
+/** Why the roles in Home's count (at least one) are in Closed. Two reasons each keep their own number, so neither is said of the other's roles. */
+export function movedToClosedReason({ posting_closed: closed, not_seen_open: notSeen }: Record<PostingMoveReason, number>) {
+  const age = `not seen open for ${POSTING_NOT_SEEN_MOVE_DAYS} days`;
+  if (!notSeen) return "posting closed";
+  return closed ? `${closed} posting closed, ${notSeen} ${age}` : age;
 }
 
 /** Why a check-moved role is in Closed, for the role page. */

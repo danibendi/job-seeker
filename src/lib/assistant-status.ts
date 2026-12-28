@@ -1,5 +1,7 @@
 import type { AgentTaskExecutor, AgentTaskKind, AgentWorkerExecutor } from "./agent-task-contract";
+import { SETUP_PLACE } from "./executor-options";
 import { formatShortDate, formatTime } from "./format";
+import type { LinkedinCardState } from "./linkedin-connection-state";
 import { cancelledByOwner } from "./owner-cancel";
 import { DEFAULT_SEARCH_SETTINGS, type SearchSchedule, type Weekday } from "./settings";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
@@ -24,6 +26,8 @@ export type AssistantStatus = {
    * seeker may lift from Activity. A missing sign-in needs the operator.
    */
   resumable: boolean;
+  /** Where the owner does what the assistant waits for; Home's card opens it instead of Activity. */
+  ownerStepHref?: string;
 };
 
 export type ScheduledOccurrenceInfo = {
@@ -78,9 +82,16 @@ export type AssistantStatusInput = {
   workerContacts: readonly WorkerContactRef[];
   workerPauses: readonly WorkerPauseRef[];
   runningTasks: readonly RunningTaskRef[];
+  /** What the LinkedIn card in Settings shows, while a sign-in runs. */
+  signinCard?: LinkedinCardState["kind"];
   waitingRequests: number;
-  /** A search is waiting to start, or was left behind by a worker that stopped. */
-  searchQueued?: boolean;
+  /**
+   * The searches queued or running, from one read: a worker can take one after `runningTasks` was read.
+   * One a worker holds runs, even when that worker is no longer chosen or registered.
+   */
+  openSearches?: ReadonlyArray<{ status: string; leaseExpiresAt: Date | null }>;
+  /** Setup has no search source switched on, so no search can start. */
+  noSearchSource?: boolean;
   lastSuccessfulSearchAt: Date | null;
   schedule: SearchSchedule;
   hasElapsedScheduleOccurrence: boolean;
@@ -133,6 +144,19 @@ export function interruptedRequestIdsFor(
     }
   }
   return result;
+}
+
+/**
+ * Requests read just before their tasks, not in one snapshot: a worker can take a task between the
+ * two reads. A request read as open whose task a worker holds now is in progress.
+ */
+export function requestsWithTakenTasks<T extends { id: string; status: string }>(
+  requests: readonly T[],
+  tasks: ReadonlyArray<{ requestId: string | null; status: string; leaseExpiresAt: Date | null }>,
+  now = new Date(),
+): T[] {
+  const taken = new Set(tasks.filter((task) => task.status === "running" && !isInterruptedTask(task, now)).map((task) => task.requestId));
+  return requests.map((request) => request.status === "open" && taken.has(request.id) ? { ...request, status: "in_progress" } : request);
 }
 
 function safeTimeZone(timeZone: string) {
@@ -330,12 +354,16 @@ function pauseShortReason(reason: string) {
   return "Needs attention";
 }
 
-function workingHeadline(label: string, kind: AgentTaskKind) {
+function workingHeadline(label: string, kind: AgentTaskKind, signinCard: AssistantStatusInput["signinCard"]) {
   if (kind === "search") return `${label} is searching for roles`;
   if (kind === "linkedin_evaluate") return `${label} is scoring a role`;
   if (kind === "cv_tailor") return `${label} is preparing CV changes`;
   if (kind === "search_review") return `${label} is reviewing your search`;
-  if (kind === "linkedin_signin") return `${label} is waiting for your LinkedIn sign-in`;
+  if (kind === "linkedin_signin") {
+    // In step with the card: it is the person's turn only while the card has the link.
+    if (signinCard === "ready") return `${label} is waiting for your LinkedIn sign-in`;
+    return `${label} is ${!signinCard || signinCard === "opening" ? "opening" : "finishing"} LinkedIn sign-in`;
+  }
   return `${label} is answering a question`;
 }
 
@@ -618,8 +646,28 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     return {
       state: "working",
       tone: "brand",
-      title: workingHeadline(label, current.kind),
+      title: workingHeadline(label, current.kind, input.signinCard),
       meta,
+      assistantLabel: label,
+      waitReason: null,
+      tailoringWaitLabel: "CV tailoring waiting",
+      resumable: false,
+      ...(current.kind === "linkedin_signin" ? { ownerStepHref: "/settings?tab=search#linkedin" } : {}),
+    };
+  }
+
+  const openSearches = input.openSearches ?? [];
+  const searchPart = openSearches.some((search) => search.status === "running" && !isInterruptedTask(search, now)) ? "Search running"
+    : openSearches.length > 0 ? "Search queued" : null;
+
+  // It can still answer questions and prepare CVs, so the state stays ready; only a search needs a source.
+  // Before the missed search: without a source no scheduled search can start, so this is why it did not.
+  if (input.noSearchSource && !searchPart) {
+    return {
+      state: "ready",
+      tone: "warn",
+      title: `${label} needs a search source`,
+      meta: `Switch one on in ${SETUP_PLACE}`,
       assistantLabel: label,
       waitReason: null,
       tailoringWaitLabel: "CV tailoring waiting",
@@ -636,9 +684,9 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     const when = elapsedDue.localDate === todayLocalDate
       ? elapsedDue.time
       : `${elapsedDue.weekday} ${elapsedDue.time}`;
-    const meta = input.searchQueued ? "Search queued" : input.lastSuccessfulSearchAt
+    const meta = searchPart ?? (input.lastSuccessfulSearchAt
       ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
-      : "No completed search yet";
+      : "No completed search yet");
     return {
       state: "missed",
       tone: "warn",
@@ -651,11 +699,11 @@ export function computeAssistantStatus(input: AssistantStatusInput): AssistantSt
     };
   }
 
-  const lastPart = input.searchQueued ? "Search queued" : input.lastSuccessfulSearchAt
+  const lastPart = searchPart ?? (input.lastSuccessfulSearchAt
     ? `Last search ${formatRelativePastTime(input.lastSuccessfulSearchAt, now, tz)}`
-    : "No searches yet";
+    : "No searches yet");
   const next = getNextScheduledSearch(input.schedule, tz, now);
-  const nextPart = next ? `Next ${formatRelativeNextSchedule(next, now, tz)}` : "Schedule paused";
+  const nextPart = input.noSearchSource ? "No search source" : next ? `Next ${formatRelativeNextSchedule(next, now, tz)}` : "Schedule paused";
   return {
     state: "ready",
     tone: "good",

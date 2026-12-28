@@ -6,6 +6,7 @@ import { Check, Search } from "lucide-react";
 import { AppBar } from "@/components/app-bar";
 import { ReviewError } from "@/components/search-review/review-form";
 import { queueSearchNow } from "@/lib/actions";
+import { wakeAfterSubmit } from "@/lib/router-wake";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -22,6 +23,8 @@ export function SearchNowAppBar({ title, back, queued, running }: { title: strin
   const start = async () => {
     setError("");
     setPending(true);
+    // A tap on this button submits no form, so the page would often keep its old text (DEV-140).
+    wakeAfterSubmit();
     try {
       const result = await queueSearchNow();
       if (result.ok) router.refresh();

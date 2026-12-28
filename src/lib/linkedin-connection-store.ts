@@ -7,8 +7,10 @@ import {
   isAllowedSigninLink,
   LINKEDIN_SIGNIN_CANCEL_STOP_MS,
   LINKEDIN_SIGNIN_STOP_GRACE_MS,
+  linkedinCardState,
   linkedinSigninWindowSeconds,
   normalizedAccountName,
+  staleSigninOutcome,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
 import { queueLinkedinSignedOutNotification } from "@/lib/notifications";
@@ -29,6 +31,27 @@ export function signinWindowSeconds() {
 export async function readLinkedinConnection(tx: Tx | ReturnType<typeof getDb>): Promise<LinkedinConnectionRecord | null> {
   const [row] = await tx.select().from(linkedinConnection).where(eq(linkedinConnection.id, WORKSPACE_ID)).limit(1);
   return row ?? null;
+}
+
+/** The connection beside its own sign-in task. */
+export async function readLinkedinConnectionTask(tx: Tx | ReturnType<typeof getDb>) {
+  // The connection and its task in one statement, so a finish committed in
+  // between cannot leave an old link beside a still-running task.
+  const [joined] = await tx.select({ row: linkedinConnection, taskId: agentTasks.id, taskStatus: agentTasks.status, taskLease: agentTasks.leaseExpiresAt })
+    .from(linkedinConnection).leftJoin(agentTasks, eq(agentTasks.id, linkedinConnection.signinTaskId))
+    .where(eq(linkedinConnection.id, WORKSPACE_ID)).limit(1);
+  return {
+    row: joined?.row ?? null,
+    task: joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease } : null,
+  };
+}
+
+/** What the LinkedIn card will show once Settings opens, for Home's status. Settings settles an ended session first; here it only reads as ended. */
+export async function readSigninCardKind(tx: Tx | ReturnType<typeof getDb>) {
+  const { row, task } = await readLinkedinConnectionTask(tx);
+  const now = new Date();
+  const ended = staleSigninOutcome(row, task, now);
+  return linkedinCardState({ row: row && ended ? { ...row, signinOutcome: ended } : row, task, lastReadAt: null, now }).kind;
 }
 
 /** Locks the single connection row, creating it on first use. */

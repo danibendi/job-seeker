@@ -123,7 +123,12 @@ describe("the report in each Watchlist row", () => {
 
   it("does not call a first partial read that found nothing an empty site", () => {
     const empty = check({ complete: false, openCount: 0, newCount: 0, error: "4 roles in the list could not be read" });
-    expect(watchlistRowView(row({ latest: empty, latestGood: empty, goodChecks: 1 }))).toMatchObject({ headline: { text: "First check: no roles could be read" } });
+    expect(watchlistRowView(row({ latest: empty, latestGood: empty, goodChecks: 1 }))).toMatchObject({ meta: { text: "first check today · nothing could be read" }, headline: { text: "First check: no roles could be read" } });
+    // A list read in full that is empty, and a page the assistant read without roles, are empty.
+    const none = check({ openCount: 0, newCount: 0 });
+    expect(watchlistRowView(row({ latest: none, latestGood: none, goodChecks: 1 }))).toMatchObject({ meta: { text: "first check today · nothing open" }, headline: { text: "First check: no open roles" } });
+    const read = check({ method: "assistant", complete: false, openCount: 0, newCount: 0 });
+    expect(watchlistRowView(row({ latest: read, latestGood: read, goodChecks: 1 }))).toMatchObject({ meta: { text: "first check today · nothing open" }, headline: { text: "First check: no open roles" } });
   });
 
   it("keeps last results but drops next checks while Watchlist sites is off", () => {

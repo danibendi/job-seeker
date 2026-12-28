@@ -95,6 +95,46 @@ describe.skipIf(!enabled)("notification timing on PostgreSQL", () => {
     expect((await owedTo()).sort()).toEqual([first.endpoint, late.endpoint].sort());
   });
 
+  it("gives the What to send row a later time with every write, whatever order the writes started in", async () => {
+    const [before] = await sql`select * from notification_preferences`;
+    const time = (row: { updatedAt: Date }) => row.updatedAt.getTime();
+    try {
+      const first = await notifications.writePreferences(db.getDb(), { weeklyDigest: false, minimumFitScore: 80 });
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let second: Awaited<ReturnType<Notifications["writePreferences"]>> | undefined;
+      // One save has written and holds the row; its transaction has not ended.
+      const open = db.getDb().transaction(async (tx) => {
+        second = await notifications.writePreferences(tx, { minimumFitScore: 70 });
+        await held;
+      });
+      while (!second) await new Promise((resolve) => setTimeout(resolve, 10));
+      // Another save, sent meanwhile, waits for the row and is stored last.
+      let landed = false;
+      const last = notifications.writePreferences(db.getDb(), { weeklyDigest: true }).then((row) => { landed = true; return row; });
+      await sql`select pg_sleep(0.3)`;
+      expect(landed).toBe(false);
+      release();
+      await open;
+      const third = await last;
+      expect(time(second)).toBeGreaterThan(time(first));
+      expect(time(third)).toBeGreaterThan(time(second));
+      // The row holds both saves and the time of the one stored last, which is the time that save reports.
+      const [row] = await sql`select weekly_digest, minimum_fit_score, updated_at from notification_preferences`;
+      expect({ digest: row.weekly_digest, score: row.minimum_fit_score, at: (row.updated_at as Date).getTime() }).toEqual({ digest: true, score: 70, at: time(third) });
+      expect(notifications.storedReport(third).savedAt).toBe(third.updatedAt.toISOString());
+
+      // A row stamped ahead of the database's clock (a time written by an older version from a machine whose clock ran fast) still gets a later time.
+      await sql`update notification_preferences set updated_at = clock_timestamp() + interval '1 hour'`;
+      const [ahead] = await sql`select updated_at from notification_preferences`;
+      const fourth = await notifications.writePreferences(db.getDb(), { weeklyDigest: false });
+      expect(time(fourth)).toBeGreaterThan((ahead.updated_at as Date).getTime());
+    } finally {
+      if (before) await sql`update notification_preferences set ${sql(before, "high_fit_jobs", "daily_summary", "weekly_digest", "tailoring_ready", "request_answered", "interview_reminders", "follow_ups_due", "watchlist_findings", "automation_failures", "minimum_fit_score", "interview_reminder_hours", "updated_at")}`;
+      else await sql`delete from notification_preferences`;
+    }
+  }, TEST_TIMEOUT_MS);
+
   it("does not owe a message to a device whose registration waited and was saved after the message", async () => {
     const first = subscription("first");
     const late = subscription("late");
