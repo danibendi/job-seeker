@@ -42,6 +42,7 @@ import { aggregateFeedbackReasons } from "@/lib/feedback-summary";
 import { availableJobTransitions, canTransitionJob } from "@/lib/job-workflow";
 import { createInterviewRecord, updateInterviewRecord } from "@/lib/interview-mutations";
 import { loadEffectiveSearchPolicy } from "@/lib/search-settings-store";
+import { historyClock } from "@/lib/history-clock";
 import {
   DEFAULT_INTERVIEW_TIME_ZONE,
   INTERVIEW_OUTCOMES,
@@ -272,14 +273,16 @@ const handler = createMcpHandler((server) => {
   }, async (input) => {
     const db = getDb();
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       if (!canTransitionJob(current.status, input.status)) {
         if (current.status === input.status) return;
         throw new Error(`Cannot move a job from ${current.status} to ${input.status}. Available: ${availableJobTransitions(current.status).join(", ") || "none"}`);
       }
-      await tx.update(jobs).set({ status: input.status, statusChangedAt: new Date() }).where(eq(jobs.id, input.job_id));
-      await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: input.status, note: input.note, fromTriaged: Boolean(current.triagedAt), actor: "assistant" });
+      // One time, taken with the role's row locked, dates the move and its history entry.
+      const now = await historyClock(tx, input.job_id);
+      await tx.update(jobs).set({ status: input.status, statusChangedAt: now }).where(eq(jobs.id, input.job_id));
+      await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: input.status, note: input.note, fromTriaged: Boolean(current.triagedAt), actor: "assistant", createdAt: now });
       await tx.insert(activityLog).values({ actor: "assistant", type: "status_changed", jobId: input.job_id, message: `Moved role to ${input.status}.`, payload: { from_status: current.status, to_status: input.status, note: input.note } });
     });
     return result({ job_id: input.job_id, status: input.status });
@@ -434,7 +437,7 @@ const handler = createMcpHandler((server) => {
     inputSchema: z.object({ limit: z.number().int().min(1).max(100).default(20) }),
   }, async ({ limit }) => {
     const db = getDb();
-    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt)).limit(limit);
+    const rows = await db.select().from(eventsOutbox).where(and(isNull(eventsOutbox.ackedAt), sql`not (${eventsOutbox.type} in ('search_requested', 'request_created', 'linkedin_snapshot_ready') and (${eventsOutbox.payload} ? 'task_id' or ${eventsOutbox.payload} ? 'managedTaskId'))`)).orderBy(asc(eventsOutbox.createdAt), asc(eventsOutbox.id)).limit(limit);
     if (!rows.length) return result({ events: [] });
     const claimedAt = new Date();
     await db.update(eventsOutbox).set({ claimedAt }).where(and(inArray(eventsOutbox.id, rows.map((row) => row.id)), isNull(eventsOutbox.ackedAt)));
@@ -559,7 +562,7 @@ const handler = createMcpHandler((server) => {
 
   server.registerTool("get_feedback_summary", {
     title: "Get feedback summary",
-    description: "Aggregate the owner's verdicts and reason taxonomy; repeated reasons are the search learning signal.",
+    description: "Aggregate the owner's verdicts and pass reasons, as shown in Insights. Managed searches do not read these reasons.",
     inputSchema: z.object({ since: z.string().optional() }),
   }, async (input) => {
     const since = optionalDate(input.since) ?? new Date(0);
@@ -614,7 +617,7 @@ const handler = createMcpHandler((server) => {
     const db = getDb();
     const occurredAt = new Date(input.occurred_at);
     await db.transaction(async (tx) => {
-      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1);
+      const [current] = await tx.select({ status: jobs.status, triagedAt: jobs.triagedAt }).from(jobs).where(eq(jobs.id, input.job_id)).limit(1).for("update");
       if (!current) throw new Error("Job not found");
       await tx.insert(rejections).values({ jobId: input.job_id, occurredAt, stage: input.stage, reasonCategory: input.reason_category, reasonDetail: input.reason_detail, learningMd: input.learning_md, responseNeeded: input.response_needed }).onConflictDoUpdate({
         target: rejections.jobId,
@@ -622,7 +625,7 @@ const handler = createMcpHandler((server) => {
       });
       if (current.status !== "rejected") {
         await tx.update(jobs).set({ status: "rejected", statusChangedAt: occurredAt }).where(eq(jobs.id, input.job_id));
-        await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: "rejected", note: input.reason_detail ?? "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "assistant" });
+        await tx.insert(jobStatusHistory).values({ jobId: input.job_id, fromStatus: current.status, toStatus: "rejected", note: input.reason_detail ?? "Rejection recorded", fromTriaged: Boolean(current.triagedAt), actor: "assistant", createdAt: await historyClock(tx, input.job_id) });
       }
       await tx.insert(activityLog).values({ actor: "assistant", type: "rejection_recorded", jobId: input.job_id, message: "Recorded a rejection and its learning.", payload: { occurred_at: occurredAt.toISOString(), stage: input.stage, reason_category: input.reason_category, reason_detail: input.reason_detail, learning_md: input.learning_md, response_needed: input.response_needed } });
     });

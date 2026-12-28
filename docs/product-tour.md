@@ -8,6 +8,8 @@ Job Seeker brings the decisions, documents, and follow-through of a job search i
 
 Home brings together your weekly application target, roles to review, upcoming interviews, follow-ups, and CV changes awaiting a decision. Pending and failed requests remain visible so you can act on them.
 
+Each role to review shows its best reason and main concern. Shortlist, Later, or Pass it with one tap; Undo stays on the row while you are on Home, and a pass can take a reason for Insights. After you open a role's original posting, Home asks whether you applied, so one more tap records the application.
+
 ![Home: weekly progress, decisions waiting for you, scored roles, and upcoming interviews](screenshots/dashboard.png)
 
 ## Keep the whole pipeline in view
