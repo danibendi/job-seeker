@@ -1,3 +1,4 @@
+import { LINKEDIN_PLACE } from "./executor-options";
 import { formatShortDate } from "./format";
 import { LINKEDIN_CATCH_UP_MAX_SECONDS, linkedinLookbackDays } from "./linkedin-connection-state";
 
@@ -69,7 +70,7 @@ const REST_CAUSES: Record<string, string> = {
  * cancelled because LinkedIn was all it had to read.
  */
 export function linkedinSkippedLabel(linkedinSkipped: unknown, detail?: unknown, timeZone?: string) {
-  if (linkedinSkipped === "signed_out") return "LinkedIn skipped: signed out. Sign in again in Settings → Search.";
+  if (linkedinSkipped === "signed_out") return `LinkedIn skipped: signed out. Sign in again in ${LINKEDIN_PLACE}.`;
   if (linkedinSkipped === "not_connected") return "LinkedIn skipped: not connected.";
   if (linkedinSkipped === "daily_done") return "LinkedIn skipped: today's reading is done.";
   if (linkedinSkipped === "profile_saving") return "LinkedIn skipped: the browser is saving your sign-in.";

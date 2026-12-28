@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Pipeline } from "@/components/pipeline";
 import { getAppTimeZone, getPipelineData, getSearchSettings } from "@/lib/data";
-import { postingRowWarning } from "@/lib/posting-status";
+import { movedToClosedRecently, postingRowWarning } from "@/lib/posting-status";
 import { createManualJob } from "@/lib/actions";
 import { SaveForm } from "@/components/save-form";
 import { Input, Textarea } from "@/components/ui/input";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function PipelinePage() {
   const [rows, settings, timeZone] = await Promise.all([getPipelineData(), getSearchSettings(), getAppTimeZone()]);
   const now = new Date();
-  const items = rows.map((item) => ({ ...item, posting: postingRowWarning(item.job, now, timeZone) }));
+  const items = rows.map((item) => ({ ...item, posting: postingRowWarning(item.job, now, timeZone), movedRecently: movedToClosedRecently(item.job, now) }));
   const active = items.filter((item) => ["to_apply", "applied", "screening", "interviewing", "offer"].includes(item.job.status)).length;
   return <>
     <header className="page-head"><div><h1>Pipeline</h1><p className="sub">{active} active {active === 1 ? "role" : "roles"}</p></div></header>

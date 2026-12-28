@@ -1177,20 +1177,23 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
   });
 
   it("does not hide Search now behind a reading the app planned itself", async () => {
-    const data = await import("../src/lib/data");
+    // Activity hides Search now while any request is a search the owner is waiting for.
+    const { ownerSearchInProgress } = await import("../src/lib/search-history");
+    const searchShownAsQueued = async () => (await sql<{ purpose: string; status: string; payload: Record<string, unknown> | null }[]>`
+      select purpose, status, payload from requests`).some((request) => ownerSearchInProgress(request));
     await sql`update linkedin_connection set next_read_at = ${at("10:00")} where id = 'owner'`;
     vi.setSystemTime(at("09:45"));
     expect(await tasks.runLinkedinReadTick(at("09:45"), () => 0)).toEqual({ state: "queued", created: true });
-    expect(await data.isSearchQueued()).toBe(false);
+    expect(await searchShownAsQueued()).toBe(false);
     const reading = await claimAt(at("10:00")) as Claim;
     expect(reading.task.payload.linkedinSitting).toBe(true);
-    expect(await data.isSearchQueued()).toBe(false);
+    expect(await searchShownAsQueued()).toBe(false);
     // The owner's own search hides it, as before. It runs beside the reading and leaves LinkedIn out.
     const own = await searchNow(at("10:05"));
     expect(own.task.payload).toMatchObject({ sources: ["public"], linkedinSkipped: "busy" });
-    expect(await data.isSearchQueued()).toBe(true);
+    expect(await searchShownAsQueued()).toBe(true);
     await finish(own, at("10:10"), null);
-    expect(await data.isSearchQueued()).toBe(false);
+    expect(await searchShownAsQueued()).toBe(false);
   });
 
   it("sends nothing for a planned reading that found no new role, and the usual message for every other search", async () => {

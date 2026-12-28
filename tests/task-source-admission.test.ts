@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { activityLog, agentTasks, companies, cvVariants, jobs, linkedinSnapshots, watchlistRoles } from "../src/db/schema";
+import { activityLog, agentTasks, companies, cvVariants, jobs, linkedinSnapshots, watchlistRoles, workspaces } from "../src/db/schema";
 import { discoveredJobSchema, finishLinkedinEvaluation, linkedinPromotionEvidenceIssue, publicDiscoveredJobSchema, saveDiscoveredJob, type LinkedinEvaluationCompletion, type TaskRow, type TaskTx } from "../src/lib/task-capabilities";
 import { effectiveSearchPolicy, DEFAULT_SEARCH_SETTINGS } from "../src/lib/settings";
 
@@ -22,7 +22,7 @@ function fixture() {
   return { task, input };
 }
 
-function database({ known = false, cvExists = true } = {}) {
+function database({ known = false, cvExists = true, assistant = "" } = {}) {
   const writes: { table: unknown; value: Record<string, unknown> }[] = [];
   const updates: { table: unknown; value: Record<string, unknown> }[] = [];
   const selected: unknown[] = [];
@@ -33,7 +33,8 @@ function database({ known = false, cvExists = true } = {}) {
       const rows = table === jobs ? (known ? [{ id: "existing", recommendedCvVariantId: "owner-selected" }] : [])
         : table === cvVariants ? (cvExists ? [{ id: cvId }] : [])
         : table === companies ? [{ id: "company", name: "Synthetic Employer" }]
-        : table === activityLog ? [{ total: 0 }] : [];
+        : table === activityLog ? [{ total: 0 }]
+        : table === workspaces && assistant ? [{ assistantLabel: assistant }] : [];
       return { where: () => ({ limit: async () => rows, then: (resolve: (value: unknown) => unknown) => Promise.resolve(rows).then(resolve) }) };
     } }),
     insert: (table: unknown) => ({ values: (value: Record<string, unknown>) => {
@@ -228,6 +229,18 @@ describe("actual source admission", () => {
     expect(payload).toMatchObject({ sourceVerification: input.source_verification, sourceVerificationAuthority: "server_direct_fetch", serverSourceReceipt: { receipt_id: input.source_verification.server_receipt_id, authority: "server_direct_fetch" } });
     // A Watchlist role with the same link is marked saved, whichever source saved it.
     expect(db.updates.some((update) => update.table === watchlistRoles && update.value.decision === "saved")).toBe(true);
+  });
+
+  it("names the assistant on the Timeline as the owner's screens do, not the kind of worker", async () => {
+    const { task, input } = fixture();
+    const named = database({ assistant: "Orbit" });
+    await saveDiscoveredJob(task, input, named.tx);
+    expect(named.writes.find(write => write.table === activityLog)?.value.message).toBe("Orbit found Engineer at Synthetic Employer.");
+    const unnamed = database();
+    await saveDiscoveredJob(task, input, unnamed.tx);
+    expect(unnamed.writes.find(write => write.table === activityLog)?.value.message).toBe("Assistant found Engineer at Synthetic Employer.");
+    // Reading the name never creates the workspace row.
+    expect(unnamed.writes.some(write => write.table === workspaces)).toBe(false);
   });
 
   it("rejects an unknown CV and never replaces an existing job's selection", async () => {

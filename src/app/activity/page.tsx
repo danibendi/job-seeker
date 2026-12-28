@@ -3,20 +3,23 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight, Ban, Bot, CircleCheck, Clock3, FileText, LoaderCircle, MessageCircle, Search, Settings2, ThumbsUp } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
 import { TaskRefresh } from "@/components/task-refresh";
-import { AppBar } from "@/components/app-bar";
 import { AskAssistant } from "@/components/ask-assistant";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { HashScroll } from "@/components/hash-scroll";
 import { Markdown } from "@/components/markdown";
 import { ResumeAssistant } from "@/components/resume-assistant";
-import { SearchNow } from "@/components/search-now";
+import { PlaceText } from "@/components/place-text";
+import { SearchNowAppBar } from "@/components/search-now";
 import { SubmitButton } from "@/components/submit-button";
 import { retryRequest } from "@/lib/actions";
+import { requestResponse } from "@/lib/agent-tasks";
 import { getActivityData } from "@/lib/data";
-import { formatShortDate, formatTime, humanize } from "@/lib/format";
+import { formatShortDate, formatTime, humanize, roleName } from "@/lib/format";
+import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, type SearchOutcomeKind } from "@/lib/search-history";
+import { cancelledByOwner } from "@/lib/owner-cancel";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -59,7 +62,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const { timeZone, assistantStatus } = data;
   const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
-  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now) }));
+  const usualMinutes = usualSearchMinutes(data.searches);
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes) }));
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;
@@ -69,6 +73,15 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const hasAssistant = assistantStatus.state !== "none";
   // A LinkedIn reading the app planned itself never hides Search now.
   const searchQueued = data.requests.some(({ request }) => ownerSearchInProgress(request));
+  // Running means a worker has it now: not paused with the assistant, and not left behind by a worker that stopped.
+  const searchRunning = !waitingOnOwner && data.requests.some(({ request }) => ownerSearchInProgress(request) && request.status === "in_progress" && !interruptedRequests.has(request.id));
+  const requestLabel = (request: { id: string; status: string; errorMd: string | null }) => {
+    if (cancelledByOwner(request)) return "Cancelled by you";
+    if (request.status === "answered" || request.status === "failed" || request.status === "dismissed") return humanize(request.status);
+    if (request.status === "in_progress" && !interruptedRequests.has(request.id)) return "In progress";
+    const reason = data.requestWaitReasons[request.id] ?? assistantStatus.waitReason;
+    return reason ? `Waiting · ${reason}` : "Waiting";
+  };
   const dayOf = (date: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(date);
   const grouped = new Map<string, typeof data.events>();
   for (const event of data.events) { const key = dayOf(event.entry.createdAt); grouped.set(key, [...(grouped.get(key) ?? []), event]); }
@@ -76,15 +89,15 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   return <>
     <HashScroll />
     <TaskRefresh active={moving || waitingOnOwner || hasAssistant} intervalMs={moving ? 5_000 : waitingOnOwner ? 30_000 : 60_000} />
-    <AppBar title="Agent activity" back="/more" actions={<SearchNow queued={searchQueued} />} />
+    <SearchNowAppBar title="Agent activity" back="/more" queued={searchQueued} running={searchRunning} />
     <AssistantStatusRow status={assistantStatus} variant="activity" action={assistantStatus.resumable ? <ResumeAssistant assistantLabel={assistantStatus.assistantLabel} /> : undefined} />
     <nav className="scroller" aria-label="View" style={{ marginBottom: 10 }}>{TABS.map((option) => <Link key={option.id} aria-current={tab === option.id ? "page" : undefined} className={`seg ${tab === option.id ? "active" : ""}`} href={`/activity?tab=${option.id}`}>{option.label}</Link>)}</nav>
 
     {tab === "timeline" && (grouped.size ? <div className="card card-pad">{[...grouped.entries()].map(([day, events]) => <div key={day}>
       <div className="overline timeline-day">{day}</div>
-      <div className="timeline">{events.map(({ entry, job }) => { const { Icon, tone } = iconFor(entry.type, entry.actor); return <div className="timeline-item" key={entry.id}>
+      <div className="timeline">{events.map(({ entry, job, company }) => { const { Icon, tone } = iconFor(entry.type, entry.actor); return <div className="timeline-item" key={entry.id}>
         <span className={`timeline-icon ${tone}`}><Icon aria-hidden /></span>
-        <div><div className="timeline-text">{entry.message}{job && <> <Link href={`/jobs/${job.id}`}>Open</Link></>}</div><div className="timeline-sub">{entry.actor === "assistant" ? "Assistant" : entry.actor === "system" ? "System" : "You"} · {humanize(entry.type)}</div></div>
+        <div><div className="timeline-text">{plainStageNames(entry.message)}{job && <> <Link href={`/jobs/${job.id}`}>{roleName(job.title, company?.name)}</Link></>}</div><div className="timeline-sub">{entry.actor === "assistant" ? "Assistant" : entry.actor === "system" ? "System" : "You"} · {humanize(entry.type)}</div></div>
         <div className="timeline-time">{formatTime(entry.createdAt, timeZone)}</div>
       </div>; })}</div>
     </div>)}</div> : <EmptyState title="Nothing logged yet" />)}
@@ -95,9 +108,13 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
         // What the search read on LinkedIn, or why it left LinkedIn out, in the app's own words.
         const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search, timeZone)].filter((note): note is string => Boolean(note));
-        return <div className="run-row srow" key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
+        const answer = search.status === "succeeded" && search.result ? requestResponse(search.result) : null;
+        return <div className="run-row srow" key={search.id} style={answer || search.failure ? { alignItems: "start" } : undefined} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
-          <span style={{ minWidth: 0 }}><span className="title">{formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}>{note}</span>)}</span>
+          <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user", "cancelled"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
+            {search.failure && <p className="error tiny"><PlaceText text={search.failure} /></p>}
+            {answer && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={answer} /></Disclosure>}
+          </div>
         </div>;
       })}</div></div>
       {/* A plain link: a full page load, unaffected by client navigation that a refresh can cancel (DEV-140). It lands on the first new row. */}
@@ -110,10 +127,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
       </div>
       {data.requests.length ? <div className="card"><div className="list">{data.requests.map(({ request, job }) => <div className="row plain" key={request.id} style={{ alignItems: "start" }}>
         <div style={{ minWidth: 0 }}>
-          <div className="title">{request.text}</div>
-          <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {request.status === "answered" ? "Answered" : request.status === "failed" ? "Failed" : request.status === "dismissed" ? "Dismissed" : request.status === "in_progress" && !interruptedRequests.has(request.id) ? "In progress" : "Waiting"}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
+          <div className="title">{data.requestTaskIds[request.id] ? <Link className="link row-link" href={`/operator#task-${data.requestTaskIds[request.id]}`}>{request.text}</Link> : request.text}</div>
+          <div className="meta">{formatShortDate(request.createdAt, timeZone)} · {requestLabel(request)}{request.purpose === "search_now" && " · Search"}{job && <> · <Link className="link" href={`/jobs/${job.id}`}>{job.title}</Link></>}</div>
           {request.status === "answered" && request.responseMd && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={request.responseMd} /></Disclosure>}
-          {request.status === "failed" && request.errorMd && <p className="error tiny">{request.errorMd}</p>}
+          {request.status === "failed" && !cancelledByOwner(request) && request.errorMd && <p className="error tiny"><PlaceText text={request.errorMd} /></p>}
         </div>
         {request.status === "failed" && <form action={retryRequest}><input type="hidden" name="requestId" value={request.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Retry</SubmitButton></form>}
       </div>)}</div></div> : <EmptyState title="No requests yet" />}

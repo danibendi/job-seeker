@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, Minus } from "lucide-react";
+import { wakeAfterSubmit } from "@/lib/router-wake";
+import { guardTap, rowsMoved } from "@/lib/tap-guard";
 import { PassReasonSheet, REASON_LABELS, type FeedbackReason, type Verdict } from "@/components/feedback-sheet";
 import { Score } from "@/components/score";
 import { Button } from "@/components/ui/button";
@@ -26,15 +28,17 @@ type Decision = { row: ReviewRow; verdict: Verdict; receipt: DecisionResult; rea
 
 const OUTCOME: Record<Verdict, string> = { relevant: "Shortlisted", maybe: "Saved for later", irrelevant: "Passed" };
 const FAILED = "That did not save. Try again.";
-// The notices under the list: the link fills the line and has some height of its own, for a thumb.
+// The notice under the list: the link fills the line and has some height of its own, for a thumb.
 const NOTICE = { textAlign: "center", marginTop: 4 } as const;
 const NOTICE_LINK = { display: "block", padding: "4px 0" } as const;
 
 /**
- * Review next on Home: decide each role with one tap. A decided row shrinks to its outcome with
- * Undo until Home reloads, and the next role joins so the list keeps `size` roles to decide.
+ * Review next on Home: decide each role with one tap. A decided row shrinks to the role's title and
+ * its outcome, with Undo, until Home reloads, and the next role joins so the list keeps `size` roles to decide.
+ * Home's "To review" number jumps here (`#review-next`): `total` is that number, and the heading links to all of them whenever
+ * the list holds fewer roles to decide than it counts, also when a decision kept here no longer matches the stored one.
  */
-export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; movedToClosed?: number; assistantLabel: string }) {
+export function ReviewNext({ rows, size, total, hidden, assistantLabel }: { rows: ReviewRow[]; size: number; total: number; hidden: number; assistantLabel: string }) {
   const [order, setOrder] = useState<string[]>([]);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -63,6 +67,17 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
     setRestored((current) => [...current].some((id) => present.has(id)) ? new Set([...current].filter((id) => !present.has(id))) : current);
   }, [rows]);
 
+  // Opened with #review-next in the address (the To review number in a new tab): show the section, then take the fragment off for the reason SectionLink gives.
+  // A frame later, so Next.js has patched replaceState on a fresh page load; before that it would not learn the new address, and Back from a role would keep showing the role.
+  useEffect(() => {
+    if (window.location.hash !== "#review-next") return;
+    document.getElementById("review-next")?.scrollIntoView();
+    const frame = window.requestAnimationFrame(() => {
+      if (window.location.hash === "#review-next") window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
   useEffect(() => {
     if (!focusUndo) return;
     document.getElementById(`undo-${focusUndo}`)?.focus();
@@ -86,12 +101,16 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
       const form = new FormData();
       form.set("jobId", row.id);
       form.set("verdict", verdict);
+      // A tap raises no submit event, so start the wake that lets the action's page update land (DEV-140).
+      wakeAfterSubmit();
       const receipt = await addFeedback(form);
       if (!receipt) throw new Error("Already reviewed");
       setOrder(shown);
       setFlag<Decision>(setDecisions, row.id, { row, verdict, receipt, reasons: [] });
       setRestored((current) => { const next = new Set(current); next.delete(row.id); return next; });
       setFocusUndo(row.id);
+      // The row shrinks and the ones under it move up; this row stays, and its Undo works at once (see guardTap).
+      rowsMoved(`review:${row.id}`);
     } catch {
       setFlag<string>(setErrors, row.id, FAILED);
     } finally {
@@ -107,10 +126,12 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
     try {
       const form = new FormData();
       form.set("receipt", decision.receipt.token);
+      wakeAfterSubmit();
       await undoDecision(form);
       snapshots.current.set(id, decision.row);
       setRestored((current) => new Set(current).add(id));
       setFlag<Decision>(setDecisions, id, undefined);
+      rowsMoved();
     } catch {
       setFlag<string>(setErrors, id, FAILED);
     } finally {
@@ -120,8 +141,12 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
 
   const visible = list.map((id) => decisions[id] ?? byId.get(id) ?? snapshots.current.get(id)).filter(Boolean);
 
-  return <section className="section">
-    <div className="section-head"><h2>Review next</h2>{total > size && <Link href="/pipeline?stage=sourced">All {total}</Link>}</div>
+  // "All N" leads to the roles the number counts and this list does not show. A role kept here after an undo is not always
+  // one of them (the minimum fit may have been raised since), so only the rows the server sent count as shown.
+  const counted = list.filter((id) => !decisions[id] && byId.has(id)).length;
+
+  return <section className="section" id="review-next" tabIndex={-1} aria-labelledby="review-next-title">
+    <div className="section-head"><h2 id="review-next-title">Review next</h2>{total > counted && <Link href="/pipeline?stage=sourced">All {total}</Link>}</div>
     {visible.length ? <div className="card rv-card"><div className="list rv-list">
       {list.map((id) => {
         const decision = decisions[id];
@@ -129,12 +154,15 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
         if (decision) {
           const { row, verdict, reasons } = decision;
           const status = `${OUTCOME[verdict]}${reasons.map((reason) => ` · ${REASON_LABELS[reason]}`).join("")}`;
-          return <div className="rv" key={id} role="group" aria-label={`${row.title}, ${row.company}`}>
+          return <div className="rv" key={id} data-row={`review:${id}`} onClickCapture={guardTap} role="group" aria-label={`${row.title}, ${row.company}`}>
             <div className="rv-done">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
-              <span className="rv-status truncate" aria-live="polite">{status}{verdict === "relevant" && <> · <Link className="link rv-where" href="/pipeline?stage=to_apply">in Pipeline</Link></>}</span>
+              <span style={{ minWidth: 0 }}>
+                <span className="rv-role truncate">{row.title}</span>
+                <span className="rv-status truncate" aria-live="polite">{status}{verdict === "relevant" && <> · <Link className="link rv-where" href="/pipeline?stage=to_apply">in Pipeline</Link></>}</span>
+              </span>
               <span className="rv-dacts">
-                {verdict === "irrelevant" && !decision.explained && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
+                {verdict === "irrelevant" && !decision.explained && <Button className="btn-ghost btn-sm" type="button" disabled={busy[id]} aria-label={`Add a reason: ${row.title}`} onClick={() => setReasonFor(decision)}>Add a reason</Button>}
                 <Button id={`undo-${id}`} className="btn-ghost btn-sm" type="button" disabled={busy[id]} aria-label={`Undo: ${row.title}`} onClick={() => undo(decision)}>Undo</Button>
               </span>
             </div>
@@ -143,11 +171,11 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
         }
         const row = byId.get(id) ?? snapshots.current.get(id);
         if (!row) return null;
-        return <div className="rv" key={id} role="group" aria-label={`${row.title}, ${row.company}`}>
+        return <div className="rv" key={id} data-row={`review:${id}`} onClickCapture={guardTap} role="group" aria-label={`${row.title}, ${row.company}`}>
           <div className="rv-open">
             <div className="rv-head">
               <span className="monogram sm" aria-hidden>{row.initials}</span>
-              <span style={{ minWidth: 0 }}><span className="title truncate">{row.title}</span><span className="meta truncate">{row.meta}</span>{row.posting && <span className="note warn truncate">{row.posting}</span>}</span>
+              <span style={{ minWidth: 0 }}><span className="title truncate">{row.title}</span><span className="meta truncate">{row.meta}</span>{row.posting && <span className="note warn truncate">{row.posting}</span>}{row.fitScore === null && <span className="note truncate">Not scored yet</span>}</span>
               <span className="cluster" style={{ gap: 6, flexWrap: "nowrap" }}><Score value={row.fitScore} size="sm" /><ChevronRight className="chev" aria-hidden /></span>
               {row.reasons.length > 0 && <span className="rv-why">{row.reasons.map((reason) => <span className={`fx ${reason.direction === "+" ? "plus" : "minus"}`} key={`${reason.direction}${reason.factor}`}>
                 <span className="mk">{reason.direction === "+" ? <Check aria-hidden /> : <Minus aria-hidden />}</span>
@@ -165,9 +193,8 @@ export function ReviewNext({ rows, size, total, hidden, movedToClosed = 0, assis
         </div>;
       })}
     </div></div> : <div className="card empty"><strong>Inbox clear</strong><span className="small">New roles appear here after a search.</span></div>}
-    {/* Each notice is one link over its whole line, so a tap on the number or the words works too. */}
+    {/* One link over the whole line, so a tap on the number or the words works too. */}
     {hidden > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=sourced&min=0" style={NOTICE_LINK}>{hidden} low-fit {hidden === 1 ? "role" : "roles"} hidden · <span className="link">show</span></Link></p>}
-    {movedToClosed > 0 && <p className="faint tiny" style={NOTICE}><Link href="/pipeline?stage=closed" style={NOTICE_LINK}>{movedToClosed} {movedToClosed === 1 ? "role" : "roles"} moved to Closed in the past 7 days · <span className="link">show</span></Link></p>}
 
     <PassReasonSheet
       pass={reasonFor ? { jobId: reasonFor.row.id, feedbackId: reasonFor.receipt.feedbackId ?? "", title: reasonFor.row.title } : null}

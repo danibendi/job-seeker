@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { passesFitFilter, pipelineSearch, pipelineViewFromSearch, type PipelineView } from "../src/lib/pipeline-view";
+import { passesFitFilter, pipelineQueryFromSearch, pipelineSearch, pipelineViewFromSearch, type PipelineView } from "../src/lib/pipeline-view";
 
 const read = (search: string, minimumFitScore = 60) => pipelineViewFromSearch(new URLSearchParams(search), minimumFitScore);
 
@@ -33,5 +33,19 @@ describe("Pipeline address", () => {
     for (const view of views) expect(read(pipelineSearch(view))).toEqual(view);
     expect(pipelineSearch({ stage: "active", min: 0, view: "list" })).toBe("");
     expect(pipelineSearch({ stage: "sourced", min: 0, view: "list" })).toBe("stage=sourced&min=0");
+  });
+
+  it("keeps the search text, so Back from a role returns to the narrowed list", () => {
+    const view: PipelineView = { stage: "closed", min: 0, view: "list" };
+    const search = pipelineSearch(view, "Fern hollow & co");
+    expect(search).toBe("stage=closed&q=Fern+hollow+%26+co");
+    expect(pipelineQueryFromSearch(new URLSearchParams(search))).toBe("Fern hollow & co");
+    // The view reads back the same with a search text in the address.
+    expect(read(search)).toEqual(view);
+    // Nothing typed, or only spaces, leaves the address as it was.
+    expect(pipelineSearch(view)).toBe("stage=closed");
+    expect(pipelineSearch(view, "  ")).toBe("stage=closed");
+    expect(pipelineSearch({ stage: "active", min: 0, view: "list" }, "fern")).toBe("q=fern");
+    expect(pipelineQueryFromSearch(new URLSearchParams("stage=closed"))).toBe("");
   });
 });

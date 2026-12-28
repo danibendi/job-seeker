@@ -64,3 +64,17 @@ export function revealWhenRendered(elementId: string, env: RevealEnv = { documen
   timer = win.setTimeout(stop, WAIT_MS);
   return stop;
 }
+
+type Edges = { top: number; bottom: number };
+
+/**
+ * How far to scroll (positive is down) so a Watchlist row just opened shows whole between the
+ * app bar and the phone's bottom navigation (`view`): opening a row near the bottom of the screen
+ * showed only its first line. Nothing moves while its end is already in view. A row taller than
+ * the space brings its top to just under the app bar instead.
+ */
+export function openedRowScrollDelta(row: Edges, view: Edges, gap = 12) {
+  if (row.bottom <= view.bottom) return 0;
+  const fits = row.bottom - row.top + 2 * gap <= view.bottom - view.top;
+  return fits ? row.bottom - view.bottom + gap : row.top - view.top - gap;
+}

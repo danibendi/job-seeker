@@ -4,15 +4,14 @@ import { useState } from "react";
 import { saveScheduleSettings } from "@/lib/actions";
 import { SCHEDULE_FREQUENCIES, WEEKDAYS, scheduleSummary, type SearchSchedule } from "@/lib/settings";
 import { SaveForm } from "@/components/save-form";
-import { SearchNow } from "@/components/search-now";
 import { Input, Select } from "@/components/ui/input";
 
-type Props = { schedule: SearchSchedule; tailorCvSuggestions: boolean; timeZone: string; searchQueued: boolean };
+type Props = { schedule: SearchSchedule; tailorCvSuggestions: boolean; timeZone: string };
 
-export function ScheduleForm({ schedule: initial, tailorCvSuggestions, timeZone, searchQueued }: Props) {
+export function ScheduleForm({ schedule: initial, tailorCvSuggestions, timeZone }: Props) {
   const [schedule, setSchedule] = useState(initial);
   const pickDays = schedule.frequency === "weekly" || schedule.frequency === "custom";
-  return <SaveForm action={saveScheduleSettings} className="card card-pad settings-card" footer={<SearchNow queued={searchQueued} />}>
+  return <SaveForm action={saveScheduleSettings} className="card card-pad settings-card">
     <div className="between"><h2>Search schedule</h2><span className="pill outline">{scheduleSummary(schedule, timeZone)}</span></div>
     <label className="switch-row" style={{ borderTop: 0 }}><span className="switch-text">Scheduled searches</span><span className="switch"><input type="checkbox" name="enabled" checked={schedule.enabled} onChange={(event) => setSchedule({ ...schedule, enabled: event.target.checked })} /><span /></span></label>
     <div className="field-grid">

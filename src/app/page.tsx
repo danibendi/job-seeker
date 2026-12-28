@@ -2,12 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AlertTriangle, CalendarClock, ChevronRight, FileText, LogIn, MessageCircleWarning, SlidersHorizontal } from "lucide-react";
 import { AssistantStatusRow } from "@/components/assistant-status-row";
+import { FoldedRows } from "@/components/folded-rows";
 import { NeedsYou } from "@/components/needs-you";
 import { RefreshWhenStale } from "@/components/refresh-when-stale";
+import { MovedToClosed } from "@/components/moved-to-closed";
 import { ReviewNext, type ReviewRow } from "@/components/review-next";
+import { SectionLink } from "@/components/section-link";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
-import { getTodayData } from "@/lib/data";
+import { getSearchSettings, getTodayData } from "@/lib/data";
 import { homeAssistantStatus } from "@/lib/assistant-status";
 import { getHomeLinkedinPhase } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
@@ -25,9 +28,11 @@ export const metadata: Metadata = { title: "Home" };
 export const dynamic = "force-dynamic";
 
 const REVIEW_ROWS = 5;
+/** Follow-ups shown before the rest fold behind one row. One row more is shown rather than folded on its own. */
+const FOLLOW_UPS_SHOWN = 3;
 
 export default async function HomePage() {
-  const [data, phase] = await Promise.all([getTodayData(), getHomeLinkedinPhase()]);
+  const [data, phase, settings] = await Promise.all([getTodayData(), getHomeLinkedinPhase(), getSearchSettings()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
   const linkedinSignIn = phase === "signed_out";
   const headline = homeAssistantStatus(data.assistantStatus, phase);
@@ -54,6 +59,12 @@ export default async function HomePage() {
   }));
 
   const busy = headline.status.state === "working" || data.pendingRequests > 0 || reviewWaiting;
+  // Follow-ups can run to ten rows, which pushed Review next far down a phone: the first few show, the rest wait behind one row.
+  const followUps = data.followUps.map(({ job, company }) => <div className="row" key={job.id}>
+    <span className="menu-icon"><CalendarClock aria-hidden /></span>
+    <Link href={`/jobs/${job.id}`} style={{ minWidth: 0 }}><span className="title truncate">Follow up with {company.name}</span><span className="meta truncate">{job.title}</span></Link>
+    <form action={completeFollowUp}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Done</SubmitButton></form>
+  </div>);
 
   return <>
     <RefreshWhenStale renderedAt={now.getTime()} />
@@ -66,10 +77,15 @@ export default async function HomePage() {
     <section className="hero" aria-label="This week">
       <div className="overline">This week</div>
       <div className="hero-stats">
-        <Link className="hero-stat" href="/pipeline?stage=sourced"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review</span></Link>
-        <Link className="hero-stat" href="/pipeline?stage=applied"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
+        {/* Roles waiting for a decision, at or above the search's minimum fit. When that hides some, the label says so ("fit ≥ 70"), as Pipeline's filter does.
+            The number jumps to Review next below, which decides them with one tap and links to all of them when it shows fewer. */}
+        <SectionLink className="hero-stat" section="review-next"><span className={`value ${data.stats.review ? "brand" : ""}`}>{data.stats.review}</span><span className="label">To review{data.stats.hidden > 0 && <small>fit ≥ {settings.minimumFitScore}</small>}</span></SectionLink>
+        {/* This week's applications against the weekly goal. */}
+        <Link className="hero-stat" href="/insights"><span className="value">{data.stats.applications}{data.stats.target ? <small>/{data.stats.target}</small> : null}</span><span className="label">Applied</span></Link>
+        {/* Roles in screening, interviews or at an offer. */}
         <Link className="hero-stat" href="/pipeline?stage=interviewing"><span className="value">{data.stats.interviewing}</span><span className="label">In talks</span></Link>
       </div>
+      <MovedToClosed counts={data.stats.movedToClosed} />
     </section>
 
     <AssistantStatusRow {...headline} variant="home" />
@@ -81,11 +97,9 @@ export default async function HomePage() {
         <Link href={`/cv?tailoring=${tailoring.id}`} style={{ minWidth: 0 }}><span className="title truncate">CV changes for {company.name}</span><span className="meta truncate">{tailoring.changes.filter((change) => change.decision === "pending").length} to decide · {job.title}</span></Link>
         <form action={dismissTailoring}><input type="hidden" name="tailoringId" value={tailoring.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Dismiss</SubmitButton></form>
       </div>)}
-      {data.followUps.map(({ job, company }) => <div className="row" key={job.id}>
-        <span className="menu-icon"><CalendarClock aria-hidden /></span>
-        <Link href={`/jobs/${job.id}`} style={{ minWidth: 0 }}><span className="title truncate">Follow up with {company.name}</span><span className="meta truncate">{job.title}</span></Link>
-        <form action={completeFollowUp}><input type="hidden" name="jobId" value={job.id} /><SubmitButton className="btn-ghost btn-sm" pendingLabel="…">Done</SubmitButton></form>
-      </div>)}
+      {followUps.length > FOLLOW_UPS_SHOWN + 1
+        ? <>{followUps.slice(0, FOLLOW_UPS_SHOWN)}<FoldedRows label={`Show all ${followUps.length} follow-ups`}>{followUps.slice(FOLLOW_UPS_SHOWN)}</FoldedRows></>
+        : followUps}
       {data.failedRequests.map((request) => <div className="row" key={request.id} style={{ alignItems: "flex-start" }}>
         <span className="menu-icon" style={{ background: "var(--bad-soft)", color: "var(--bad-ink)" }}><MessageCircleWarning aria-hidden /></span>
         <span style={{ minWidth: 0 }}>
@@ -113,7 +127,7 @@ export default async function HomePage() {
       </Link>}
     </NeedsYou>
 
-    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} movedToClosed={data.stats.movedToClosed} assistantLabel={data.workspace.assistantLabel} />
+    <ReviewNext rows={review} size={REVIEW_ROWS} total={data.stats.review} hidden={data.stats.hidden} assistantLabel={data.workspace.assistantLabel} />
 
     {data.interviews.length > 0 && <section className="section">
       <div className="section-head"><h2>Coming up</h2><Link href="/interviews">All</Link></div>

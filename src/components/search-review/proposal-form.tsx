@@ -18,6 +18,12 @@ function ChangeValues({ change }: { change: ReviewChange }) {
     {shown.from && <p className="drop"><span className="sr-only">Now: </span><s>{shown.from}</s></p>}
     {shown.to ? <p className="add"><span className="sr-only">Proposed: </span>{shown.to}</p> : <p className="none">No additional preferences</p>}
   </div>;
+  if (shown.kind === "lines") return <div className="dtext">{shown.blocks.map((block, index) => block.tone === "drop"
+    ? <p className="drop" key={index}><span className="sr-only">Now: </span><s>{block.text}</s></p>
+    : block.tone === "add"
+      ? <p className="add" key={index}><span className="sr-only">Proposed: </span>{block.text}</p>
+      : <p className="keep" key={index}><span className="sr-only">Stays: </span>{block.text}</p>)}
+  </div>;
   return <div className="dchips">{shown.chips.map((chip) => chip.tone === "drop"
     ? <span className="pill bad dchip drop" key={`d-${chip.text}`}><Minus aria-label="Remove" /><s>{chip.text}</s></span>
     : chip.tone === "add"

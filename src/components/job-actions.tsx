@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CalendarPlus, FileText, RotateCcw, Sparkles } from "lucide-react";
 import { addInterview, moveJob, recordRejection, requestCvTailoring, retryRequest, undoLastJobMove } from "@/lib/actions";
-import { availableJobTransitions, JOB_STATUS_LABELS, quickAdvanceStatus } from "@/lib/job-workflow";
+import { availableJobTransitions, JOB_STATUS_LABELS, quickAdvanceStatus, stageLabel } from "@/lib/job-workflow";
 import { FeedbackSheet, type Verdict } from "@/components/feedback-sheet";
 import { InterviewFields } from "@/components/interview-fields";
 import { Sheet } from "@/components/sheet";
@@ -69,7 +69,7 @@ export function JobActions(props: Props) {
 
     <FeedbackSheet jobId={props.jobId} verdict={verdict} assistantLabel={props.assistantLabel} onClose={() => setVerdict(null)} />
 
-    <Sheet open={sheet === "status"} onClose={close} title="Change status" subtitle={`Now: ${JOB_STATUS_LABELS[props.status]}`} initialFocus="select">
+    <Sheet open={sheet === "status"} onClose={close} title="Change status" subtitle={`Now: ${stageLabel(props.status, !props.untriaged)}`} initialFocus="select">
       {transitions.length > 0 && <form action={async (form) => { await moveJob(form); close(); }}>
         <input type="hidden" name="jobId" value={props.jobId} />
         <label className="label" htmlFor="status-select">Move to</label>
