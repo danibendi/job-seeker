@@ -91,7 +91,7 @@ export default async function CvPage({ searchParams }: { searchParams: Promise<{
       </div>
     </header>
     <CreateCvForm />
-    <div className="scroller" role="tablist" aria-label="CV variant">{data.variants.map((variant) => <Link key={variant.id} role="tab" aria-selected={variant.id === selected.id} className={`seg ${variant.id === selected.id ? "active" : ""}`} href={`/cv?variant=${variant.slug}${mode === "pdf" ? "&view=pdf" : ""}`}>{variant.name}{data.pending.some((item) => item.cvVariantId === variant.id && !item.roleCopy) && <span className="badge" aria-label="changes to review">•</span>}</Link>)}</div>
+    <nav className="scroller" aria-label="CV variant">{data.variants.map((variant) => <Link key={variant.id} aria-current={variant.id === selected.id ? "page" : undefined} className={`seg ${variant.id === selected.id ? "active" : ""}`} href={`/cv?variant=${variant.slug}${mode === "pdf" ? "&view=pdf" : ""}`}>{variant.name}{data.pending.some((item) => item.cvVariantId === variant.id && !item.roleCopy) && <span className="badge" aria-label="changes to review">•</span>}</Link>)}</nav>
     <CvToolbar variant={{ id: selected.id, slug: selected.slug, contentMd: selected.contentMd }} mode={mode} pdfUrl={pdfUrl} originalUrl={drive?.open ?? null} />
     {data.tailoring && <MobileReviewSheet pendingCount={pendingCount} title={`Changes for ${data.tailoring.company.name}`}><TailoringReview tailoring={data.tailoring.tailoring} job={{ id: data.tailoring.job.id, title: data.tailoring.job.title }} company={{ name: data.tailoring.company.name }} /></MobileReviewSheet>}
     {otherPending.length > 0 && <div className="only-mobile" style={{ marginBottom: 12 }}>{pendingList}</div>}

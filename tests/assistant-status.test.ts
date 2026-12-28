@@ -214,7 +214,38 @@ describe("assistant status derivation", () => {
       meta: "Usage limit reached · 2 requests waiting",
       waitReason: "Orbit is paused",
       tailoringWaitLabel: "CV tailoring waiting · Orbit is paused",
+      resumable: true,
     });
+
+    // A missing sign-in needs the operator, so the job seeker gets no Resume.
+    const signIn = computeAssistantStatus(baseInput({
+      workerPauses: [{ workerId: "codex-main", executor: "codex", reason: "login_required", pausedAt: new Date("2026-11-26T09:40:00Z") }],
+    }));
+    expect(signIn).toMatchObject({ state: "paused", resumable: false });
+
+    // A usage limit on the search worker stays resumable when an offline
+    // evaluation worker leads the headline.
+    const mixed = computeAssistantStatus(baseInput({
+      chosenExecutors: ["codex", "api"],
+      registeredWorkers: [{ id: "codex-main", executor: "codex" }, { id: "api-1", executor: "api" }],
+      workerContacts: [{ workerId: "codex-main", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:30Z") }],
+      workerPauses: [{ workerId: "codex-main", executor: "codex", reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") }],
+    }));
+    expect(mixed).toMatchObject({ state: "offline", resumable: true });
+
+    // An older sign-in pause on one worker must not hide a newer usage limit on its sibling.
+    const siblings = computeAssistantStatus(baseInput({
+      registeredWorkers: [{ id: "codex-a", executor: "codex" }, { id: "codex-b", executor: "codex" }],
+      workerContacts: [
+        { workerId: "codex-a", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:30Z") },
+        { workerId: "codex-b", executor: "codex", lastSeenAt: new Date("2026-11-26T10:19:30Z") },
+      ],
+      workerPauses: [
+        { workerId: "codex-a", executor: "codex", reason: "login_required", pausedAt: new Date("2026-11-26T09:00:00Z") },
+        { workerId: "codex-b", executor: "codex", reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") },
+      ],
+    }));
+    expect(siblings).toMatchObject({ state: "paused", meta: expect.stringContaining("Sign-in required"), resumable: true });
 
     // Another fresh unpaused worker for the same executor keeps the assistant available/working
     const now = new Date("2026-11-26T10:20:00Z");

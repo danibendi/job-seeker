@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { Bot, ChevronRight } from "lucide-react";
 import type { AssistantStatus } from "@/lib/assistant-status";
 
@@ -6,10 +7,13 @@ export function AssistantStatusRow({
   status,
   href,
   variant = "home",
+  action,
 }: {
   status: AssistantStatus;
   href?: string;
   variant?: "home" | "activity";
+  /** A button at the end of the row, such as Resume; only used on a row without a link. */
+  action?: ReactNode;
 }) {
   if (variant === "home" && status.state === "none") return null;
 
@@ -17,7 +21,10 @@ export function AssistantStatusRow({
     <span className={`menu-icon st-${status.tone}`}><Bot aria-hidden /></span>
     <span style={{ minWidth: 0 }}>
       <span className="title">{status.title}</span>
-      {status.meta && <span className="meta">{status.meta}</span>}
+      {status.meta && <span className="meta">{action
+        // Beside a button the row is narrow: wrap between the parts, not inside them.
+        ? status.meta.split(" · ").map((part, index) => <span key={index}>{index > 0 && " · "}<span className="nw">{part}</span></span>)
+        : status.meta}</span>}
     </span>
   </>;
 
@@ -30,7 +37,7 @@ export function AssistantStatusRow({
             <ChevronRight className="chev" aria-hidden />
           </Link>
         ) : (
-          <div className="row plain-icon">{content}</div>
+          <div className={`row plain-icon${action ? " has-action" : ""}`}>{content}{action}</div>
         )}
       </div>
     </div>

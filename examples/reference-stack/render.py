@@ -286,6 +286,8 @@ def render(config: dict, output: Path, warnings: list[str]) -> dict:
                 "token": secret_values["workerTokenFile"],
             }], separators=(",", ":")),
             "COMPASS_SCHEDULER_TOKEN": secret_values["schedulerTokenFile"],
+            # Operator → Setup offers only Codex unless the installation lists its executors.
+            "COMPASS_SELECTABLE_EXECUTORS": "hermes",
             "JOB_SEEKER_SOURCE_REVISION": config["sourceRevision"],
         }
         worker_values = {

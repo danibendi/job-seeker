@@ -7,6 +7,7 @@ import { controlAgentTask, resumeWorker } from "@/lib/actions";
 import { isSupersededAgentTaskCheckpoint } from "@/lib/agent-task-contract";
 import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecord } from "@/lib/agent-tasks";
 import { isInterruptedTask } from "@/lib/assistant-status";
+import { selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -42,6 +43,11 @@ function hasIncompleteLinkedinCoverage(task: AgentTaskRecord) {
 
 function executorName(executor: string) {
   return executor === "unassigned" ? "No executor chosen" : executor === "api" ? "API worker" : executor === "codex" ? "Codex" : "Hermes";
+}
+
+/** Executor name before the word "worker": "Codex", "Hermes", "API". */
+function workerName(executor: string) {
+  return executorName(executor).replace(/ worker$/, "");
 }
 
 const PAUSE_REASONS: Record<string, string> = {
@@ -83,8 +89,11 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
   </article>)}</>;
 }
 
+const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
+
 export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], interruptedTaskIds }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; interruptedTaskIds?: readonly string[] }) {
   const dismissed = new Set(dismissedRequestIds);
+  const offered = selectableExecutors();
   const interruptedIds = interruptedTaskIds ? new Set(interruptedTaskIds) : null;
   // Group evaluation children once; the list can hold the whole owner-action backlog.
   const evaluationsByParent = new Map<string, AgentTaskRecord[]>();
@@ -112,8 +121,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       <div className="between"><strong>{task.kind === "search" ? "Job search" : task.kind === "linkedin_evaluate" ? "LinkedIn evaluation" : task.kind === "cv_tailor" ? "CV tailoring" : "Question"}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
       {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : "LinkedIn daily search: past day."}{continuing && " Continuing from the saved position in the next task."}</p>}
-      {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${executorName(task.executor)} worker stopped during this task on its final attempt.` : `The ${executorName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
-      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? "Choose an executor below to let its worker pick this up." : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${executorName(task.executor)} worker is resumed or another ${executorName(task.executor)} worker comes back online.` : `Waiting until the paused ${executorName(task.executor)} worker is resumed.`) : `Waiting for the ${executorName(task.executor)} worker.`}</p>}
+      {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
+      {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? "Choose an executor below to let its worker pick this up." : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
       {requestDismissed && <p className="small muted">Request dismissed</p>}
       {replacedByTailoring && <p className="small muted">Replaced by CV tailoring; retry the request from the role or Home.</p>}
@@ -122,10 +131,11 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       {children.length > 0 && <div className="small">{children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length} evaluations pending · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}
       {partial && <div className="notice warn small"><strong>{hasIncompleteLinkedinCoverage(task) ? "LinkedIn coverage is incomplete." : "Search coverage is incomplete."}</strong>{coverage.map((line) => <div key={line}>{line}</div>)}</div>}
       {summary && <Markdown className="reader small" content={summary} />}
-      {task.parentTaskId && <Link className="small link" href={`/activity?tab=tasks#task-${task.parentTaskId}`}>Parent search</Link>}
+      {task.parentTaskId && <Link className="small link" href={`/operator#task-${task.parentTaskId}`}>Parent search</Link>}
       <details><summary className="small muted">Run details</summary><div className="small muted" style={{ overflowWrap: "anywhere" }}>Task {task.id}{task.claimedBy && <><br />Worker {task.claimedBy}</>}{task.leaseExpiresAt && task.status === "running" && !interrupted && <><br />Lease until {formatTime(task.leaseExpiresAt, timeZone)}</>}{task.externalRef && <><br />External run {task.externalRef}</>}{runSummary && <><br />{runSummary}</>}</div></details>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "start" }}>
-        {task.status === "queued" && <SaveForm action={controlAgentTask} label="Assign" pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><label className="sr-only" htmlFor={`executor-${task.id}`}>Executor</label><Select name="executor" id={`executor-${task.id}`} defaultValue={task.executor === "unassigned" ? "api" : task.executor}><option value="api">Direct API</option><option value="hermes">Hermes</option><option value="codex">Codex</option></Select></SaveForm>}
+        {task.status === "queued" && offered.length === 1 && task.executor !== offered[0] && <SaveForm action={controlAgentTask} label={`Assign to ${EXECUTOR_SHORT[offered[0]]}`} pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><input type="hidden" name="executor" value={offered[0]} /></SaveForm>}
+        {task.status === "queued" && offered.length > 1 && <SaveForm action={controlAgentTask} label="Assign" pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><label className="sr-only" htmlFor={`executor-${task.id}`}>Executor</label><Select className="field-sm" name="executor" id={`executor-${task.id}`} defaultValue={supportedExecutor(task.executor, offered) === "unassigned" ? offered[0] : supportedExecutor(task.executor, offered)}>{offered.map((executor) => <option value={executor} key={executor}>{EXECUTOR_SHORT[executor]}</option>)}</Select></SaveForm>}
         {active && <SaveForm action={controlAgentTask} label="Cancel" pendingLabel="Cancelling…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="cancel" /></SaveForm>}
         {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
       </div>

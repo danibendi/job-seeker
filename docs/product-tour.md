@@ -40,17 +40,21 @@ The interview list brings together dates, companies, stages, and outcomes. Each 
 
 ## See what agents are doing
 
-Activity separates durable tasks, the event timeline, search history, and your requests. Task records expose status, executor, attempts, and relevant errors; available actions depend on the task state. The demo keeps scheduling paused and executors unassigned.
+Activity shows what the assistant is doing in plain words: its status, a timeline, each search with its outcome (such as “Done · 13 roles checked”), and your requests. When the assistant stops at its subscription usage limit, **Resume** on the status row starts it again and reruns the held search, unless retry checks refuse it (for example when LinkedIn browser usage is unconfirmed); that search stays on hold for the operator in **Operator → Tasks**.
 
-![Agent activity: task statuses and execution details](screenshots/activity.png)
+![Agent activity: each search with its time and outcome](screenshots/activity.png)
+
+The person who runs the installation uses **More → Operator**. Its task list exposes status, executor, attempts, worker pauses and relevant errors; available actions depend on the task state. The demo keeps scheduling paused and executors unassigned.
+
+![Operator: task statuses and execution details](screenshots/operator.png)
 
 Ask a question from the general requests page or from an individual role. A configured worker processes it in the background and saves the answer in the app. Requests remain usable as a visible queue when a worker is unavailable.
 
 ![Requests: a saved answer, a waiting question, and a failed request with retry](screenshots/requests.png)
 
-Search history preserves run summaries and counts. These records help explain what happened; they do not establish that every job board or employer was exhaustively scanned. See [capability status](project-status.md) for the current discovery limitations.
+The operator's run log preserves summaries and counts of runs an outside assistant reported. These records help explain what happened; they do not establish that every job board or employer was exhaustively scanned. See [capability status](project-status.md) for the current discovery limitations.
 
-![Search history: a saved run summary and search counts](screenshots/search-history.png)
+![Run log: a saved run summary and search counts](screenshots/search-history.png)
 
 ## Learn from progress and outcomes
 
@@ -76,9 +80,11 @@ Settings separates factual CV content from search preferences. Set target roles,
 
 ![Location preferences: office locations, travel radius, and remote-work scope](screenshots/locations.png)
 
-Schedule settings control when searches are due, their budgets, and which configured executor handles each kind of work. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
+Schedule settings control when searches are due and whether CV suggestions are prepared. **Operator → Setup** shows which executor handles each kind of work (Codex on a ChatGPT subscription by default; an installation can offer Hermes or the direct API with `COMPASS_SELECTABLE_EXECUTORS`), the sources, and the search limits. A separate scheduler clock must be installed to act on this configuration. The [complete hosted-stack example](reference-stack.md) connects those pieces. Notification preferences also require a delivery integration; they do not create one by themselves.
 
-![Schedule: paused automation, bounded search settings, and executor controls](screenshots/schedule.png)
+![Schedule: paused automation and CV suggestions](screenshots/schedule.png)
+
+![Operator setup: executors, sources, and search limits](screenshots/operator-setup.png)
 
 ## Use the same workspace on your phone
 
