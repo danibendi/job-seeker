@@ -172,12 +172,12 @@
           },
           "linkedinUsed": {
             "details": 1,
-            "durationSeconds": 1,
+            "durationSeconds": 2,
             "pages": 1
           },
           "remaining": {
             "maxDetailFetches": 29,
-            "maxDurationSeconds": 299,
+            "maxDurationSeconds": 298,
             "maxPages": 9
           }
         }
@@ -359,12 +359,12 @@
           },
           "linkedinUsed": {
             "details": 1,
-            "durationSeconds": 1,
+            "durationSeconds": 2,
             "pages": 1
           },
           "remaining": {
             "maxDetailFetches": 29,
-            "maxDurationSeconds": 299,
+            "maxDurationSeconds": 298,
             "maxPages": 9
           }
         }

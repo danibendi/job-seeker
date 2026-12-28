@@ -250,7 +250,7 @@ class SessionCase(unittest.TestCase):
         """One run of the worker: it claims the stand-in's task and carries it out. Returns the runner and its exit code."""
         ticker = self.ticker = getattr(self, "ticker", None) or Ticker()
         routing = SearchRoutingAdapter(
-            app.url, assistant or NoAssistant(),
+            app.url, assistant or NoAssistant(), clock=ticker.clock,
             signin=LinkedInSignin(app.url, browser_factory=browser_factory, clock=ticker.clock, sleep=ticker.sleep,
                                   **({"wall_clock": wall_clock} if wall_clock else {})))
         routing.collector = LinkedInCollector(
