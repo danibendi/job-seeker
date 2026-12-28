@@ -51,7 +51,8 @@ The seed covers:
 - two CV variants and a small generated fictional PDF source document;
 - two upcoming interviews with fictional interviewers, questions, checklists, and prep briefs;
 - answered, open, and failed requests plus succeeded, waiting, cancelled, and historical search tasks, all explicitly marked synthetic;
-- completed/skipped synthetic run history, a timeline, digest, strategy, agencies, outreach, watchlist sources, and events.
+- completed/skipped synthetic run history, a timeline, digest, strategy, agencies, outreach, and events;
+- Watchlist sites with fictional checks: a first full list with roles still to look at, a role saved since yesterday, a site that did not answer, a site Orbit read, and one not checked yet. "Watchlist sites" is on, but no executor is assigned, so no search runs.
 
 The seed does not create queued or running tasks, worker credentials, schedule occurrences, LinkedIn ingestion records, pending outbox events, or enabled notifications. It never starts a worker, model, browser, schedule, or external request.
 

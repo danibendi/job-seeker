@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import { addAgency, addWatchlistSource, removeWatchlistSource, updateAgency, updateWatchlistSource } from "@/lib/actions";
 import { SaveForm } from "@/components/save-form";
@@ -8,6 +9,7 @@ import { Sheet } from "@/components/sheet";
 import { SubmitButton } from "@/components/submit-button";
 import { Button } from "@/components/ui/button";
 import { Input, Select, Textarea } from "@/components/ui/input";
+import { revealWhenRendered, watchlistRowId, watchlistTabAfterAdd } from "@/components/reveal-row";
 import { AGENCY_STATUS_LABELS, SOURCE_KIND_LABELS } from "@/lib/directory-labels";
 
 export function AddAgency() {
@@ -42,10 +44,18 @@ export function AgencyEditor({ agency }: { agency: { id: string; status: keyof t
 
 export function AddSource({ kind }: { kind: keyof typeof SOURCE_KIND_LABELS }) {
   const [open, setOpen] = useState(false);
+  const router = useRouter();
+  // Show the new row: switch to its tab when it belongs to another one, then scroll to it and tint it.
+  const onSaved = (saved: { id: string; kind: string }) => {
+    setOpen(false);
+    const tab = watchlistTabAfterAdd(kind, saved.kind);
+    if (tab) router.push(tab, { scroll: false });
+    revealWhenRendered(watchlistRowId(saved.id));
+  };
   return <>
     <Button className="btn-primary btn-sm" type="button" onClick={() => setOpen(true)}><Plus aria-hidden />Add</Button>
     <Sheet open={open} onClose={() => setOpen(false)} title="Add source" initialFocus="input">
-      <SaveForm action={addWatchlistSource} label="Add source" pendingLabel="Adding…" className="field-group" onSaved={() => setOpen(false)}>
+      <SaveForm action={addWatchlistSource} label="Add source" pendingLabel="Adding…" className="field-group" onSaved={onSaved}>
         <div className="field-grid">
           <div className="wide"><label className="label" htmlFor="source-label">Name</label><Input id="source-label" name="label" required maxLength={240} placeholder="Northwind careers" /></div>
           <div className="wide"><label className="label" htmlFor="source-url">Link</label><Input id="source-url" name="url" type="url" inputMode="url" required placeholder="https://" /></div>

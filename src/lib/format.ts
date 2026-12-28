@@ -88,13 +88,13 @@ export function initials(value: string) {
   return value.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
 }
 
-export function daysInStage(value: Date | string) {
-  return Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 86_400_000));
+export function daysInStage(value: Date | string, now = new Date()) {
+  return Math.max(0, Math.floor((now.getTime() - new Date(value).getTime()) / 86_400_000));
 }
 
-export function daysAgo(value: Date | string | null | undefined) {
+export function daysAgo(value: Date | string | null | undefined, now = new Date()) {
   if (!value) return "";
-  const days = daysInStage(value);
+  const days = daysInStage(value, now);
   if (days === 0) return "today";
   if (days === 1) return "yesterday";
   if (days < 30) return `${days}d ago`;

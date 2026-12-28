@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { activityLog, agentTasks, companies, cvVariants, jobs, linkedinSnapshots } from "../src/db/schema";
+import { activityLog, agentTasks, companies, cvVariants, jobs, linkedinSnapshots, watchlistRoles } from "../src/db/schema";
 import { discoveredJobSchema, finishLinkedinEvaluation, linkedinPromotionEvidenceIssue, publicDiscoveredJobSchema, saveDiscoveredJob, type LinkedinEvaluationCompletion, type TaskRow, type TaskTx } from "../src/lib/task-capabilities";
 import { effectiveSearchPolicy, DEFAULT_SEARCH_SETTINGS } from "../src/lib/settings";
 
@@ -24,6 +24,7 @@ function fixture() {
 
 function database({ known = false, cvExists = true } = {}) {
   const writes: { table: unknown; value: Record<string, unknown> }[] = [];
+  const updates: { table: unknown; value: Record<string, unknown> }[] = [];
   const selected: unknown[] = [];
   const tx = {
     execute: vi.fn(async () => undefined),
@@ -39,8 +40,13 @@ function database({ known = false, cvExists = true } = {}) {
       writes.push({ table, value });
       return { returning: async () => [{ id: "new-job" }] };
     } }),
+    update: (table: unknown) => ({ set: (value: Record<string, unknown>) => {
+      updates.push({ table, value });
+      const chain = { from: () => chain, where: () => chain, returning: async () => [] };
+      return chain;
+    } }),
   };
-  return { tx: tx as unknown as TaskTx, writes, selected };
+  return { tx: tx as unknown as TaskTx, writes, selected, updates };
 }
 
 function evaluationDatabase(snapshot: Record<string, unknown>) {
@@ -220,6 +226,8 @@ describe("actual source admission", () => {
     expect(db.writes.find(write => write.table === jobs)?.value.recommendedCvVariantId).toBe(cvId);
     const payload = db.writes.find(write => write.table === activityLog)?.value.payload;
     expect(payload).toMatchObject({ sourceVerification: input.source_verification, sourceVerificationAuthority: "server_direct_fetch", serverSourceReceipt: { receipt_id: input.source_verification.server_receipt_id, authority: "server_direct_fetch" } });
+    // A Watchlist role with the same link is marked saved, whichever source saved it.
+    expect(db.updates.some((update) => update.table === watchlistRoles && update.value.decision === "saved")).toBe(true);
   });
 
   it("rejects an unknown CV and never replaces an existing job's selection", async () => {

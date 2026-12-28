@@ -836,6 +836,38 @@ class WorkerRunnerTest(unittest.TestCase):
         self.assertEqual(client.claim.call_count, 4)
         self.assertLess(time.monotonic() - started, 2)
 
+    def test_watchlist_search_lets_the_app_read_full_lists_before_the_model_starts(self) -> None:
+        client = _FakeClient()
+        client.claim = mock.Mock(return_value=TaskClaim(
+            task={"id": "search", "executor": "codex", "kind": "search", "payload": {"sources": ["watchlist", "public"]}},
+            claim_token="claim", lease_expires_at="2099-01-01T00:00:00Z", heartbeat_interval_seconds=30,
+        ))
+        order: list[str] = []
+        client.check_watchlist = mock.Mock(side_effect=lambda *_: order.append("watchlist") or {"remaining": len(order) < 2 and 3 or 0})
+        adapter = mock.Mock()
+        adapter.run.side_effect = lambda *_: order.append("model") or AdapterResult(status="succeeded", summary="Searched")
+        self.assertTrue(WorkerRunner(client, {"codex": adapter}).run_once())
+        self.assertEqual(order, ["watchlist", "watchlist", "model"])
+        self.assertEqual(len(client.completed), 1)
+
+    def test_watchlist_step_is_skipped_by_other_tasks_and_survives_an_older_app(self) -> None:
+        client = _FakeClient()
+        client.check_watchlist = mock.Mock()
+        adapter = mock.Mock()
+        adapter.run.return_value = AdapterResult(status="succeeded", summary="Answered")
+        self.assertTrue(WorkerRunner(client, {"codex": adapter}).run_once())
+        client.check_watchlist.assert_not_called()
+
+        older = _FakeClient()
+        older.claim = mock.Mock(return_value=TaskClaim(
+            task={"id": "search", "executor": "codex", "kind": "search", "payload": {"sources": ["watchlist"]}},
+            claim_token="claim", lease_expires_at="2099-01-01T00:00:00Z", heartbeat_interval_seconds=30,
+        ))
+        older.check_watchlist = mock.Mock(side_effect=ApiError("Unknown operation", status=404))
+        self.assertTrue(WorkerRunner(older, {"codex": adapter}).run_once())
+        older.check_watchlist.assert_called_once()
+        self.assertEqual(len(older.completed), 1)
+
     def test_drain_exits_on_transient_claim_failure_without_hot_retry(self) -> None:
         client = _FakeClient()
         client.claim = mock.Mock(side_effect=ApiError("retry later", retryable=True))

@@ -753,6 +753,15 @@ class HermesAdapterTest(unittest.TestCase):
         self.assertIn("one tool-free configured evaluation-model call", body)
         self.assertNotIn("strategy and CV sections", body)
 
+    def test_watchlist_screening_continues_after_discovery_stops(self) -> None:
+        adapter = self.adapter(ScriptedHermes(), model="gpt-public", reasoning="medium")
+        budget = {"maxPages": 0, "maxDetailFetches": 0, "maxDurationSeconds": 90}
+        body = adapter._card_body("task-1", 2, "search", linkedin_collected=True, public_remaining_budget=budget, watchlist=True)
+        self.assertIn("Watchlist screening is not discovery", body)
+        self.assertIn("record_watchlist_decisions until 30 seconds", body)
+        plain = adapter._card_body("task-1", 2, "search", linkedin_collected=True, public_remaining_budget=budget)
+        self.assertNotIn("Watchlist", plain)
+
     def test_evaluation_can_deliberately_reuse_complete_general_profile(self) -> None:
         adapter = self.adapter(
             ScriptedHermes(),

@@ -345,6 +345,34 @@ class WorkerRunner:
                 LOGGER.info("The app resumed this worker")
             self._reported_pause = reason
 
+    _MAX_WATCHLIST_CALLS = 20
+
+    def _prepare_watchlist(self, claim: TaskClaim, control: TaskControl) -> None:
+        """Before the model starts, let the app read the due Watchlist sites' full lists.
+
+        The model never reads those lists. A failure here is not fatal: sites the
+        app could not reach are recorded as such, and the search continues.
+        """
+        payload = claim.task.get("payload")
+        sources = payload.get("sources") if isinstance(payload, dict) else None
+        if claim.task.get("kind") != "search" or not isinstance(sources, list) or "watchlist" not in sources:
+            return
+        for _ in range(self._MAX_WATCHLIST_CALLS):
+            if control.cancelled:
+                return
+            try:
+                response = self.client.check_watchlist(claim.id, claim.claim_token)
+            except ApiError as error:
+                if error.status == 404:
+                    LOGGER.warning("The app does not read Watchlist sites; upgrade the app first")
+                else:
+                    LOGGER.warning("Watchlist sites could not be prepared for task %s (%s)", claim.id,
+                                   error.status if error.status is not None else "connection")
+                return
+            remaining = response.get("remaining")
+            if not isinstance(remaining, int) or isinstance(remaining, bool) or remaining <= 0:
+                return
+
     def run_once(self) -> bool:
         claim = self.client.claim()
         self._note_pause()
@@ -370,6 +398,7 @@ class WorkerRunner:
                     summary=f"No local adapter is configured for executor {claim.executor!r}",
                 )
             else:
+                self._prepare_watchlist(claim, keeper)
                 try:
                     result = adapter.run(claim, keeper)
                 except Exception as error:

@@ -106,7 +106,11 @@ function pinnedLookup(hostname: string, addresses: Awaited<ReturnType<typeof res
 
 type FetchedPage = { finalUrl: URL; status: number; contentType: string; body: Buffer; redirected: boolean };
 
-async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0): Promise<FetchedPage> {
+/** What one guarded fetch accepts: a vacancy or careers page by default, or a job system's JSON list. */
+type FetchOptions = { accept?: string; maxBytes?: number; userAgent?: string };
+
+async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0, options: FetchOptions = {}): Promise<FetchedPage> {
+  const maxBytes = options.maxBytes ?? MAX_BODY_BYTES;
   const addresses = await resolvePinnedAddress(initialUrl.hostname, deadline);
   timeRemaining(deadline);
   const body = await new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; data: Buffer }>((resolve, reject) => {
@@ -132,11 +136,11 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
       rejectUnauthorized: true,
       lookup: pinnedLookup(initialUrl.hostname, addresses),
       headers: {
-        Accept: "text/html,application/xhtml+xml",
+        Accept: options.accept ?? "text/html,application/xhtml+xml",
         "Accept-Encoding": "identity",
         "Cache-Control": "no-cache",
         Pragma: "no-cache",
-        "User-Agent": "JobSeekerSourceVerifier/1.0",
+        "User-Agent": options.userAgent ?? "JobSeekerSourceVerifier/1.0",
       },
     }, (response) => {
       // Gone is gone: a 404 or 410 settles a posting check whatever its body's size or encoding.
@@ -151,7 +155,7 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
       const chunks: Buffer[] = [];
       let size = 0;
       const declared = Number(response.headers["content-length"] ?? 0);
-      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      if (Number.isFinite(declared) && declared > maxBytes) {
         response.destroy();
         fail(new PublicSourceFetchError("Source page exceeds the verification size limit"));
         return;
@@ -164,7 +168,7 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
       }
       response.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) {
+        if (size > maxBytes) {
           response.destroy();
           fail(new PublicSourceFetchError("Source page exceeds the verification size limit"));
           return;
@@ -190,9 +194,15 @@ async function fetchPinnedHtml(initialUrl: URL, deadline: number, redirects = 0)
     if (redirects >= MAX_REDIRECTS) throw new PublicSourceFetchError("Source URL redirected too many times");
     const location = Array.isArray(body.headers.location) ? body.headers.location[0] : body.headers.location;
     if (!location) throw new PublicSourceFetchError("Source redirect did not provide a destination");
-    const redirected = publicHttpsUrl(new URL(location, initialUrl).href);
+    let destination: string;
+    try {
+      destination = new URL(location, initialUrl).href;
+    } catch {
+      throw new PublicSourceFetchError("Source redirect destination is invalid");
+    }
+    const redirected = publicHttpsUrl(destination);
     if (redirected.hostname !== initialUrl.hostname) throw new PublicSourceFetchError("Source redirect changed hostname");
-    const followed = await fetchPinnedHtml(redirected, deadline, redirects + 1);
+    const followed = await fetchPinnedHtml(redirected, deadline, redirects + 1, options);
     return { ...followed, redirected: true };
   }
   const contentType = String(body.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
@@ -263,6 +273,141 @@ export function inspectStaticVacancyHtml(html: string, expectedTitle: string, ex
   return { titleMatched, companyMatched, applySignal, vacancySectionSignalCount };
 }
 
+/** Reads the JSON object literal that starts at `start` without evaluating any script. */
+function jsonObjectAt(text: string, start: number): unknown {
+  if (text[start] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  for (let index = start; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (character === "\\") index += 1;
+      else if (character === '"') inString = false;
+    } else if (character === '"') inString = true;
+    else if (character === "{") depth += 1;
+    else if (character === "}" && --depth === 0) {
+      try {
+        return JSON.parse(text.slice(start, index + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function isAshbyJobPage(url: URL) {
+  return url.hostname === "jobs.ashbyhq.com" && url.pathname.split("/").filter(Boolean).length >= 2;
+}
+
+function escapeHtml(value: string) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** `state` is "unknown" whenever the data does not say plainly that the posting takes applications or that it is closed. */
+type AshbyPosting = { title: string; organization: string | null; locationName: string | null; descriptionHtml: string; state: "open" | "closed" | "unknown" };
+
+/** UTC midnight of a calendar day that exists, in milliseconds; null for a day that does not (30 February). */
+function calendarDayUtc(year: number, month: number, day: number) {
+  const instant = Date.UTC(year, month - 1, day);
+  const date = new Date(instant);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? instant : null;
+}
+
+const ASHBY_DEADLINE_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ASHBY_DEADLINE_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Whether an Ashby deadline has passed, or "unknown" when it is not a date this
+ * reads. No deadline (absent or null) has not passed. Two forms are read, each
+ * only when it names a day and time that exist: a date (`2026-12-31`), which
+ * lasts through that day, and a timestamp with its zone
+ * (`2026-12-31T17:00:00Z`, `2026-12-31T17:00:00.000+01:00`), which ends at that
+ * instant. Anything else is unknown, including what a lenient date parser would
+ * accept: `"0"`, 30 February, a timestamp without a zone.
+ */
+function ashbyDeadlineState(deadline: unknown, now: Date): "none" | "ahead" | "passed" | "unknown" {
+  if (deadline === undefined || deadline === null) return "none";
+  if (typeof deadline !== "string") return "unknown";
+  const date = ASHBY_DEADLINE_DATE.exec(deadline);
+  if (date) {
+    if (calendarDayUtc(Number(date[1]), Number(date[2]), Number(date[3])) === null) return "unknown";
+    return deadline < now.toISOString().slice(0, 10) ? "passed" : "ahead";
+  }
+  const stamp = ASHBY_DEADLINE_TIMESTAMP.exec(deadline);
+  if (!stamp) return "unknown";
+  const day = calendarDayUtc(Number(stamp[1]), Number(stamp[2]), Number(stamp[3]));
+  const [hours, minutes, seconds] = [Number(stamp[4]), Number(stamp[5]), Number(stamp[6] ?? 0)];
+  const zone = stamp[8];
+  const [zoneHours, zoneMinutes] = zone === "Z" ? [0, 0] : [Number(zone.slice(1, 3)), Number(zone.slice(4, 6))];
+  if (day === null || hours > 23 || minutes > 59 || seconds > 59 || zoneHours > 23 || zoneMinutes > 59) return "unknown";
+  // The clock counts whole milliseconds, so a finer deadline lasts until the next one.
+  const fraction = stamp[7] ?? "";
+  const milliseconds = Number(fraction.slice(0, 3).padEnd(3, "0")) + (/[1-9]/.test(fraction.slice(3)) ? 1 : 0);
+  const offset = (zone.startsWith("-") ? -1 : 1) * (zoneHours * 60 + zoneMinutes) * 60_000;
+  const instant = day + ((hours * 60 + minutes) * 60 + seconds) * 1_000 + milliseconds - offset;
+  return instant > now.getTime() ? "ahead" : "passed";
+}
+
+/**
+ * Ashby draws its job pages in the browser. The HTML its server sends carries the
+ * posting in a window.__appData data block rather than as visible text. This reads
+ * that block from a direct fetch: the posting the address names, and its state.
+ * `isListed` says only whether the job board lists the posting: an unlisted posting
+ * still takes applications through its own link, and a posting that has closed is
+ * not served at all (HTTP 404). So open needs `isListed` true or false, which shows
+ * the data is the shape this reads, and no deadline or one still ahead; closed needs
+ * a deadline that has passed. A posting that omits `isListed`, or carries a
+ * deadline that is not a date, says neither, so its state is unknown. Null when
+ * the page carries no such posting.
+ */
+function ashbyPosting(html: string, pageUrl: URL | null, now: Date): AshbyPosting | null {
+  // The data block is the script's own assignment, not any text that mentions it.
+  const assignment = /<script\b[^>]*>\s*window\.__appData\s*=\s*\{/.exec(html);
+  if (!assignment) return null;
+  const data = jsonObjectAt(html, assignment.index + assignment[0].length - 1);
+  const record = data && typeof data === "object" ? data as Record<string, unknown> : {};
+  const posting = record.posting && typeof record.posting === "object" ? record.posting as Record<string, unknown> : null;
+  const organization = record.organization && typeof record.organization === "object" ? record.organization as Record<string, unknown> : {};
+  if (!posting || typeof posting.title !== "string" || typeof posting.descriptionHtml !== "string") return null;
+  // The posting must be the one this address names.
+  const pageId = pageUrl?.pathname.split("/").filter(Boolean)[1];
+  if (pageUrl && (typeof posting.id !== "string" || posting.id !== pageId)) return null;
+  const deadline = ashbyDeadlineState(posting.applicationDeadline, now);
+  const state = deadline === "passed" ? "closed"
+    : typeof posting.isListed === "boolean" && deadline !== "unknown" ? "open"
+    : "unknown";
+  return {
+    title: posting.title,
+    organization: typeof organization.name === "string" ? organization.name : null,
+    locationName: typeof posting.locationName === "string" ? posting.locationName : null,
+    descriptionHtml: posting.descriptionHtml,
+    state,
+  };
+}
+
+/**
+ * For an Ashby job page, the posting from its data block is inspected as the
+ * vacancy, with an apply signal the app adds itself. Only an open posting is
+ * returned. A posting the page identifies as closed, or whose data does not say
+ * whether it is open, is refused here: wording in its description ("we
+ * encourage everyone to apply") never stands in for that. Null when the page
+ * carries no posting its address names, and the raw page is inspected instead.
+ */
+export function ashbyPostingHtml(html: string, pageUrl: URL | null = null, now = new Date()) {
+  const posting = ashbyPosting(html, pageUrl, now);
+  if (!posting) return null;
+  if (posting.state === "closed") throw new PublicSourceFetchError("Source posting is no longer accepting applications");
+  if (posting.state === "unknown") throw new PublicSourceFetchError("Source posting does not say whether it is accepting applications");
+  return [
+    `<h1>${escapeHtml(posting.title)}</h1>`,
+    posting.organization !== null ? `<p>${escapeHtml(posting.organization)}</p>` : "",
+    posting.locationName !== null ? `<p>${escapeHtml(posting.locationName)}</p>` : "",
+    posting.descriptionHtml,
+    "<p><a href=\"#application\">Apply for this job</a></p>",
+  ].join("\n");
+}
+
 export async function verifyPublicSource(input: {
   taskId: string;
   attempt: number;
@@ -276,7 +421,7 @@ export async function verifyPublicSource(input: {
   if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
   if (!new Set(["text/html", "application/xhtml+xml"]).has(fetched.contentType)) throw new PublicSourceFetchError("Source response is not HTML");
   const html = fetched.body.toString("utf8");
-  const inspection = inspectStaticVacancyHtml(html, input.expectedTitle, input.expectedCompany);
+  const inspection = inspectStaticVacancyHtml(isAshbyJobPage(fetched.finalUrl) ? ashbyPostingHtml(html, fetched.finalUrl, input.now) ?? html : html, input.expectedTitle, input.expectedCompany);
   return trustedPublicSourceReceiptSchema.parse({
     receipt_id: randomUUID(),
     authority: "server_direct_fetch",
@@ -301,7 +446,8 @@ export async function verifyPublicSource(input: {
 }
 
 export type PostingCheckOutcome = "open" | "closed" | "unknown";
-export type PostingPage = { status: number; contentType: string; html: string; redirected: boolean };
+/** `url` is the address the fetch ended on; it lets an Ashby job page be read from its data block. */
+export type PostingPage = { status: number; contentType: string; html: string; redirected: boolean; url?: URL | null };
 
 /** Words that mark a bot wall, sign-in or consent page when they are its title or main heading. */
 const REFUSAL_PAGE = /\b(?:access denied|forbidden|captcha|are you (?:a )?human|verify you are (?:a )?human|verifying you are human|just a moment|checking your browser|security check|enable javascript|unusual traffic|request (?:was )?blocked|attention required|sign in|log in|login|rate limit(?:ed)?|too many requests|cookies?|consent|privacy (?:settings|preferences|choices))\b/i;
@@ -421,12 +567,23 @@ function looksLikeJobListing(html: string) {
  * (refusals, challenge, consent or sign-in pages, language or country pickers,
  * empty app shells, errors, a page without the title and without a redirect) is
  * "unknown" and leaves the role where it is.
+ *
+ * An Ashby job page shows no text until its script runs, so the posting in its
+ * data block is judged instead, by the same rule that let the role be saved:
+ * listed or unlisted with its deadline not passed is open (when it still carries
+ * the role's title), past a dated deadline is closed. Data that says neither (no
+ * `isListed`, or a deadline that is not a date) is unknown.
  */
-export function classifyPostingPage(page: PostingPage, expectedTitle: string): PostingCheckOutcome {
+export function classifyPostingPage(page: PostingPage, expectedTitle: string, now = new Date()): PostingCheckOutcome {
   if (page.status === 404 || page.status === 410) return "closed";
   if (page.status !== 200 || !new Set(["text/html", "application/xhtml+xml"]).has(page.contentType)) return "unknown";
   const title = unicodeText(expectedTitle);
   if (!title) return "unknown";
+  const ashby = page.url && isAshbyJobPage(page.url) ? ashbyPosting(page.html, page.url, now) : null;
+  if (ashby) {
+    if (ashby.state !== "open") return ashby.state;
+    return ` ${unicodeText(ashby.title)} `.includes(` ${title} `) ? "open" : "unknown";
+  }
   const blocks = visibleBlocks(page.html);
   const visible = blocks.join(" ");
   const notice = visibleBlocks(vacancyContent(page.html)).some((block) => isClosureNotice(block, title));
@@ -448,9 +605,48 @@ export function classifyPostingPage(page: PostingPage, expectedTitle: string): P
 export async function checkPostingStillOpen(input: { url: string; expectedTitle: string; timeoutMs?: number }): Promise<PostingCheckOutcome> {
   try {
     const fetched = await fetchPinnedHtml(publicHttpsUrl(input.url), Date.now() + Math.min(input.timeoutMs ?? FETCH_DEADLINE_MS, FETCH_DEADLINE_MS));
-    return classifyPostingPage({ status: fetched.status, contentType: fetched.contentType, html: fetched.body.toString("utf8"), redirected: fetched.redirected }, input.expectedTitle);
+    return classifyPostingPage({ status: fetched.status, contentType: fetched.contentType, html: fetched.body.toString("utf8"), redirected: fetched.redirected, url: fetched.finalUrl }, input.expectedTitle);
   } catch {
     // Refused, unreachable, too large, another host, or a URL this fetch never follows.
     return "unknown";
   }
+}
+
+const MAX_JOB_LIST_BYTES = 25_000_000;
+const JOB_LIST_DEADLINE_MS = 15_000;
+
+function httpsFor(raw: string) {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new PublicSourceFetchError("Source URL is invalid");
+  }
+  if (url.protocol === "http:") url.protocol = "https:";
+  url.hash = "";
+  return publicHttpsUrl(url.href);
+}
+
+/**
+ * Reads a job system's public list of open roles behind the same guards as
+ * vacancy verification: HTTPS on a public address, pinned DNS, same-host
+ * redirects, a deadline and a size limit. Never called with model-chosen addresses.
+ */
+export async function fetchPublicJobList(listUrl: string, deadline = Date.now() + JOB_LIST_DEADLINE_MS): Promise<unknown> {
+  const fetched = await fetchPinnedHtml(httpsFor(listUrl), deadline, 0, { accept: "application/json", maxBytes: MAX_JOB_LIST_BYTES, userAgent: "JobSeekerWatchlist/1.0" });
+  if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
+  if (!/^application\/(?:[\w.+-]+\+)?json$/.test(fetched.contentType)) throw new PublicSourceFetchError("Source response is not JSON");
+  try {
+    return JSON.parse(fetched.body.toString("utf8"));
+  } catch {
+    throw new PublicSourceFetchError("Source response is not valid JSON");
+  }
+}
+
+/** Reads a careers page's static HTML behind the same guards, to look for a linked job board. */
+export async function fetchPublicPageHtml(url: string, deadline = Date.now() + FETCH_DEADLINE_MS) {
+  const fetched = await fetchPinnedHtml(httpsFor(url), deadline, 0, { userAgent: "JobSeekerWatchlist/1.0" });
+  if (fetched.status !== 200) throw new PublicSourceFetchError(`Source page returned HTTP ${fetched.status || "error"}`);
+  if (!new Set(["text/html", "application/xhtml+xml"]).has(fetched.contentType)) throw new PublicSourceFetchError("Source response is not HTML");
+  return { html: fetched.body.toString("utf8"), finalUrl: fetched.finalUrl.href };
 }

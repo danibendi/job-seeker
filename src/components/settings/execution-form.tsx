@@ -31,10 +31,11 @@ export function ExecutionForm({ settings, maxJobs }: { settings: AgentExecutionS
       </div>;
       return <div key={key}><label className="label" htmlFor={key}>{label}</label><Select id={key} name={key} defaultValue={current}><option value="unassigned">Choose later — keep queued</option>{offered.map((executor) => <option value={executor} key={executor}>{EXECUTOR_LABELS[executor]}</option>)}</Select></div>;
     })}</div>
-    <fieldset style={{ border: 0, padding: 0 }}><legend className="label">Sources</legend>{[{ id: "public", label: "Exploratory public web search (coverage not guaranteed)" }, { id: "linkedin", label: "LinkedIn" }].map(({ id, label }) => <label className="switch-row" key={id}><span>{label}</span><input type="checkbox" name="searchSources" value={id} defaultChecked={settings.searchSources.includes(id)} /></label>)}</fieldset>
+    <fieldset style={{ border: 0, padding: 0 }}><legend className="label">Sources</legend>{[{ id: "watchlist", label: "Watchlist sites" }, { id: "public", label: "Exploratory public web search (coverage not guaranteed)" }, { id: "linkedin", label: "LinkedIn" }].map(({ id, label }) => <label className="switch-row" key={id}><span>{label}</span><input type="checkbox" name="searchSources" value={id} defaultChecked={settings.searchSources.includes(id)} /></label>)}</fieldset>
     <div className="field-grid">
       <div><label className="label" htmlFor="max-jobs">Public roles saved per search, at most</label><Input id="max-jobs" name="maxJobs" type="number" inputMode="numeric" min={1} max={100} required defaultValue={maxJobs} /></div>
       {LIMITS.map(({ key, label, min, max }) => <div key={key}><label className="label" htmlFor={key}>{label}</label><Input id={key} name={key} type="number" min={min} max={max} required defaultValue={settings[key]} /></div>)}
     </div>
+    <p className="small muted">With Watchlist sites on, each search first checks the Watchlist sites that are due. Job Seeker reads the full job list of sites on Greenhouse, Lever or Ashby itself; the assistant reads the others and may miss roles.</p>
   </SaveForm>;
 }

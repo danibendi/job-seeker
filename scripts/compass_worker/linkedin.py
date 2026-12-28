@@ -574,7 +574,8 @@ class SearchRoutingAdapter:
         sources = claim.task.get("payload", {}).get("sources", [])
         if claim.task.get("kind") != "search" or "linkedin" not in sources:
             return self.hermes.run(claim, control)
-        if "public" not in sources:
+        # Watchlist roles and sites need the semantic stage just as public search does.
+        if "public" not in sources and "watchlist" not in sources:
             return self.collector.run(claim, control)
 
         initial = {
@@ -664,10 +665,11 @@ class SearchRoutingAdapter:
                 cleanup_confirmed=collection.cleanup_confirmed,
             )
 
-        if (
-            remaining["maxPages"] < 1
-            or remaining["maxDetailFetches"] < 1
-            or remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS
+        # Watchlist screening reads no result pages, so only time can rule it out;
+        # page and detail allowances gate public discovery alone.
+        if remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS or (
+            "watchlist" not in sources
+            and (remaining["maxPages"] < 1 or remaining["maxDetailFetches"] < 1)
         ):
             return AdapterResult(
                 status=collection.status if partial else "succeeded",
