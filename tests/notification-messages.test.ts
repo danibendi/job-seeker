@@ -6,6 +6,7 @@ import {
   clip,
   deviceReceives,
   failedTaskNotification,
+  LINKEDIN_SIGNED_OUT_NOTIFICATION,
   firstLine,
   pausedWorkerNotification,
   searchNotification,
@@ -77,7 +78,8 @@ describe("other notifications", () => {
     expect(pausedWorkerNotification("Orbit", "usage_limit", false)).toMatchObject({ title: "Orbit is paused", body: "Usage limit reached. Resume it in Operator.", url: "/operator" });
     expect(pausedWorkerNotification("Orbit", "login_required", false)).toMatchObject({ title: "Orbit is paused", body: "Its sign-in expired. Resume it in Operator.", url: "/operator" });
     expect(pausedWorkerNotification("Orbit", "login_required", true)).toMatchObject({ body: "Its sign-in expired. Resume it in Operator.", url: "/operator" });
-    expect(waitingTaskNotification("search", "", true)).toMatchObject({ title: "LinkedIn needs you to sign in again", url: "/operator" });
+    expect(waitingTaskNotification("search", "", true)).toMatchObject({ category: "problem", title: "LinkedIn needs you to sign in again", body: "Sign in again in Settings, then retry the search in Operator.", url: "/settings?tab=search#linkedin" });
+    expect(LINKEDIN_SIGNED_OUT_NOTIFICATION).toEqual({ category: "problem", title: "LinkedIn needs you to sign in again", body: "Searches skip LinkedIn until you do.", url: "/settings?tab=search#linkedin" });
     expect(waitingTaskNotification("question", "Which CV should I use?", false)).toMatchObject({ title: "A question needs you", body: "Which CV should I use?", url: "/operator" });
     expect(waitingTaskNotification("search", "", false)).toMatchObject({ title: "A search needs you", body: "Open Operator to continue it.", url: "/operator" });
     expect(failedTaskNotification("cv_tailor", "The CV to tailor no longer exists").title).toBe("CV changes could not be prepared");

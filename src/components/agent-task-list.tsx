@@ -9,6 +9,8 @@ import { isPartialSearchResult, type AgentTaskRecord, type AgentWorkerPauseRecor
 import { isInterruptedTask } from "@/lib/assistant-status";
 import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
+import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
+import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -35,6 +37,10 @@ function coverageSummary(task: AgentTaskRecord) {
   if (coverage.phase === "bootstrap_30d") return [trackCoverage("Initial 30 days", coverage.backfill)].filter((line): line is string => Boolean(line));
   if (coverage.phase === "daily_1d") return [trackCoverage("Past day", coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
+}
+
+function taskTitle(kind: string) {
+  return kind === "search" ? "Job search" : kind === "linkedin_evaluate" ? "LinkedIn evaluation" : kind === "cv_tailor" ? "CV tailoring" : kind === "search_review" ? "Search review" : kind === "linkedin_signin" ? "LinkedIn sign-in" : "Question";
 }
 
 function hasIncompleteLinkedinCoverage(task: AgentTaskRecord) {
@@ -104,7 +110,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
   }
   return <div className="stack"><WorkerPauses pauses={workerPauses} timeZone={timeZone} heldExecutors={heldExecutors} registeredExecutors={registeredExecutors} />{tasks.length === 0 && <div className="card card-pad">No tasks yet. Use “Search now” or ask a question.</div>}{tasks.map((task) => {
     const active = ["queued", "running", "waiting_for_user"].includes(task.status);
-    // Only executors that can run this task: a search review runs on Codex only, the direct API cannot check Watchlist sites.
+    // Only executors that can run this task: a search review runs on Codex only, the direct API runs only a public-only search.
     const choices = assignableExecutors(task, offered);
     const interrupted = interruptedIds ? interruptedIds.has(task.id) : isInterruptedTask(task);
     const replacedByTailoring = task.checkpoint?.supersededBy === "cv_tailor";
@@ -116,16 +122,21 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
     const children = evaluationsByParent.get(task.id) ?? [];
     const continuing = record(task.result?.linkedin_continuation)?.resume === true;
-    const phase = record(task.result?.linkedin_coverage)?.phase;
+    const readLabel = linkedinReadLabel(task.result, timeZone);
+    // Not repeated when the error line below is the same reason (a search cancelled for having no other source).
+    const skipped = task.payload.linkedinSkipped;
+    const cancelledForIt = (skipped === "signed_out" || skipped === "not_connected") && task.lastError === sourcelessSearchMessage(skipped);
+    const skippedLabel = task.kind === "search" && !cancelledForIt ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped }) : null;
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
     const runSummary = workerRunSummary(task);
     const pillTone = task.status === "failed" ? "bad" : interrupted || partial ? "warn" : task.status === "succeeded" ? "good" : "outline";
     const pillLabel = interrupted ? "Interrupted" : partial ? "Partial" : humanize(task.status);
     return <article className="card card-pad stack" id={`task-${task.id}`} key={task.id} style={{ gap: 10 }}>
-      <div className="between"><strong>{task.kind === "search" ? "Job search" : task.kind === "linkedin_evaluate" ? "LinkedIn evaluation" : task.kind === "cv_tailor" ? "CV tailoring" : task.kind === "search_review" ? "Search review" : "Question"}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
+      <div className="between"><strong>{taskTitle(task.kind)}</strong><span className={`pill ${pillTone}`}>{pillLabel}</span></div>
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
-      {(phase === "bootstrap_30d" || phase === "daily_1d") && <p className="small">{phase === "bootstrap_30d" ? "LinkedIn initial search: past 30 days." : "LinkedIn daily search: past day."}{continuing && " Continuing from the saved position in the next task."}</p>}
+      {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
+      {skippedLabel && <p className="small">{skippedLabel}</p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : `Waiting for the ${workerName(task.executor)} worker.`}</p>}
       {task.status === "waiting_for_user" && <p className="small">Needs your attention. Resolve the issue, then retry.</p>}
@@ -142,7 +153,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
         {task.status === "queued" && choices.length === 1 && task.executor !== choices[0] && <SaveForm action={controlAgentTask} label={`Assign to ${EXECUTOR_SHORT[choices[0]]}`} pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><input type="hidden" name="executor" value={choices[0]} /></SaveForm>}
         {task.status === "queued" && choices.length > 1 && <SaveForm action={controlAgentTask} label="Assign" pendingLabel="Assigning…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="assign" /><label className="sr-only" htmlFor={`executor-${task.id}`}>Executor</label><Select className="field-sm" name="executor" id={`executor-${task.id}`} defaultValue={supportedExecutor(task.executor, choices) === "unassigned" ? choices[0] : supportedExecutor(task.executor, choices)}>{choices.map((executor) => <option value={executor} key={executor}>{EXECUTOR_SHORT[executor]}</option>)}</Select></SaveForm>}
         {active && <SaveForm action={controlAgentTask} label="Cancel" pendingLabel="Cancelling…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="cancel" /></SaveForm>}
-        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && !reviewClosed && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
+        {["failed", "waiting_for_user", "cancelled"].includes(task.status) && !superseded && !requestDismissed && !reviewClosed && task.kind !== "linkedin_signin" && <SaveForm action={controlAgentTask} label="Retry" pendingLabel="Queuing…" buttonClass="btn-ghost btn-sm"><input type="hidden" name="taskId" value={task.id} /><input type="hidden" name="operation" value="retry" /></SaveForm>}
       </div>
     </article>;
   })}</div>;

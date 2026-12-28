@@ -190,6 +190,13 @@
       "when": 1798179781725,
       "tag": "0026_watchlist_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798180008965,
+      "tag": "0027_linkedin_signin",
+      "breakpoints": true
     }
   ]
 }

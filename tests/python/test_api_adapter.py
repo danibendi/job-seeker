@@ -169,6 +169,24 @@ class DirectApiAdapterTest(unittest.TestCase):
         self.assertEqual(saved_job["source_verification"]["server_receipt_id"], "receipt-1")
         self.assertTrue(transport.calls[0]["use_web_search"])
 
+    def test_search_with_any_source_besides_public_is_refused_before_the_model(self):
+        # The app's claim hands over whatever search is queued for this executor,
+        # so this refusal is what stops one that asked for LinkedIn or Watchlist sites.
+        for sources in (["public", "linkedin"], ["linkedin"], ["public", "watchlist"], [], None):
+            with self.subTest(sources=sources):
+                mcp = Mcp({"policyHash": "a" * 64, "effectivePolicy": {}})
+                transport = Transport([], web_search=True)
+                adapter = DirectApiAdapter(
+                    "https://jobs.example", transport, task_kinds=("search",),
+                    mcp_factory=lambda *_args: mcp,
+                )
+                result = adapter.run(claim("search", sources=sources), Control())
+                self.assertEqual(result.status, "failed")
+                self.assertFalse(result.retryable)
+                self.assertTrue(result.cleanup_confirmed)
+                self.assertEqual(transport.calls, [])
+                self.assertEqual([name for name, _ in mcp.calls], ["get_task_context"])
+
     def test_search_capability_requires_explicit_provider_web_support(self):
         with self.assertRaisesRegex(ValueError, "WEB_SEARCH"):
             DirectApiAdapter(
