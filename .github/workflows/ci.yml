@@ -29,17 +29,14 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: nproc; free -m; uptime; google-chrome --version
+      - name: Font cache before the first Chrome start
+        run: |
+          ls ~/.cache/fontconfig 2>/dev/null | wc -l; fc-list | wc -l
+          start=$(date +%s%N); fc-cache; echo "fc-cache took $(( ($(date +%s%N) - start) / 1000000 )) ms"
+          ls ~/.cache/fontconfig 2>/dev/null | wc -l
       - run: python -m unittest discover -s tests/python -p 'test_*.py'
       - if: always()
         run: cat /tmp/chrome-times.jsonl || true
-      - if: always()
-        name: Cold Chrome starts
-        run: |
-          for i in $(seq 1 10); do
-            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
-            node tests/fixtures/chrome-cold-start-experiment.mjs "$(command -v google-chrome)" "cold-$i"
-          done
-          for i in $(seq 1 3); do node tests/fixtures/chrome-cold-start-experiment.mjs "$(command -v google-chrome)" "warm-$i"; done
       - if: always()
         name: Repeat the check scenarios
         run: |
