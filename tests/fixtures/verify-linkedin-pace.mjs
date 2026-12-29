@@ -986,6 +986,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const summary = {};
   for (const name of names) {
     if (!Object.hasOwn(scenarios, name)) throw new Error(`unknown_scenario:${name}`);
+    process.env.LINKEDIN_CHECK_LABEL = name;
     try {
       const record = await withLocalChrome(chromeBin, endpoint =>
         withReader({ endpoint, transportPath, ...(scenarios[name].options ?? {}) }, scenarios[name]));

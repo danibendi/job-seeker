@@ -1,6 +1,6 @@
 // How the real-Chrome checks wait for the local Chrome they started to open
 // its debugging port, and what they say when it does not.
-import { readFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Lines every headless Chrome prints on a machine without a usable session
@@ -28,12 +28,20 @@ export async function waitForDebuggingPort({ chrome, profile, diagnostics, limit
     if (chrome.exitCode !== null || chrome.signalCode !== null) break;
     try {
       const port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-      if (port) return { port, waitedMs: Date.now() - started };
+      if (port) { await note({ ok: true, waitedMs: Date.now() - started, log: chromeLog(diagnostics(), 300) }); return { port, waitedMs: Date.now() - started }; }
     } catch {}
     if (Date.now() - started >= limitMs) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   const detail = { waitedMs: Date.now() - started, exited: chrome.exitCode ?? chrome.signalCode ?? null,
     log: chromeLog(diagnostics()) };
+  await note({ ok: false, ...detail });
   throw new Error(`chrome_start_failed:${JSON.stringify(detail)}`);
+}
+
+// EXPERIMENT ONLY: records every start for the CI timing experiment.
+async function note(entry) {
+  if (!process.env.LINKEDIN_CHECK_CHROME_TIMES) return;
+  await appendFile(process.env.LINKEDIN_CHECK_CHROME_TIMES, JSON.stringify({ at: new Date().toISOString(),
+    check: process.env.LINKEDIN_CHECK_LABEL ?? process.argv[1]?.split('/').pop(), ...entry }) + '\n');
 }
