@@ -492,6 +492,41 @@ try {
   await authCase('legacy_nested_bar',
     `<header><nav class="global-nav">${links(english)}${meButton(photo('Avery Example'))}</nav></header>`,
     { authenticated: true, identities: 'Avery Example', shell: true, button: true });
+  // LinkedIn's desktop navigation as a real signed-in page showed it on 29
+  // December 2026: "Network" for "My Network", count badges, "More", and "Me"
+  // with the account's photo set apart, beside "For Business" and a Recruiter
+  // link, in the same header. The feed below has its own "For you" and
+  // "Network" tabs. The older rule wanted "My Network" and never read it.
+  const plainMe = '<button><img alt="" width="24" height="24" style="display:inline-block">Me<span aria-hidden="true"> ▾</span></button>';
+  const current = ({ me = plainMe, labels = ['Home', 'Network', 'Jobs', 'Messaging', 'Notifications'] } = {}) =>
+    `<header><nav><a href="#">${labels[0]}<span aria-hidden="true">•</span></a><a href="#"><span>3</span><br>${labels[1]}</a>` +
+    `<a href="#">${labels[2]}</a><a href="#"><span>2</span><br>${labels[3]}</a><a href="#"><span>99+</span><br>${labels[4]}</a>` +
+    `<button>More<span aria-hidden="true"> ▾</span></button></nav>` +
+    `<div>${me}<span>|</span><button>For Business ▾</button><a href="#">Recruiter Lite</a></div></header>` +
+    '<header><nav><button>For you</button><button>Network</button></nav></header>';
+  await authCase('current_menu_closed', current(),
+    { ...signedOut, identities: '', needsAccountMenu: true, shell: true, button: true });
+  await authCase('current_menu_open', current() + menu([profileLink('Avery Example')]),
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false, shell: true, button: true });
+  // Where the older markup is kept, the photo in the account button names the account.
+  await authCase('current_with_photo_button', current({ me: meButton(photo('Avery Example')) }),
+    { authenticated: true, identities: 'Avery Example', shell: true, button: true });
+  // One more renamed destination is still LinkedIn in English; two are not.
+  await authCase('current_one_label_renamed', current({ labels: ['Home', 'Network', 'Jobs', 'Messages', 'Notifications'] }),
+    { ...signedOut, needsAccountMenu: true, shell: true, button: true });
+  await authCase('current_two_labels_renamed', current({ labels: ['Home', 'Network', 'Jobs', 'Messages', 'Alerts'] }),
+    { ...noEvidence, identities: '', button: false });
+  // Another language shares a word or two with English at most.
+  await authCase('current_other_language',
+    current({ labels: ['Accueil', 'Réseau', 'Emplois', 'Messagerie', 'Notifications'], me: '<button>Vous</button>' }) + menu([profileLink('Avery Example')]),
+    { ...noEvidence, button: false });
+  await authCase('current_two_account_buttons', current({ me: plainMe + plainMe }) + menu([profileLink('Avery Example')]),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('current_account_button_hidden', current({ me: '<button style="display:none">Me</button>' }),
+    { ...noEvidence, identities: '', button: false });
+  // The feed's own "Network" tab alone is not LinkedIn's navigation.
+  await authCase('feed_tabs_only', '<header><nav><button>For you</button><button>Network</button></nav></header>',
+    { ...noEvidence, identities: '', button: false });
   await showNavigation('<nav class="global-nav"></nav>');
 
   await evaluate(`document.querySelector('#more').textContent = 'Expand hidden text';

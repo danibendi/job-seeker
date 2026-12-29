@@ -8,7 +8,11 @@
 // click landed on. The checks read that tally to prove the reader used real
 // pointer and wheel input and never pressed anything it must not. Once a page
 // has turned into a security check, the tally also counts every pointer move,
-// click and wheel turn that still arrived (`afterCheck`).
+// click and wheel turn that was sent at or after that moment and arrived
+// (`afterCheck`). An event carries the time the browser was asked for it
+// (`timeStamp`). A busy page can handle a wheel turn tens of milliseconds
+// after it was sent, so counting by arrival would blame the reader for input
+// it sent before the page turned.
 
 export const TEST_ORIGIN = 'https://jobs-fixture.test';
 export const ACCOUNT_NAME = 'Sam Fixture';
@@ -81,6 +85,10 @@ function pageScript(config) {
     { wheel: 0, wheelBack: 0, wheelUntrusted: 0, oddWheelDeltas: 0, moves: 0, listScrolls: 0, clicks: [],
       turned: false, afterCheck: 0 };
   const record = change => { const value = tally(); change(value); sessionStorage.setItem('tally', JSON.stringify(value)); };
+  // Sent at or after the page turned. Absolute times, so a mark made on an
+  // earlier page still holds on the next one.
+  const late = (value, event) => value.turned &&
+    performance.timeOrigin + event.timeStamp >= (value.turnedAt ?? Number.NEGATIVE_INFINITY);
   const label = target => {
     if (target.closest('#me')) return 'me';
     if (target.closest('.more')) return 'more';
@@ -98,20 +106,20 @@ function pageScript(config) {
     return wrap;
   };
   document.addEventListener('click', event => record(value => {
-    if (value.turned) value.afterCheck += 1;
+    if (late(value, event)) value.afterCheck += 1;
     value.clicks.push({ on: label(event.target), trusted: event.isTrusted });
   }), true);
   document.addEventListener('wheel', event => record(value => {
-    if (value.turned) value.afterCheck += 1;
+    if (late(value, event)) value.afterCheck += 1;
     if (!event.isTrusted) value.wheelUntrusted += 1;
     if (Math.abs(event.deltaY) % 100 !== 0 || event.deltaY === 0) value.oddWheelDeltas += 1;
     if (event.deltaY < 0) value.wheelBack += 1; else value.wheel += 1;
   }), { capture: true, passive: true });
   document.addEventListener('mousemove', event => {
-    if (event.isTrusted) record(value => { value.moves += 1; if (value.turned) value.afterCheck += 1; });
+    if (event.isTrusted) record(value => { value.moves += 1; if (late(value, event)) value.afterCheck += 1; });
   }, true);
   // From here on the page is a security check: input that still arrives is counted.
-  const turn = () => record(value => { value.turned = true; });
+  const turn = () => record(value => { value.turned = true; value.turnedAt = performance.timeOrigin + performance.now(); });
 
   const element = (tag, attributes = {}, text = '') => {
     const node = document.createElement(tag);
@@ -147,17 +155,29 @@ function pageScript(config) {
       element('h2', {}, 'About the company'), element('p', {}, job.blurb));
     return view;
   };
+  // LinkedIn's desktop navigation as a real signed-in page showed it on 29
+  // December 2026: "Network" (once "My Network") with count badges and
+  // "More" in the bar, and "Me" set apart beside "For Business" and a
+  // Recruiter link, in the same header.
   const navigation = () => {
     const header = element('header');
     const nav = element('nav');
     // A made-up language stands in for any interface that is not English.
     const translated = variant === config.variants.translated;
-    const labels = translated ? ['Domo', 'Mia Reto', 'Laboroj', 'Mesagoj', 'Sciigoj'] :
-      ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications'];
-    for (const name of labels) nav.append(element('a', {}, name));
+    const labels = translated ? ['Domo', 'Reto', 'Laboroj', 'Mesagoj', 'Sciigoj', 'Pli'] :
+      ['Home', 'Network', 'Jobs', 'Messaging', 'Notifications', 'More'];
+    const badges = { 1: '3', 3: '2', 4: '99+' };
+    labels.forEach((name, index) => {
+      const item = element(index === labels.length - 1 ? 'button' : 'a', {});
+      if (badges[index]) item.append(element('span', {}, badges[index]), element('br'));
+      item.append(name);
+      nav.append(item);
+    });
+    const apart = element('div');
     const me = element('button', { id: 'me' }, translated ? 'Mi' : 'Me');
-    nav.append(variant === config.variants.coveredMenu ? covered(me) : me);
-    header.append(nav);
+    apart.append(variant === config.variants.coveredMenu ? covered(me) : me, element('span', {}, '|'),
+      element('button', {}, translated ? 'Por Komerco' : 'For Business'), element('a', {}, 'Recruiter Lite'));
+    header.append(nav, apart);
     me.addEventListener('click', () => {
       const open = header.querySelector('[role="menu"]');
       if (open) { open.remove(); return; }

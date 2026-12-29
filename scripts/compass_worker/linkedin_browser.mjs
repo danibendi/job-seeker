@@ -969,31 +969,44 @@ const PAGE_CHECK = String.raw`(() => {
   const shown = element => visible(element) && (typeof element.checkVisibility !== 'function' ||
     element.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true,
       visibilityProperty: true}));
-  // The reader knows LinkedIn's English labels only. A navigation bar counts
-  // as a signed-in one only when it shows all of them. In any other language
-  // the page is not read: the reader could not tell a check from a job there.
-  const english = nav => {
-    const labels = new Set([...nav.querySelectorAll('a, button')]
+  // A label as a person reads it: a count badge ("3", "99+") before or after
+  // it and a trailing menu mark are not part of it.
+  const clean = text => text.trim().replace(/^\d+\+?\s+/, '').replace(/\s+\d+\+?$/, '')
+    .replace(/[^\p{L}\p{N}]+$/u, '').trim();
+  const label = element => (element.innerText || '').trim();
+  // The account button's own label: its first line, cleaned.
+  const meLabel = element => clean(label(element).split(/\n+/).map(line => line.trim()).find(Boolean) || '') === 'Me';
+  // The reader knows LinkedIn's English labels only. A navigation counts as a
+  // signed-in one when it shows the account button "Me" and at least four of
+  // LinkedIn's five destinations in English: Home, My Network (now
+  // "Network"), Jobs, Messaging and Notifications. One renamed label does
+  // not stop it; a page in another language shows at most one of these
+  // words, and is not read: the reader could not tell a check from a job there.
+  const DESTINATIONS = [['Home'], ['My Network', 'Network'], ['Jobs'], ['Messaging'], ['Notifications']];
+  const english = scope => {
+    const labels = new Set([...scope.querySelectorAll('a, button')]
       .filter(shown)
       .flatMap(element => [(element.getAttribute('aria-label') || '').split(',')[0],
         ...(element.innerText || '').split(/\n+/).map(line => line.split(',')[0])])
-      .map(label => label.trim().replace(/^\d+\s+/, ''))
+      .map(clean)
       .filter(Boolean));
-    return ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications', 'Me']
-      .every(label => labels.has(label));
+    return labels.has('Me') && DESTINATIONS.filter(names => names.some(name => labels.has(name))).length >= 4;
   };
   // LinkedIn's navigation, in its older and its newer layout: every bar a
   // person can see, counted once (the older layout puts one inside another).
-  // Exactly one English bar is evidence; two are not "one".
+  // A bar is judged with the page header around it, because LinkedIn now
+  // sets "Me" apart from the destinations; bars in one header are one
+  // navigation. Exactly one English navigation is evidence; two are not "one".
   const bars = [...document.querySelectorAll('.global-nav, nav[aria-label="Primary Navigation"], header nav')]
     .filter(shown);
-  const navs = bars.filter(bar => !bars.some(other => other !== bar && other.contains(bar))).filter(english);
+  const scopes = [...new Set(bars.filter(bar => !bars.some(other => other !== bar && other.contains(bar)))
+    .map(bar => bar.closest('header') ?? bar))];
+  const navs = scopes.filter(scope => !scopes.some(other => other !== scope && other.contains(scope))).filter(english);
   const nav = navs.length === 1 ? navs[0] : null;
-  const label = element => (element.innerText || '').trim();
   // The account button: the older layout marks it, the newer one labels it
   // "Me". Exactly one that a person can see; two are not "one".
   const controls = nav ? [...nav.querySelectorAll('.global-nav__me, button')]
-    .filter(element => shown(element) && (element.matches('.global-nav__me') || label(element) === 'Me')) : [];
+    .filter(element => shown(element) && (element.matches('.global-nav__me') || meLabel(element))) : [];
   const accountButtons = controls.filter(control => !controls.some(other => other !== control && other.contains(control)));
   const accountButton = accountButtons.length === 1 ? accountButtons[0] : null;
   // The older layout shows the account's photo in that button, and the
@@ -1036,7 +1049,7 @@ const PAGE_CHECK = String.raw`(() => {
   const signInForm = linkedin && /^\/(?:uas\/)?login(?:\/en-us)?\/?$/.test(path) && !restricted &&
     !legacyShell && navs.length === 0 && !accountMenus.length && !identities.length &&
     ![...document.querySelectorAll('.global-nav__me, img.global-nav__me-photo, header button')].some(
-      el => shown(el) && (el.matches('.global-nav__me, img.global-nav__me-photo') || label(el) === 'Me')) &&
+      el => shown(el) && (el.matches('.global-nav__me, img.global-nav__me-photo') || meLabel(el))) &&
     [...document.forms].some(form => {
       const has = selector => [...form.querySelectorAll(selector)].some(el => shown(el) && !el.disabled);
       return has('input[name="session_key"], input[autocomplete="username"], input#username') &&
@@ -1060,7 +1073,7 @@ const PAGE_CHECK = String.raw`(() => {
     signedIn: linkedin && !challenge && identities.length === 1 && (photoNamed || menuNamed),
     // The newer layout keeps the name in the account menu, behind the button.
     needsMenu: linkedin && !challenge && Boolean(accountButton) && !photoLayout && identities.length === 0 &&
-      label(accountButton) === 'Me'};
+      meLabel(accountButton)};
 })()`;
 
 // The look before every pointer or wheel event and every page the reader

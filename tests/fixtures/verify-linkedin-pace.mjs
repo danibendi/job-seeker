@@ -642,7 +642,7 @@ async function cookieRemovedMidScrollScenario(reader) {
   await reader.removeSessionCookie();
   // From here the page counts every pointer move, click and wheel turn it still gets.
   await inPage(`(() => { const value = JSON.parse(sessionStorage.getItem('tally')); value.turned = true;
-    sessionStorage.setItem('tally', JSON.stringify(value)); })()`);
+    value.turnedAt = performance.timeOrigin + performance.now(); sessionStorage.setItem('tally', JSON.stringify(value)); })()`);
   const cut = await running;
   const found = cut.reply.result ?? {};
   if (cut.reply.ok !== true) fail('lost_session_mid_scroll_not_reported', cut.reply);
@@ -859,7 +859,7 @@ async function checkBetweenCommandsScenario(reader) {
   const seen = await tally();
   await inPage(`(() => {
     const value = JSON.parse(sessionStorage.getItem('tally'));
-    sessionStorage.setItem('tally', JSON.stringify({ ...value, turned: true }));
+    sessionStorage.setItem('tally', JSON.stringify({ ...value, turned: true, turnedAt: performance.timeOrigin + performance.now() }));
     const check = document.createElement('div');
     check.setAttribute('role', 'dialog');
     check.style.cssText = 'position:fixed;left:30%;top:30%;padding:24px;background:#fff;border:1px solid #333;z-index:5';
@@ -897,7 +897,7 @@ async function signalledMidScrollScenario(reader) {
   signal('SIGTERM');
   // From here the page counts every pointer move, click and wheel turn it still gets.
   await inPage(`(() => { const value = JSON.parse(sessionStorage.getItem('tally')); value.turned = true;
-    sessionStorage.setItem('tally', JSON.stringify(value)); })()`);
+    value.turnedAt = performance.timeOrigin + performance.now(); sessionStorage.setItem('tally', JSON.stringify(value)); })()`);
   const cut = await running;
   if (cut.reply.ok !== false || cut.reply.error !== 'reader_ending') fail('signalled_search_not_ended', cut.reply);
   await new Promise(resolve => setTimeout(resolve, 600));
