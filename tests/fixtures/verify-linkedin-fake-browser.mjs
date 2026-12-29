@@ -89,8 +89,9 @@ const traces = value => {
  *                  account menu, which a press on the account button opens.
  *     kind         what the next page loaded is: 'signed-in', 'check',
  *                  'translated' (no English navigation), 'late' (the
- *                  navigation is drawn after the first look) or 'named' (the
- *                  page itself shows the name in `account`).
+ *                  navigation is drawn after the first look), 'slow' (drawn
+ *                  only after five looks of any kind at the page) or 'named'
+ *                  (the page itself shows the name in `account`).
  *     account      whose account the browser is signed in to.
  *     cookie       the LinkedIn session cookie, or null for none.
  *     emptyResults result pages say "no matching jobs".
@@ -152,7 +153,8 @@ async function startBrowser({ before = () => {}, site = {} }) {
   // `modern`) and a 'named' page show the account name themselves; the current
   // layout shows it only while the account menu is open.
   const navigationShown = () => browser.shown !== 'check' && browser.shown !== 'sign-in' &&
-    browser.shown !== 'translated' && !(browser.shown === 'late' && browser.looks < 2);
+    browser.shown !== 'translated' && !(browser.shown === 'late' && browser.looks < 2) &&
+    !(browser.shown === 'slow' && browser.glances < 6);
   const accountButtonShown = () => browser.modern && browser.shown !== 'named' && navigationShown();
   const seen = () => {
     // A check, or LinkedIn's own sign-in page: nobody is signed in on either.
@@ -169,6 +171,7 @@ async function startBrowser({ before = () => {}, site = {} }) {
     // The full look at a page: whose account it shows.
     if (expression.includes('needsAccountMenu')) {
       browser.looks += 1;
+      browser.glances = (browser.glances ?? 0) + 1;
       const page = seen();
       return { authenticated: page.shell && page.names.length === 1, challenge: page.signInCheck, identities: page.names,
         pathname: page.pathname, title: 'Jobs', linkedin: true,
@@ -183,6 +186,7 @@ async function startBrowser({ before = () => {}, site = {} }) {
     // The reader's look before each pointer or wheel event and each page it opens.
     if (expression.includes('signInCheck')) {
       browser.checkLooks = (browser.checkLooks ?? 0) + 1;
+      browser.glances = (browser.glances ?? 0) + 1;
       return seen();
     }
     if (expression === 'document.readyState === "complete"') return true;
@@ -285,6 +289,7 @@ async function startBrowser({ before = () => {}, site = {} }) {
           browser.top = 0;
           browser.menu = false;
           browser.looks = 0;
+          browser.glances = 0;
           browser.selected = null;
           browser.paneTop = 0;
           browser.shown = browser.needsCookie && browser.cookie === null ? 'sign-in' : browser.kind;
@@ -1123,6 +1128,32 @@ if (wanted('account')) {
     menuOpened(browser, 4, 'sign_in_name_carried_into_a_reading');
     await resultPage(command, ACCOUNT, 'second_reading_page_after_sign_in_not_named');
     menuOpened(browser, 4, 'reading_name_not_kept_after_sign_in');
+  });
+  // After a sign-in on a phone, LinkedIn's Jobs page draws its navigation well
+  // after it loaded: the desktop check waits for it, only looking, and then
+  // reads the name (29 December 2026: a real sign-in was never confirmed).
+  await withReader({ env: VIRTUAL, site: { ...MODERN, kind: 'slow' } }, async ({ browser, command }) => {
+    const seen = await command({ op: 'desktop' });
+    if (seen.authenticated !== true || JSON.stringify(seen.identities) !== JSON.stringify([ACCOUNT])) fail('slow_sign_in_page_not_named', seen);
+    if (seen._pace.clicks !== 2) fail('slow_sign_in_page_did_not_use_the_menu', seen._pace);
+    menuOpened(browser, 1, 'slow_sign_in_page_menu_count_wrong');
+  });
+  // The owner closes LinkedIn's tab in the live view during a sign-in (29
+  // December 2026): the browser is still there, so the reader opens the
+  // sign-in page again in a new tab of its own, and only then.
+  await withReader({ env: VIRTUAL, site: MODERN }, async ({ browser, command }) => {
+    await command({ op: 'login' });
+    const kept = await command({ op: 'reopen' });
+    if (kept.reopened !== false || browser.made !== 1) fail('sign_in_tab_reopened_while_it_was_there', { kept, made: browser.made });
+    browser.targets.delete('fixture-target');
+    browser.tabNotice('Target.targetDestroyed', { targetId: 'fixture-target' });
+    const loads = browser.loads;
+    const reopened = await command({ op: 'reopen' });
+    if (reopened.reopened !== true || browser.made !== 2 || !browser.targets.has('fixture-target-2') || browser.loads !== loads + 1) {
+      fail('closed_sign_in_tab_not_reopened', { reopened, made: browser.made, loads: browser.loads - loads });
+    }
+    const seen = await command({ op: 'desktop' });
+    if (seen.authenticated !== true || JSON.stringify(seen.identities) !== JSON.stringify([ACCOUNT])) fail('reopened_sign_in_tab_not_read', seen);
   });
   // The owner signs in to another account on the page the worker is watching:
   // the next look names that account, not the one seen before.

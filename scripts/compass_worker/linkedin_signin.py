@@ -38,7 +38,15 @@ DEFAULT_WINDOW_SECONDS = 30 * 60
 MIN_WINDOW_SECONDS = 60
 PROBE_SECONDS = 4.0
 MAX_DESKTOP_CHECKS = 3
+# What the worker tells the app when LinkedIn is signed in but the account
+# could not be read: the app's card then asks the owner to close the live view,
+# after which the browser is desktop-sized again and the next look reads it.
+ACCOUNT_UNCONFIRMED = {"linkedin_signin_page": "signed_in_unconfirmed"}
+ACCOUNT_UNCONFIRMED_REPORTS = 3
 MAX_PROBE_FAILURES = 8
+# How often a session opens LinkedIn's sign-in page again in a new tab after
+# its tab was closed in the live view while the browser was still there.
+MAX_REOPENS = 3
 # The app's cleanup deadline assumes the hosted browser starts within this of the claim.
 ALLOCATE_WITHIN_SECONDS = 60
 # A sign-in on the worker's own computer has no live view and no window of its
@@ -56,14 +64,18 @@ class SignInNotFresh(BrowserError):
 
 
 def live_view_link(url) -> str:
-    """The provider's live view, fitted to the owner's screen (``fit=1``)."""
+    """The provider's live view, fitted to the owner's screen (``fit=1``), with no tabs or toolbar (``ui=false``).
+
+    Without its tab bar the owner cannot close LinkedIn's tab by mistake (the
+    first real sign-in from a phone ended that way), and the page has the room.
+    """
     if not isinstance(url, str) or len(url) > 3_900:
         raise BrowserError("The hosted browser returned no usable live view")
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise BrowserError("The hosted browser returned no usable live view")
-    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "fit"]
-    query.append(("fit", "1"))
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key not in {"fit", "ui"}]
+    query += [("fit", "1"), ("ui", "false")]
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
@@ -253,7 +265,8 @@ class LinkedInSignin:
 
     def _watch(self, browser, control, deadline: float, switching: bool, initial, signed_out_seen: bool):
         """Probe until one account is signed in, the window closes, or the owner cancels."""
-        desktop_checks = failures = 0
+        desktop_checks = failures = unconfirmed_reports = reopens = 0
+        unconfirmed_reported = False
         while not control.cancelled and self.clock() < deadline:
             self._wait(control, self.probe_seconds)
             if control.cancelled or self.clock() >= deadline:
@@ -272,6 +285,13 @@ class LinkedInSignin:
                 if control.cancelled:
                     break
                 failures += 1
+                # The owner may have closed LinkedIn's tab: while the browser is
+                # there, the sign-in page opens again in a new tab, with fresh
+                # desktop checks, instead of the session failing.
+                if reopens < MAX_REOPENS and self._reopened(browser):
+                    reopens += 1
+                    failures = desktop_checks = 0
+                    continue
                 if failures >= MAX_PROBE_FAILURES:
                     raise
                 continue
@@ -280,10 +300,38 @@ class LinkedInSignin:
                 break
             signed_out_seen = signed_out_seen or on_sign_in_page(auth)
             if identity is None:
+                # Every desktop check is used up and LinkedIn still shows a
+                # signed-in page nobody can read at the live view's size: the
+                # owner is told, instead of a wait that ends in silence.
+                if (not unconfirmed_reported and unconfirmed_reports < ACCOUNT_UNCONFIRMED_REPORTS
+                        and desktop_checks >= MAX_DESKTOP_CHECKS and left_sign_in(auth)):
+                    unconfirmed_reports += 1
+                    unconfirmed_reported = self._report_account_unconfirmed(control)
                 continue
             if not switching or signed_out_seen or (initial is not None and identity != initial):
                 return identity
         return None
+
+    @staticmethod
+    def _reopened(browser) -> bool:
+        """True when the browser's LinkedIn tab was gone and the sign-in page opened again in a new one."""
+        try:
+            answer = browser.command("reopen")
+        except BrowserError:
+            return False
+        return isinstance(answer, dict) and answer.get("reopened") is True
+
+    @staticmethod
+    def _report_account_unconfirmed(control) -> bool:
+        """Tells the app the page is signed in but its account is unread. False when the app did not take it."""
+        report = getattr(control, "report_progress", None)
+        if report is None:
+            return True
+        try:
+            return report(checkpoint=dict(ACCOUNT_UNCONFIRMED),
+                          message="LinkedIn looks signed in, but the account could not be read while the sign-in page is open.") is not False
+        except Exception:  # noqa: BLE001 - the watch goes on whatever the app answered.
+            return False
 
     def run(self, claim, control):
         payload = claim.task.get("payload") or {}

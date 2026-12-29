@@ -3,10 +3,27 @@ import { CircleCheck, ExternalLink, LoaderCircle, LogIn, TimerOff, Unplug } from
 import { TaskRefresh } from "@/components/task-refresh";
 import { LinkedinCancelButton, LinkedinCardAnchor, LinkedinCardReveal, LinkedinStartButton } from "@/components/settings/linkedin-card-actions";
 import { formatRelativePastTime } from "@/lib/assistant-status";
-import { formatShortDate, formatTime } from "@/lib/format";
+import { formatShortDate } from "@/lib/format";
 import type { LinkedinCard } from "@/lib/linkedin-connection";
 
 type View = { tone: string; icon: ReactNode; spin?: boolean; title: string; meta: string; foot: ReactNode; note?: string };
+
+/** Why the last sign-in ended without a connection, when it failed. */
+function failedNote(state: { attemptFailed: boolean; stoppedAfterOpening?: boolean }, label: string) {
+  if (!state.attemptFailed) return undefined;
+  return state.stoppedAfterOpening
+    ? `The sign-in stopped before ${label} could see your account. Nothing was saved. Try again.`
+    : `${label} couldn’t open the sign-in. Try again.`;
+}
+
+/**
+ * How long the sign-in link stays open, counted from now. A clock time would be
+ * in the installation's timezone, which is not the phone's while she travels.
+ */
+export function signinTimeLeft(expiresAt: Date, now: Date) {
+  const minutes = Math.ceil((expiresAt.getTime() - now.getTime()) / 60_000);
+  return minutes <= 1 ? "Less than a minute left" : `${minutes} minutes left`;
+}
 
 /**
  * Settings → Search, below What to look for: connect LinkedIn from the phone.
@@ -23,8 +40,20 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: `${label} is opening the sign-in`,
           meta: `Usually within a minute. If ${label} is running a search, the sign-in opens after it.`, foot: <LinkedinCancelButton key={state.taskId} taskId={state.taskId} /> };
       case "ready":
+        // The worker saw LinkedIn signed in but cannot read the account while the
+        // sign-in page is open on the phone: once it is closed, the browser is
+        // desktop-sized again and the next look reads the name.
+        if (state.accountUnconfirmed) {
+          return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: "Close the LinkedIn sign-in to finish",
+            meta: `You look signed in, but ${label} can’t see which account while the sign-in is open. Close that browser tab and come back here: ${label} checks again within a few seconds. ${signinTimeLeft(state.expiresAt, now)}.`,
+            foot: <>
+              <a className="btn btn-ghost" href={state.liveUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open LinkedIn sign-in<ExternalLink aria-hidden /><span className="sr-only"> (opens a new tab)</span></a>
+              <LinkedinCancelButton key={state.taskId} taskId={state.taskId} />
+            </>,
+            note: "Don’t share the link: anyone who has it can use that browser." };
+        }
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: "Waiting for you to sign in",
-          meta: `Sign in before ${formatTime(state.expiresAt, timeZone)}, then come back here. ${label} notices when you’re signed in.`,
+          meta: `${signinTimeLeft(state.expiresAt, now)} to sign in. Then come back here: ${label} notices when you’re signed in.`,
           foot: <>
             <a className="btn btn-primary" href={state.liveUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open LinkedIn sign-in<ExternalLink aria-hidden /><span className="sr-only"> (opens a new tab)</span></a>
             <LinkedinCancelButton key={state.taskId} taskId={state.taskId} />
@@ -37,21 +66,26 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
       case "signed_out":
         return { tone: "st-warn", icon: <LogIn aria-hidden />, title: state.signedOutAt ? `Signed out on ${formatShortDate(state.signedOutAt, timeZone)}` : "Signed out",
           meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-primary" />,
-          note: state.attemptFailed ? `${label} couldn’t open the sign-in. Try again.` : undefined };
+          note: failedNote(state, label) };
       case "window_closed":
         // The worker is still stopping the browser and may yet report a sign-in made in time.
         if (state.settling) {
           return { tone: "st-neutral", icon: <TimerOff aria-hidden />, title: "Sign-in window closed",
-            meta: `The link closed at ${formatTime(state.closedAt, timeZone)}. ${label} is closing the browser and checking whether you finished signing in.`,
+            meta: `The link has closed. ${label} is closing the browser and checking whether you finished signing in.`,
             foot: null };
         }
+        if (state.accountUnconfirmed) {
+          return { tone: "st-neutral", icon: <TimerOff aria-hidden />, title: "Sign-in not finished",
+            meta: `You signed in, but the link closed before ${label} could see which account. Nothing was saved. Try again, and close the LinkedIn sign-in tab as soon as you’re signed in.`,
+            foot: <LinkedinStartButton key={startKey} label="Try again" className="btn-primary" /> };
+        }
         return { tone: "st-neutral", icon: <TimerOff aria-hidden />, title: "Sign-in timed out",
-          meta: `The link closed at ${formatTime(state.closedAt, timeZone)} before you finished signing in. Nothing was saved.`,
+          meta: "The link closed before you finished signing in. Nothing was saved.",
           foot: <LinkedinStartButton key={startKey} label="Try again" className="btn-primary" /> };
       default:
         return { tone: "st-neutral", icon: <Unplug aria-hidden />, title: "Not connected", meta: "Searches skip LinkedIn until you connect.",
           foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className="btn-primary" />,
-          note: state.attemptFailed ? `${label} couldn’t open the sign-in. Try again.` : undefined };
+          note: failedNote(state, label) };
     }
   })();
   return <section className="card card-pad settings-card li-card" id="linkedin" aria-labelledby="linkedin-heading">

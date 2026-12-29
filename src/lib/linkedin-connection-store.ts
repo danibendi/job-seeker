@@ -13,6 +13,7 @@ import {
   linkedinSigninWindowSeconds,
   normalizedAccountName,
   normalizedSigninConnection,
+  signinAccountUnconfirmed,
   staleSigninOutcome,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
@@ -41,12 +42,13 @@ export async function readLinkedinConnection(tx: Tx | ReturnType<typeof getDb>):
 export async function readLinkedinConnectionTask(tx: Tx | ReturnType<typeof getDb>) {
   // The connection and its task in one statement, so a finish committed in
   // between cannot leave an old link beside a still-running task.
-  const [joined] = await tx.select({ row: linkedinConnection, taskId: agentTasks.id, taskStatus: agentTasks.status, taskLease: agentTasks.leaseExpiresAt })
+  const [joined] = await tx.select({ row: linkedinConnection, taskId: agentTasks.id, taskStatus: agentTasks.status, taskLease: agentTasks.leaseExpiresAt, taskCheckpoint: agentTasks.checkpoint })
     .from(linkedinConnection).leftJoin(agentTasks, eq(agentTasks.id, linkedinConnection.signinTaskId))
     .where(eq(linkedinConnection.id, WORKSPACE_ID)).limit(1);
   return {
     row: joined?.row ?? null,
-    task: joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease } : null,
+    task: joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease,
+      accountUnconfirmed: signinAccountUnconfirmed(joined.taskCheckpoint) } : null,
   };
 }
 

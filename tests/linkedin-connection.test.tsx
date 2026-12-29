@@ -18,6 +18,7 @@ import {
   linkedinSearchAdmission,
   linkedinSigninMode,
   linkedinSigninWindowSeconds,
+  signinAccountUnconfirmed,
   staleSigninOutcome,
   visibleSigninLink,
   type LinkedinConnectionRow,
@@ -82,6 +83,26 @@ describe("LinkedIn card state", () => {
     expect(state(row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ kind: "signed_out" });
     expect(state(row({ signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) }))).toMatchObject({ kind: "window_closed" });
     expect(state(row({ signinTaskId: TASK, signinOutcome: "failed" }))).toEqual({ kind: "not_connected", attemptFailed: true });
+    // Failed after its link was shown: it was open, then stopped.
+    expect(state(row({ signinTaskId: TASK, signinOutcome: "failed", signinReadyAt: minutes(-23) })))
+      .toEqual({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+  });
+
+  it("asks her to close the LinkedIn page when the worker could not read the account", () => {
+    // The worker's checkpoint after every desktop check came back unread.
+    expect(signinAccountUnconfirmed({ linkedin_signin_page: "signed_in_unconfirmed" })).toBe(true);
+    for (const checkpoint of [{}, null, { linkedin_signin_page: "something else" }, { linkedin_signin: { cleanup: "unconfirmed" } }]) {
+      expect(signinAccountUnconfirmed(checkpoint)).toBe(false);
+    }
+    const unread = { ...running, accountUnconfirmed: true };
+    const open = row({ signinTaskId: TASK, signinLiveUrl: LINK, signinReadyAt: now, signinExpiresAt: minutes(30) });
+    expect(state(open, unread)).toMatchObject({ kind: "ready", accountUnconfirmed: true });
+    expect(state(open, running)).not.toHaveProperty("accountUnconfirmed");
+    // Another session's report never reaches this card.
+    expect(state(open, { ...unread, id: "another" })).not.toHaveProperty("accountUnconfirmed");
+    // The window then closed without the account: said so, not "before you finished signing in".
+    expect(state(row({ signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) }), { ...unread, status: "cancelled" }))
+      .toMatchObject({ kind: "window_closed", accountUnconfirmed: true });
   });
 
   it("shows a closed window, not opening, while the worker closes it", () => {
@@ -213,12 +234,29 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(card({ kind: "not_connected", attemptFailed: false })).toContain("Searches skip LinkedIn until you connect.");
     expect(card({ kind: "opening", taskId: TASK })).toContain("Orbit is opening the sign-in");
     const ready = card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: minutes(30) });
-    expect(ready).toContain("Sign in before 12:30");
+    // Time left, not a clock time in the installation's timezone, which is not the phone's while she travels.
+    expect(ready).toContain("30 minutes left to sign in");
+    expect(ready).not.toContain("12:30");
+    expect(card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: new Date(now.getTime() + 40_000) })).toContain("Less than a minute left");
+    const unread = card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: minutes(12), accountUnconfirmed: true });
+    expect(unread).toContain("Close the LinkedIn sign-in to finish");
+    expect(unread).toContain("12 minutes left");
+    expect(unread).toContain("Cancel");
+    expect(unread).toContain('target="_blank"');
+    expect(unread).not.toContain("Waiting for you to sign in");
+    const unreadClosed = card({ kind: "window_closed", closedAt: minutes(-1), accountUnconfirmed: true });
+    expect(unreadClosed).toContain("before Orbit could see which account");
+    expect(unreadClosed).toContain("Try again");
     expect(ready).toContain('target="_blank"');
     expect(ready).toContain("Don’t share the link");
     expect(card({ kind: "connected", accountName: "Alex Morgan", lastReadAt: minutes(-176) })).toContain("Last searched today 09:04");
     expect(card({ kind: "signed_out", signedOutAt: new Date("2026-11-26T10:00:00Z"), attemptFailed: false })).toContain("Signed out on 26 Nov");
-    expect(card({ kind: "window_closed", closedAt: minutes(-1) })).toContain("The link closed at 11:59");
+    expect(card({ kind: "not_connected", attemptFailed: true })).toContain("Orbit couldn’t open the sign-in.");
+    const stopped = card({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+    expect(stopped).toContain("The sign-in stopped before Orbit could see your account.");
+    expect(stopped).not.toContain("couldn’t open the sign-in");
+    expect(card({ kind: "window_closed", closedAt: minutes(-1) })).toContain("The link closed before you finished signing in.");
+    expect(card({ kind: "window_closed", closedAt: minutes(-1) })).not.toContain("11:59");
     // While the worker is still closing the browser, a sign-in made in time may yet arrive.
     const settling = card({ kind: "window_closed", closedAt: minutes(-1), settling: true });
     expect(settling).toContain("checking whether you finished signing in");

@@ -175,6 +175,10 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertIn("fit=1", link.split("#")[0])
         self.assertTrue(link.endswith("#token=fictional-secret"))
         self.assertEqual(live_view_link(link).count("fit=1"), 1)
+        # No tab bar to close LinkedIn's tab with, and no toolbar.
+        self.assertIn("ui=false", link.split("#")[0])
+        self.assertEqual(live_view_link(link.replace("ui=false", "ui=true")).count("ui="), 1)
+        self.assertIn("ui=false", live_view_link(link.replace("ui=false", "ui=true")))
         with self.assertRaises(BrowserError):
             live_view_link("http://live.browser-use.com/")
 
@@ -207,6 +211,94 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertEqual(result.status, "succeeded")
         self.assertIn("desktop", browser.commands)
         self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
+    def test_says_so_when_the_desktop_checks_run_out_on_a_signed_in_phone_page(self):
+        # The live sign-in on a phone, 29 Dec 2026: LinkedIn was signed in at
+        # phone width, every desktop check came back unread, and the app then
+        # waited in silence until the window closed.
+        class Reporting(Control):
+            def __init__(self):
+                super().__init__()
+                self.reports = []
+
+            def report_progress(self, **kwargs):
+                self.reports.append(kwargs)
+                return True
+
+        clock, mcp, control = Clock(), Mcp(window_seconds=120), Reporting()
+        browser = Browser([LOGIN_PAGE] + [FEED_PHONE] * 6 + [SIGNED_IN], desktop=FEED_PHONE)
+        result = adapter(browser, mcp, clock).run(signin_claim(), control)
+        self.assertEqual(browser.commands.count("desktop"), 3)
+        # Told once, with a fixed value the app reads, never page content.
+        self.assertEqual([report["checkpoint"] for report in control.reports], [{"linkedin_signin_page": "signed_in_unconfirmed"}])
+        # Once the live view is closed the browser is desktop-sized again and a
+        # plain look reads the account: the sign-in still connects.
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
+    def test_an_unread_account_is_reported_only_after_every_desktop_check(self):
+        class Reporting(Control):
+            def __init__(self):
+                super().__init__()
+                self.reports = []
+
+            def report_progress(self, **kwargs):
+                self.reports.append(kwargs)
+                return True
+
+        control = Reporting()
+        # One unread page and then the account: no report.
+        adapter(Browser([LOGIN_PAGE, FEED_PHONE], desktop=SIGNED_IN), Mcp(), Clock()).run(signin_claim(), control)
+        self.assertEqual(control.reports, [])
+        # A worker whose control cannot report goes on watching.
+        result = adapter(Browser([FEED_PHONE] * 5 + [SIGNED_IN], desktop=FEED_PHONE), Mcp(), Clock()).run(signin_claim(), Control())
+        self.assertEqual(result.status, "succeeded")
+
+    def test_opens_the_sign_in_page_again_when_its_tab_was_closed(self):
+        # The live sign-in on a phone, 29 Dec 2026: the owner closed LinkedIn's
+        # tab in the live view, every look then failed and the session ended as
+        # one that "could not be opened" after 23 minutes.
+        class TabClosed(Browser):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.tab_gone = False
+
+            def command(self, op, **arguments):
+                if op == "reopen":
+                    self.commands.append(op)
+                    reopened, self.tab_gone = self.tab_gone, False
+                    return {"reopened": reopened}
+                if op == "probe" and self.commands.count("probe") == 2 and not self.tab_gone and "reopen" not in self.commands:
+                    self.commands.append(op)
+                    self.tab_gone = True
+                if self.tab_gone and op in {"probe", "desktop", "login"}:
+                    self.commands.append(op)
+                    raise BrowserError("LinkedIn browser: browser_command_failed")
+                return super().command(op, **arguments)
+
+        clock, mcp = Clock(), Mcp()
+        browser = TabClosed([LOGIN_PAGE, LOGIN_PAGE, SIGNED_IN])
+        result = adapter(browser, mcp, clock).run(signin_claim(), Control())
+        self.assertEqual(browser.commands.count("reopen"), 1)
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
+    def test_a_browser_that_is_gone_still_fails_after_repeated_errors(self):
+        class Broken(Browser):
+            def command(self, op, **arguments):
+                self.commands.append(op)
+                if op == "reopen":
+                    raise BrowserError("LinkedIn browser: browser_closed")
+                if op == "probe":
+                    raise BrowserError("LinkedIn browser: browser_closed")
+                return {"loginPage": True}
+
+        mcp = Mcp()
+        browser = Broken([])
+        result = adapter(browser, mcp, Clock()).run(signin_claim(), Control())
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(browser.commands.count("probe"), 8)
+        self.assertEqual(mcp.calls[-1][1]["outcome"], "failed")
 
     def test_window_closes_without_a_sign_in(self):
         clock, mcp = Clock(), Mcp(window_seconds=60)

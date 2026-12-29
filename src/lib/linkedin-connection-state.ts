@@ -83,15 +83,26 @@ export type LinkedinConnectionRow = {
   signinEndedAt: Date | null;
 };
 
-export type SigninTaskRef = { id: string; status: string; leaseExpiresAt: Date | null };
+/**
+ * The sign-in's task. `accountUnconfirmed`: its worker saw LinkedIn signed in
+ * but could not read which account while the live view was open, and said so
+ * (the task's checkpoint, `linkedin_signin_page`).
+ */
+export type SigninTaskRef = { id: string; status: string; leaseExpiresAt: Date | null; accountUnconfirmed?: boolean };
+
+/** What a sign-in task's worker last reported about the page, from its checkpoint. */
+export const SIGNIN_ACCOUNT_UNCONFIRMED = "signed_in_unconfirmed";
+export function signinAccountUnconfirmed(checkpoint: unknown) {
+  return Boolean(checkpoint && typeof checkpoint === "object" && (checkpoint as Record<string, unknown>).linkedin_signin_page === SIGNIN_ACCOUNT_UNCONFIRMED);
+}
 
 export type LinkedinCardState =
-  | { kind: "not_connected"; attemptFailed: boolean }
+  | { kind: "not_connected"; attemptFailed: boolean; stoppedAfterOpening?: boolean }
   | { kind: "opening"; taskId: string }
-  | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date }
+  | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date; accountUnconfirmed?: boolean }
   | { kind: "connected"; accountName: string; lastReadAt: Date | null }
-  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean }
-  | { kind: "window_closed"; closedAt: Date; settling?: boolean };
+  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean; stoppedAfterOpening?: boolean }
+  | { kind: "window_closed"; closedAt: Date; settling?: boolean; accountUnconfirmed?: boolean };
 
 /** True while the sign-in session's task can still produce or use a link. */
 export function signinSessionActive(row: LinkedinConnectionRow | null, task: SigninTaskRef | null) {
@@ -148,22 +159,25 @@ export function linkedinSigninMode(row: Pick<LinkedinConnectionRow, "status" | "
 export function linkedinCardState(input: { row: LinkedinConnectionRow | null; task: SigninTaskRef | null; lastReadAt: Date | null; now: Date }): LinkedinCardState {
   const { row, task, now } = input;
   const link = visibleSigninLink(row, task, now);
-  if (link) return { kind: "ready", ...link };
+  const unconfirmed = Boolean(task?.accountUnconfirmed && row?.signinTaskId === task.id);
+  if (link) return { kind: "ready", ...link, ...(unconfirmed ? { accountUnconfirmed: true } : {}) };
   if (signinSessionActive(row, task) && task) {
     // An opened window that has passed, while the worker stops the browser and reports.
     if (row?.signinReadyAt && row.signinExpiresAt && row.signinExpiresAt <= now) {
-      return { kind: "window_closed", closedAt: row.signinExpiresAt, settling: true };
+      return { kind: "window_closed", closedAt: row.signinExpiresAt, settling: true, ...(unconfirmed ? { accountUnconfirmed: true } : {}) };
     }
     // A queued request past its deadline is expired by the reader before it gets here.
     return { kind: "opening", taskId: task.id };
   }
   const attemptFailed = row?.signinOutcome === "failed";
+  // The last sign-in failed after its link was shown: it was open, and stopped.
+  const stopped = attemptFailed && Boolean(row?.signinReadyAt) ? { stoppedAfterOpening: true } : {};
   if (row && linkedinReadable(row) && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
-  if (row && linkedinSignedOut(row)) return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed };
+  if (row && linkedinSignedOut(row)) return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed, ...stopped };
   if (row?.signinOutcome === "expired" && (row.signinExpiresAt ?? row.signinEndedAt)) {
-    return { kind: "window_closed", closedAt: (row.signinExpiresAt ?? row.signinEndedAt) as Date };
+    return { kind: "window_closed", closedAt: (row.signinExpiresAt ?? row.signinEndedAt) as Date, ...(unconfirmed ? { accountUnconfirmed: true } : {}) };
   }
-  return { kind: "not_connected", attemptFailed };
+  return { kind: "not_connected", attemptFailed, ...stopped };
 }
 
 /** Settings shows the card while LinkedIn is a search source, and until an open sign-in ends when it no longer is. */

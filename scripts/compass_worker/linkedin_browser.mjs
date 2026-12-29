@@ -580,6 +580,13 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
       reusedStartupTarget = true;
     }
   }
+  blockMedia = shouldBlockMedia === true;
+  await openOwnTab();
+  return { connected: true, reusedStartupTarget, mediaBlocking: blockMedia };
+}
+
+/** Makes the reader's own tab, unless it reuses the browser's first one, and attaches to it. */
+async function openOwnTab() {
   if (!targetId) {
     // A blank page, like any new tab. The tag after it is seen by nothing but
     // this browser's own list of tabs.
@@ -604,7 +611,6 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
   // header is added and no language or locale is forced; the hosted browser
   // sets both to match the connection's country.
   await cdp('Network.enable');
-  blockMedia = shouldBlockMedia === true;
   if (blockMedia) {
     await cdp('Fetch.enable', {
       patterns: [...blockedTypes].map(resourceType => ({
@@ -612,7 +618,29 @@ async function connect(endpoint, dedicatedProfile = false, shouldBlockMedia = fa
       })),
     });
   }
-  return { connected: true, reusedStartupTarget, mediaBlocking: blockMedia };
+}
+
+/**
+ * A sign-in whose LinkedIn tab was closed in the live view while the browser
+ * is still there: LinkedIn's sign-in page opens again in a new tab of the
+ * reader's own, which the live view then shows. Nothing is done while the tab
+ * is still in the browser's own list. Never in a reading.
+ */
+async function reopenSignInTab() {
+  if (!tabDestroyed) {
+    const { targetInfos } = await cdp('Target.getTargets', {}, false);
+    if (!Array.isArray(targetInfos)) throw new Error('browser_command_failed');
+    if (targetInfos.some(target => target?.targetId === targetId)) return { reopened: false };
+  }
+  targetId = undefined;
+  sessionId = undefined;
+  tabNamed = null;
+  tabDestroyed = false;
+  tabClosed = false;
+  knownAccount = null;
+  await openOwnTab();
+  await navigate('https://' + linkedinHost + '/login');
+  return { reopened: true };
 }
 
 function observeResponse(params) {
@@ -1058,6 +1086,21 @@ const AUTH = `(() => {
 function shouldRetryMissingAuth(auth) {
   return auth.authenticated === false && auth.challenge === false &&
     /^\/jobs(?:\/?|\/search\/?|\/view\/\d{6,40}\/?)$/.test(auth.pathname || '');
+}
+
+// LinkedIn draws its navigation some time after the page has loaded. A
+// desktop check made during a sign-in waits for it, a check or another page,
+// for at most this long, only looking at the page, before it reads the account.
+const DESKTOP_DRAW_MS = 6_000;
+async function navigationDrawn(limitMs = DESKTOP_DRAW_MS) {
+  const until = now() + limitMs;
+  for (;;) {
+    const seen = await evaluate(LOOK).catch(() => null);
+    // Drawn, a check or sign-in page, or LinkedIn sent the browser away from Jobs.
+    if (seen && (seen.shell || seen.signInCheck || !/^\/jobs(?:\/|$)/.test(seen.pathname || ''))) return;
+    if (now() >= until) return;
+    await sleep(400);
+  }
 }
 
 // Where the account button is, when exactly one is visible, and whether it is
@@ -2157,11 +2200,13 @@ try {
       else if (command.op === 'probe') result = await authenticate();
       // Before a sign-in that has to be seen to happen. Never in a reading.
       else if (command.op === 'forget_session' && !reading) result = await forgetSession();
+      else if (command.op === 'reopen' && !reading) result = await reopenSignInTab();
       // After a sign-in on a phone-sized live view, read the account name the
       // way searches do: a desktop-sized page of LinkedIn Jobs.
       else if (command.op === 'desktop') {
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
         await navigate('https://' + linkedinHost + '/jobs/');
+        await navigationDrawn();
         result = await authenticate();
       }
       // What the browser itself reports, read on whatever page is open. Used

@@ -1847,6 +1847,25 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     expect(await signin.getHomeLinkedinPhase()).toBeNull();
   });
 
+  it("tells the card when the worker saw LinkedIn signed in but could not read the account", async () => {
+    const pending = await queueSignin(at("08:00"), "connect");
+    const claim = await signinWorker(at("08:01"));
+    expect(claim?.task.id).toBe(pending.id);
+    const row = await taskRow(pending.id);
+    await db.getDb().transaction((tx) => connectionStore.openLinkedinSignin(row, { live_url: "https://live.browser-use.com/?fit=1&ui=false#synthetic" }, tx));
+    vi.setSystemTime(at("08:02"));
+    const before = await signin.getLinkedinCard();
+    expect(before?.state).toMatchObject({ kind: "ready" });
+    expect(before?.state).not.toHaveProperty("accountUnconfirmed");
+    // As the worker sends it once every desktop check came back unread.
+    await tasks.updateAgentTaskProgress(claim!.task.id, grant(claim!), { linkedin_signin_page: "signed_in_unconfirmed", message: "LinkedIn looks signed in" }, at("08:20"));
+    vi.setSystemTime(at("08:20"));
+    expect((await signin.getLinkedinCard())?.state).toMatchObject({ kind: "ready", accountUnconfirmed: true });
+    // The window then closes without the account.
+    vi.setSystemTime(at("08:31"));
+    expect((await signin.getLinkedinCard())?.state).toMatchObject({ kind: "window_closed", settling: true, accountUnconfirmed: true });
+  });
+
   it.each(["switch", "connect"])("requires fresh sign-in if a check arrives while %s is queued", async (mode) => {
     const reading = await searchNow(at("08:00"));
     const queued = await queueSignin(at("08:05"), mode);
