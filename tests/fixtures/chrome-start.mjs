@@ -7,8 +7,13 @@ import { join } from 'node:path';
 // bus (CI runners). They fill the output and say nothing about a failure.
 const BUS_NOISE = /^\[[\d:/.]+:ERROR:dbus\/[\w./]+:\d+\] Failed to connect to the bus: /;
 
-// How long a check waits for Chrome to start.
-export const CHROME_START_MS = 15_000;
+// How long a check waits for Chrome to start. On a fresh CI runner the first
+// Chrome start of a run is slow: 0.5 to 9.5 seconds in ten healthy runs on 29
+// December 2026, and twice it passed the earlier 15 seconds. Every later start
+// took 0.1 to 0.2 seconds, and starts with the disk cache dropped about a
+// second; building the font cache took 8 ms. The wait is generous for that
+// first start only.
+export const CHROME_START_MS = 60_000;
 
 /** Chrome's own output without the bus noise: its last `limit` characters. */
 export function chromeLog(text, limit = 800) {

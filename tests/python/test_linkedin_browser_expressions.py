@@ -43,7 +43,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
+            timeout=120,
             check=False,
         )
         self.assertEqual(completed.returncode, 0, failure(completed.stderr))
@@ -61,7 +61,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
+            timeout=120,
             check=False,
         )
         self.assertEqual(completed.returncode, 0, failure(completed.stderr))
@@ -121,7 +121,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
     def test_forgetting_the_session_removes_the_session_cookie_and_no_other(self) -> None:
         # Before a sign-in that has to be seen to happen: done through the
         # browser alone, with no page asked for, and never in a reading.
-        self.pace_check("forget-session", timeout=60)
+        self.pace_check("forget-session", timeout=90)
 
     def test_a_check_that_appears_while_the_reader_works_ends_the_reading_there(self) -> None:
         # The page turns into a check under a click, part-way down a list,
@@ -136,7 +136,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # the system sends when it stops the worker: the reader stops where it
         # is (at most one more event reaches the page), does nothing for later
         # commands, and still answers the last question and closes its tab.
-        self.pace_check("signalled-mid-scroll", timeout=60)
+        self.pace_check("signalled-mid-scroll", timeout=90)
 
     def test_stale_blocking_request_is_benign_but_other_cdp_errors_fail(self) -> None:
         completed = subprocess.run(
