@@ -4,6 +4,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { waitForDebuggingPort } from './chrome-start.mjs';
 
 const [sourcePath, chromeBin] = process.argv.slice(2);
 if (!sourcePath || !chromeBin) throw new Error('usage: verify-linkedin-dom.mjs SOURCE CHROME');
@@ -171,17 +172,7 @@ const chromeExited = new Promise(resolve => {
 
 let socket;
 try {
-  let debuggerPort;
-  for (let attempt = 0; attempt < 300; attempt++) {
-    if (chrome.exitCode !== null || chrome.signalCode !== null) break;
-    try {
-      const active = await readFile(join(profile, 'DevToolsActivePort'), 'utf8');
-      debuggerPort = Number(active.split('\n')[0]);
-      if (debuggerPort) break;
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  if (!debuggerPort) throw new Error(`chrome_start_failed: ${chromeDiagnostics.trim()}`);
+  const { port: debuggerPort } = await waitForDebuggingPort({ chrome, profile, diagnostics: () => chromeDiagnostics });
   const version = await (await fetch(`http://127.0.0.1:${debuggerPort}/json/version`)).json();
   socket = new WebSocket(version.webSocketDebuggerUrl);
   let sequence = 0;

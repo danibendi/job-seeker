@@ -4,6 +4,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { waitForDebuggingPort } from './chrome-start.mjs';
 
 const [transportPath, chromeBin] = process.argv.slice(2);
 if (!transportPath || !chromeBin) {
@@ -75,16 +76,7 @@ let transport;
 let transportExited;
 let browserSocket;
 try {
-  let debuggerPort;
-  for (let attempt = 0; attempt < 300; attempt++) {
-    if (chrome.exitCode !== null || chrome.signalCode !== null) break;
-    try {
-      debuggerPort = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-      if (debuggerPort) break;
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  if (!debuggerPort) throw new Error(`chrome_start_failed: ${chromeDiagnostics.trim()}`);
+  const { port: debuggerPort } = await waitForDebuggingPort({ chrome, profile, diagnostics: () => chromeDiagnostics });
   const endpoint = `http://127.0.0.1:${debuggerPort}`;
   const version = await (await fetch(`${endpoint}/json/version`)).json();
   browserSocket = new WebSocket(version.webSocketDebuggerUrl);

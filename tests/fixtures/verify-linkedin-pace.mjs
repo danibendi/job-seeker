@@ -14,6 +14,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { waitForDebuggingPort } from './chrome-start.mjs';
 import { ACCOUNT_NAME, CHECKPOINT_INDEX, CHECK_WHILE_READING_INDEX, CHECK_WORDS, COVERED_MORE_INDEX, DECOY_TITLE_INDEX, ELSEWHERE_ORIGIN,
   FIRST_JOB_ID, OTHER_ACCOUNT_NAME,
   OWN_PAGE_INDEX, OWN_SUBDOMAIN_ORIGIN, REFUSED_JOB_ID, REFUSED_PANE_INDEX, RESULT_COUNT, STALE_PANE_INDEXES,
@@ -960,17 +961,12 @@ async function withLocalChrome(chromeBin, run) {
   let diagnostics = '';
   chrome.stderr.setEncoding('utf8');
   chrome.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-4000); });
-  const chromeExited = new Promise(resolve => { chrome.once('exit', resolve); chrome.once('error', resolve); });
+  const chromeExited = new Promise(resolve => {
+    chrome.once('exit', resolve);
+    chrome.once('error', error => { diagnostics += `\n${error.message}`; resolve(); });
+  });
   try {
-    let port;
-    for (let attempt = 0; attempt < 300 && chrome.exitCode === null && chrome.signalCode === null; attempt++) {
-      try {
-        port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-        if (port) break;
-      } catch {}
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    if (!port) throw new Error(`chrome_start_failed: ${diagnostics.trim()}`);
+    const { port } = await waitForDebuggingPort({ chrome, profile, diagnostics: () => diagnostics });
     return await run(`http://127.0.0.1:${port}`);
   } finally {
     chrome.kill('SIGTERM');

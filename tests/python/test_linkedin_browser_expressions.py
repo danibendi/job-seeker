@@ -11,6 +11,15 @@ from scripts.compass_worker.browser import BROWSER_METHODS
 
 
 ROOT = Path(__file__).resolve().parents[2]
+# Lines every headless Chrome prints on a machine without a usable session bus
+# (CI runners). Without them, the end of a failed check's output is its reason.
+CHROME_BUS_NOISE = re.compile(r"^\[[\d:/.]+:ERROR:dbus/[\w./]+:\d+\] Failed to connect to the bus: ")
+
+
+def failure(stderr: str) -> str:
+    """The end of a failed check's output, without Chrome's bus noise."""
+    lines = [line for line in stderr.splitlines() if line.strip() and not CHROME_BUS_NOISE.match(line)]
+    return "\n".join(lines)[-3000:]
 
 
 class LinkedInBrowserExpressionTest(unittest.TestCase):
@@ -37,7 +46,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             timeout=60,
             check=False,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr[-1000:])
+        self.assertEqual(completed.returncode, 0, failure(completed.stderr))
 
     def test_media_blocking_uses_resource_types_and_preserves_functional_dom(self) -> None:
         completed = subprocess.run(
@@ -55,7 +64,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             timeout=60,
             check=False,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr[-1000:])
+        self.assertEqual(completed.returncode, 0, failure(completed.stderr))
 
     def pace_check(self, *scenarios: str, timeout: int = 150) -> None:
         # The real reader in a real browser against a fictional, LinkedIn-shaped
@@ -76,7 +85,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             timeout=timeout,
             check=False,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr[-1000:])
+        self.assertEqual(completed.returncode, 0, failure(completed.stderr))
 
     def test_reader_uses_real_pointer_and_wheel_input_on_a_linkedin_shaped_page(self) -> None:
         self.pace_check("reading")
@@ -144,7 +153,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             timeout=20,
             check=False,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr[-1000:])
+        self.assertEqual(completed.returncode, 0, failure(completed.stderr))
 
     def scripted_browser_check(self, *parts: str) -> None:
         # No Chrome: a local stand-in plays the browser, so the check decides
@@ -164,7 +173,7 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
             timeout=60,
             check=False,
         )
-        self.assertEqual(completed.returncode, 0, completed.stderr[-1000:])
+        self.assertEqual(completed.returncode, 0, failure(completed.stderr))
 
     def test_a_scripted_browser_shows_the_time_limit_the_exact_clock_and_which_hosts_refuse(self) -> None:
         # On the test clock the reader's waits are exact and take no real
