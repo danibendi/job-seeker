@@ -351,6 +351,7 @@ try {
     ['check', form + '<div role="alert">Security verification</div>', false],
     ['captcha', form + '<div id="captcha-internal">Verify</div>', false],
     ['account', form + '<nav class="global-nav"><button class="global-nav__me">Me</button></nav>', false],
+    ['marked_account', form + '<header><div role="button">Me</div></header>', false],
   ]) {
     await evaluate(`document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify('<div id="proof">' + html + '</div>')})`);
     const proof = await evaluate(authOnOwnSite);
@@ -518,6 +519,30 @@ try {
     { ...noEvidence, identities: 'Avery Example', button: false });
   await authCase('current_account_button_hidden', current({ me: '<button style="display:none">Me</button>' }),
     { ...noEvidence, identities: '', button: false });
+  // "Me" as LinkedIn's page has it (the sign-in diagnostic, 29 December
+  // 2026): an element marked as a button, not a button element, with an
+  // open or closed mark and the account's photo without a description; the
+  // account menu opens outside the header. It counts as the account button,
+  // and every other rule holds: one English header, one such control, one
+  // name, no check.
+  const markedMe = (style = '') => `<div role="button" tabindex="0" aria-expanded="false" style="display:inline-block;${style}">` +
+    '<img alt="" width="24" height="24" style="display:inline-block">Me<span aria-hidden="true"> ▾</span></div>';
+  await authCase('current_marked_me_menu_closed', current({ me: markedMe() }),
+    { ...signedOut, identities: '', needsAccountMenu: true, shell: true, button: true });
+  await authCase('current_marked_me_menu_open', current({ me: markedMe() }) + menu([profileLink('Avery Example')]),
+    { authenticated: true, challenge: false, identities: 'Avery Example', needsAccountMenu: false, shell: true, button: true });
+  await authCase('current_marked_me_two_names', current({ me: markedMe() }) + menu([profileLink('Avery Example'), profileLink('Robin Sample')]),
+    { ...signedOut, identities: 'Avery Example|Robin Sample', needsAccountMenu: false });
+  await authCase('current_two_marked_me', current({ me: markedMe() + markedMe() }) + menu([profileLink('Avery Example')]),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('current_marked_me_and_button_me', current({ me: markedMe() + plainMe }) + menu([profileLink('Avery Example')]),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('current_marked_me_hidden', current({ me: markedMe('display:none') }) + menu([profileLink('Avery Example')]),
+    { ...noEvidence, identities: 'Avery Example', button: false });
+  await authCase('current_marked_me_other_language',
+    current({ labels: ['Accueil', 'Réseau', 'Emplois', 'Messagerie', 'Notifications'],
+      me: markedMe().replace('>Me<', '>Vous<') }) + menu([profileLink('Avery Example')]),
+    { ...noEvidence, button: false });
   // The feed's own "Network" tab alone is not LinkedIn's navigation.
   await authCase('feed_tabs_only', '<header><nav><button>For you</button><button>Network</button></nav></header>',
     { ...noEvidence, identities: '', button: false });

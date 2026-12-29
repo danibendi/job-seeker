@@ -821,12 +821,13 @@ async function signInDiagnosisScenario(reader) {
       capital.reader.english !== 1 || capital.reader.accountButtons !== 1 || capital.reader.needsMenu !== true ||
       capital.candidate.count !== 1 || capital.candidate.reader !== true || capital.candidate.byText !== true ||
       capital.areas.length !== 1 || capital.areas[0].english !== true || capital.areas[0].network !== true ||
-      capital.areas[0].myNetwork !== false || capital.areas[0].meButtons !== 1 ||
+      capital.areas[0].myNetwork !== false || capital.areas[0].meButtons !== 0 || capital.areas[0].meOther !== 1 ||
+      capital.candidate.tag !== 'div' ||
       capital.menu.by !== 'reader' || capital.menu.tried !== true || capital.menu.hit !== true || capital.menu.opened !== false ||
       capital.menu.attempts !== 2 ||
       capital.menu.open.found !== 1 || capitalMenu?.reader !== false || capitalMenu.signOutExact !== false ||
       capitalMenu.signOutAnyCase !== true || capitalMenu.ownProfileLinks !== 1 || capitalMenu.names !== 1 ||
-      capitalMenu.inArea !== true || capitalMenu.role !== 'menu') {
+      capitalMenu.inArea !== false || capitalMenu.role !== 'menu') {
     fail('capital_sign_out_wrong', capital);
   }
   // The reader's second look, a moment later, pressed the button again: that

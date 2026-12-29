@@ -991,8 +991,12 @@ const PAGE_CHECK = String.raw`(() => {
   // not stop it; a page in another language shows at most one of these
   // words, and is not read: the reader could not tell a check from a job there.
   const DESTINATIONS = [['Home'], ['My Network', 'Network'], ['Jobs'], ['Messaging'], ['Notifications']];
+  // What a person can press in the navigation: links, buttons, and elements
+  // the page marks as buttons. LinkedIn's "Me" is one of those, a
+  // div with role="button" (the sign-in diagnostic on 29 December 2026).
+  const PRESSABLE = 'a, button, [role="button"]';
   const english = scope => {
-    const labels = new Set([...scope.querySelectorAll('a, button')]
+    const labels = new Set([...scope.querySelectorAll(PRESSABLE)]
       .filter(shown)
       .flatMap(element => [(element.getAttribute('aria-label') || '').split(',')[0],
         ...(element.innerText || '').split(/\n+/).map(line => line.split(',')[0])])
@@ -1012,8 +1016,9 @@ const PAGE_CHECK = String.raw`(() => {
   const navs = scopes.filter(scope => !scopes.some(other => other !== scope && other.contains(scope))).filter(english);
   const nav = navs.length === 1 ? navs[0] : null;
   // The account button: the older layout marks it, the newer one labels it
-  // "Me". Exactly one that a person can see; two are not "one".
-  const controls = nav ? [...nav.querySelectorAll('.global-nav__me, button')]
+  // "Me" (a button, or an element marked as one). Exactly one that a person
+  // can see; two are not "one".
+  const controls = nav ? [...nav.querySelectorAll('.global-nav__me, button, [role="button"]')]
     .filter(element => shown(element) && (element.matches('.global-nav__me') || meLabel(element))) : [];
   const accountButtons = controls.filter(control => !controls.some(other => other !== control && other.contains(control)));
   const accountButton = accountButtons.length === 1 ? accountButtons[0] : null;
@@ -1056,7 +1061,7 @@ const PAGE_CHECK = String.raw`(() => {
   // the contents of the owner's input fields.
   const signInForm = linkedin && /^\/(?:uas\/)?login(?:\/en-us)?\/?$/.test(path) && !restricted &&
     !legacyShell && navs.length === 0 && !accountMenus.length && !identities.length &&
-    ![...document.querySelectorAll('.global-nav__me, img.global-nav__me-photo, header button')].some(
+    ![...document.querySelectorAll('.global-nav__me, img.global-nav__me-photo, header button, header [role="button"]')].some(
       el => shown(el) && (el.matches('.global-nav__me, img.global-nav__me-photo') || meLabel(el))) &&
     [...document.forms].some(form => {
       const has = selector => [...form.querySelectorAll(selector)].some(el => shown(el) && !el.disabled);
@@ -1111,7 +1116,7 @@ const PAGE_CHECK = String.raw`(() => {
     const round = value => Math.round(value);
     const describeArea = scope => {
       const box = scope.getBoundingClientRect();
-      const labels = new Set(all('a, button', scope).filter(shown)
+      const labels = new Set(all(PRESSABLE, scope).filter(shown)
         .flatMap(element => [firstPart(element.getAttribute('aria-label')),
           ...(element.innerText || '').split(/\n+/).map(firstPart)])
         .filter(Boolean));
@@ -1119,7 +1124,7 @@ const PAGE_CHECK = String.raw`(() => {
       const images = pictures(scope);
       return {kind: scope.matches(HEADER) ? 'header' : 'nav', top: round(box.top), height: round(box.height),
         width: round(box.width), reader: scopes.includes(scope),
-        controls: all('a, button', scope).filter(shown).length,
+        controls: all(PRESSABLE, scope).filter(shown).length,
         home: labels.has('Home'), myNetwork: labels.has('My Network'), network: labels.has('Network'),
         jobs: labels.has('Jobs'), messaging: labels.has('Messaging'), notifications: labels.has('Notifications'),
         me: labels.has('Me'), english: english(scope),

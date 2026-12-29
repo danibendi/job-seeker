@@ -179,15 +179,22 @@ function pageScript(config) {
     });
     const apart = element('div');
     const labelled = variant === config.variants.labelledMe;
-    const me = labelled ? element('button', { id: 'me', 'aria-label': 'Me' }) : element('button', { id: 'me' }, translated ? 'Mi' : 'Me');
-    if (labelled) me.append(element('img', { alt: accountName, width: '24', height: '24', style: 'display:inline-block' }));
+    // "Me" as the sign-in diagnostic found it on 29 December 2026: an element
+    // marked as a button (not a button element), with an open or closed mark,
+    // holding the account's photo without a description.
+    const me = labelled ? element('button', { id: 'me', 'aria-label': 'Me' })
+      : element('div', { id: 'me', role: 'button', tabindex: '0', 'aria-expanded': 'false', style: 'display:inline-block' });
+    me.append(element('img', { alt: labelled ? accountName : '', width: '24', height: '24', style: 'display:inline-block' }));
+    if (!labelled) me.append(translated ? 'Mi' : 'Me', element('span', { 'aria-hidden': 'true' }, ' ▾'));
     apart.append(variant === config.variants.coveredMenu ? covered(me) : me, element('span', {}, '|'),
       element('button', {}, translated ? 'Por Komerco' : 'For Business'), element('a', {}, 'Recruiter Lite'));
     header.append(nav, apart);
+    // The account menu opens outside the header, at the end of the page.
     me.addEventListener('click', () => {
-      const open = header.querySelector('[role="menu"]');
+      const open = document.querySelector('#account-menu');
+      if (!labelled) me.setAttribute('aria-expanded', open ? 'false' : 'true');
       if (open) { open.remove(); return; }
-      const menu = element('div', { role: 'menu' });
+      const menu = element('div', { role: 'menu', id: 'account-menu' });
       if (variant !== config.variants.nameless) {
         const profile = element('a', { href: '/in/sam-fixture/' });
         profile.append(variant === config.variants.otherAccount ? config.otherAccountName : accountName,
@@ -195,7 +202,7 @@ function pageScript(config) {
         menu.append(profile);
       }
       menu.append(element('span', {}, translated ? 'Elsaluti' : variant === config.variants.signOutCapital ? 'Sign Out' : 'Sign out'));
-      header.append(menu);
+      document.body.append(menu);
     });
     return header;
   };
@@ -236,13 +243,18 @@ function pageScript(config) {
   let shown = null;
   const show = id => { pane.replaceChildren(jobView(jobFor(id))); shown = id; };
   // One job sends the page to a security check while it is being read: at the
-  // second wheel turn after it was shown.
-  let turnsWhileShown = 0;
-  document.addEventListener('wheel', () => {
-    if (shown !== String(firstJobId + config.checkWhileReadingIndex) || ++turnsWhileShown !== 2) return;
+  // second wheel turn or pointer move over that job, beside the list, after it
+  // was shown. A quick glance may read a job without turning the wheel at
+  // all, so the wheel alone would leave the check to chance.
+  let inputWhileShown = 0;
+  const whileShown = event => {
+    if (!event.isTrusted || shown !== String(firstJobId + config.checkWhileReadingIndex) ||
+        !event.target?.closest?.('.scaffold-layout__detail') || ++inputWhileShown !== 2) return;
     turn();
     location.assign('/checkpoint/challenge/');
-  }, { capture: true, passive: true });
+  };
+  document.addEventListener('wheel', whileShown, { capture: true, passive: true });
+  document.addEventListener('mousemove', whileShown, true);
   if (variant === config.variants.checkMidScroll) {
     // A security check appears over the page, with no new page loaded, at the
     // sixth wheel turn.
@@ -325,7 +337,7 @@ const STYLE = `
   body { margin: 0; font: 15px/1.5 sans-serif; }
   header { height: 52px; position: sticky; top: 0; background: #fff; border-bottom: 1px solid #ddd; z-index: 2; }
   header nav { display: flex; gap: 22px; align-items: center; height: 52px; padding: 0 24px; }
-  [role="menu"] { position: absolute; right: 16px; top: 52px; width: 220px; padding: 12px; background: #fff; border: 1px solid #ccc; }
+  [role="menu"] { position: absolute; z-index: 3; right: 16px; top: 52px; width: 220px; padding: 12px; background: #fff; border: 1px solid #ccc; }
   [role="menu"] a, [role="menu"] span { display: block; padding: 6px 0; }
   .scaffold-layout { display: flex; }
   .scaffold-layout__list { width: 420px; flex: none; }
