@@ -249,6 +249,8 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(unreadClosed).toContain("Try again");
     expect(ready).toContain('target="_blank"');
     expect(ready).toContain("Don’t share the link");
+    // The live view has no address bar, so the card says where the page opens before she taps.
+    expect(ready).toContain("opens LinkedIn’s own sign-in page in a browser Orbit runs for you, at live.browser-use.com, with no address bar");
     expect(card({ kind: "connected", accountName: "Alex Morgan", lastReadAt: minutes(-176) })).toContain("Last searched today 09:04");
     expect(card({ kind: "signed_out", signedOutAt: new Date("2026-11-26T10:00:00Z"), attemptFailed: false })).toContain("Signed out on 26 Nov");
     expect(card({ kind: "not_connected", attemptFailed: true })).toContain("Orbit couldn’t open the sign-in.");

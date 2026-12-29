@@ -17,6 +17,17 @@ function failedNote(state: { attemptFailed: boolean; stoppedAfterOpening?: boole
 }
 
 /**
+ * Said before she taps: the live view shows no address bar (it has no tabs to
+ * close LinkedIn's by mistake), so the card says where the page opens and what
+ * it shows.
+ */
+function linkNote(liveUrl: string, label: string) {
+  let host = "the browser provider’s site";
+  try { host = new URL(liveUrl).hostname; } catch { /* the link was checked when it was stored */ }
+  return `The link opens LinkedIn’s own sign-in page in a browser ${label} runs for you, at ${host}, with no address bar. Don’t share the link: anyone who has it can use that browser.`;
+}
+
+/**
  * How long the sign-in link stays open, counted from now. A clock time would be
  * in the installation's timezone, which is not the phone's while she travels.
  */
@@ -50,7 +61,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
               <a className="btn btn-ghost" href={state.liveUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open LinkedIn sign-in<ExternalLink aria-hidden /><span className="sr-only"> (opens a new tab)</span></a>
               <LinkedinCancelButton key={state.taskId} taskId={state.taskId} />
             </>,
-            note: "Don’t share the link: anyone who has it can use that browser." };
+            note: linkNote(state.liveUrl, label) };
         }
         return { tone: "st-brand", spin: true, icon: <LoaderCircle aria-hidden />, title: "Waiting for you to sign in",
           meta: `${signinTimeLeft(state.expiresAt, now)} to sign in. Then come back here: ${label} notices when you’re signed in.`,
@@ -58,7 +69,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
             <a className="btn btn-primary" href={state.liveUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open LinkedIn sign-in<ExternalLink aria-hidden /><span className="sr-only"> (opens a new tab)</span></a>
             <LinkedinCancelButton key={state.taskId} taskId={state.taskId} />
           </>,
-          note: "Don’t share the link: anyone who has it can use that browser." };
+          note: linkNote(state.liveUrl, label) };
       case "connected":
         return { tone: "st-good", icon: <CircleCheck aria-hidden />, title: `Connected as ${state.accountName}`,
           meta: state.lastReadAt ? `Last searched ${formatRelativePastTime(state.lastReadAt, now, timeZone)}` : "Searches read LinkedIn from the next one.",
