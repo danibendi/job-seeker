@@ -1743,8 +1743,11 @@ async function search(url) {
       element.getBoundingClientRect().width > 1 && element.getBoundingClientRect().height > 1;
     const pagination = document.querySelector('.artdeco-pagination, .jobs-search-pagination');
     const current = pagination?.querySelector('[aria-current="true"], [aria-current="page"], .artdeco-pagination__indicator--number.active');
-    const next = pagination?.querySelector('button[aria-label="View next page"], button[aria-label="Next"], .artdeco-pagination__button--next');
-    const pages = pagination ? [...pagination.querySelectorAll('button[aria-label^="Page "]')].map(x => Number(x.innerText)).filter(Number.isFinite) : [];
+    // A page's buttons may be button elements or elements marked as buttons.
+    const next = pagination?.querySelector('button[aria-label="View next page"], button[aria-label="Next"], ' +
+      '[role="button"][aria-label="View next page"], [role="button"][aria-label="Next"], .artdeco-pagination__button--next');
+    const pages = pagination ? [...pagination.querySelectorAll('button[aria-label^="Page "], [role="button"][aria-label^="Page "]')]
+      .map(x => Number(x.innerText)).filter(Number.isFinite) : [];
     const text = document.querySelector('.jobs-search-results-list__subtitle, .jobs-search-results-list__title-heading')?.innerText || '';
     const emptyState = document.querySelector('.jobs-search-no-results-banner, .jobs-search-no-results, .jobs-search-results-list__no-results');
     const zero = Boolean(visible(emptyState) && /no matching jobs|no results found|no jobs found/i.test(emptyState.innerText));
@@ -1879,7 +1882,9 @@ async function findExpander(root, selected, point = null) {
     range.setEndBefore(nextHeading);
     const visible = element => Boolean(element.getClientRects().length) &&
       getComputedStyle(element).visibility !== 'hidden';
-    const collapsed = [...main.querySelectorAll('button, [aria-expanded="false"]')]
+    // Every control in the description, a button element or one marked as a
+    // button: exactly one, and it must be "… more", or nothing is pressed.
+    const collapsed = [...main.querySelectorAll('button, [role="button"], [aria-expanded="false"]')]
       .filter(element => visible(element) && range.intersectsNode(element));
     const expanders = collapsed.filter(element =>
       /^(?:…\s*)?(?:more|show more|see more)$/i.test(
@@ -1953,7 +1958,7 @@ async function extract(auth, expansion, root, selected) {
       range.setEndBefore(nextHeading);
       const visible = element => Boolean(element.getClientRects().length) &&
         getComputedStyle(element).visibility !== 'hidden';
-      const stillCollapsed = [...main.querySelectorAll('button, [aria-expanded="false"]')]
+      const stillCollapsed = [...main.querySelectorAll('button, [role="button"], [aria-expanded="false"]')]
         .some(element => visible(element) && range.intersectsNode(element) &&
           (/^(?:…\s*)?(?:more|show more|see more)$/i.test(
             (element.innerText || element.getAttribute('aria-label') || '').trim()) ||
@@ -1965,7 +1970,7 @@ async function extract(auth, expansion, root, selected) {
       // words (a label for screen readers) are not the rest of a description.
       const heldBack = stillCollapsed && [...main.querySelectorAll('*')].some(element => {
         if (!range.intersectsNode(element) || element.contains(aboutHeading) || element.contains(nextHeading) ||
-            element.closest('button, script, style, noscript') ||
+            element.closest('button, [role="button"], script, style, noscript') ||
             (element.textContent || '').trim().length < 60) return false;
         const style = getComputedStyle(element);
         if (!element.getClientRects().length) return true;
@@ -1976,7 +1981,7 @@ async function extract(auth, expansion, root, selected) {
       readCollapsed = heldBack;
       if (!stillCollapsed || heldBack) {
         const fragment = range.cloneContents();
-        fragment.querySelectorAll('button, script, style, noscript').forEach(element => element.remove());
+        fragment.querySelectorAll('button, [role="button"], script, style, noscript').forEach(element => element.remove());
         const blocks = new Set(['P', 'LI', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE',
           'DIV', 'SECTION', 'ARTICLE', 'UL', 'OL']);
         const render = node => {

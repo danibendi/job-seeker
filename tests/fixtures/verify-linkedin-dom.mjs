@@ -319,6 +319,44 @@ try {
     throw new Error('description_boundary_failed');
   }
 
+  // A control in the description may be an element the page marks as a
+  // button, as LinkedIn's "Me" is. A marked "… more" is found like a button
+  // one and pressed with the pointer; while it is collapsed the description
+  // is not taken in part; beside a second control, marked or not, nothing is
+  // pressed; and a marked control's words are not part of the description.
+  const swapMore = html => evaluate(`document.querySelector('#more').outerHTML = ${JSON.stringify(html)}`);
+  await swapMore('<span id="more" role="button" tabindex="0" style="display:inline-block" ' +
+    'onclick="this.textContent=&quot;… less&quot;">… more</span>');
+  const marked = await evaluate(expansionExpression);
+  const markedBox = await evaluate(`(() => { const box = document.querySelector('#more').getBoundingClientRect();
+    return {x: box.x, y: box.y, width: box.width, height: box.height}; })()`);
+  if (!marked.boundaryKnown || marked.expansionAmbiguous || marked.expanded !== false || !marked.expander ||
+      ['x', 'y', 'width', 'height'].some(side => Math.abs(marked.expander[side] - markedBox[side]) > 0.5)) {
+    throw new Error('marked_expander_not_located');
+  }
+  const markedPartial = await evaluate(detailExpression(marked));
+  if (markedPartial.description !== '' || markedPartial.readCollapsed !== false) throw new Error('marked_collapsed_part_taken');
+  await evaluate(`document.querySelector('#more').insertAdjacentHTML('afterend', '<span id="marked-apply" role="button">Apply</span>')`);
+  const twoControls = await evaluate(expansionExpression);
+  if (twoControls.expander || twoControls.expansionAmbiguous !== true) throw new Error('marked_second_control_not_ambiguous');
+  await evaluate("document.querySelector('#marked-apply').remove()");
+  const markedPress = { x: Math.round(markedBox.x + markedBox.width / 2), y: Math.round(markedBox.y + markedBox.height / 2) };
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await cdp('Input.dispatchMouseEvent', { type, x: markedPress.x, y: markedPress.y, pointerType: 'mouse',
+      ...(type === 'mouseMoved' ? { button: 'none', buttons: 0 } :
+        { button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }) }, sessionId);
+  }
+  const markedPressed = await evaluate(expansionExpression);
+  if (markedPressed.expander || (await evaluate(`document.querySelector('#more').textContent`)) !== '… less') {
+    throw new Error('marked_expander_not_used');
+  }
+  const markedEvidence = await evaluate(detailExpression({ boundaryKnown: true, expanded: true }));
+  if (!markedEvidence.description.includes('Required experience with cross-functional programs') ||
+      /… (?:more|less)/.test(markedEvidence.description) || markedEvidence.description.includes('Recommendation text')) {
+    throw new Error('marked_control_words_in_description');
+  }
+  await swapMore('<button id="more" onclick="this.textContent=&quot;… less&quot;">… less</button>');
+
   // Whether the page is a check: what the full look says, which the quick
   // look the reader takes before every pointer or wheel event must say too.
   const challengeSeen = async () => {
@@ -771,6 +809,21 @@ try {
       !delayedZero.exhausted || !delayedZero.fullyLoaded || delayedZero.stopReason !== null ||
       !delayedZero.verification.resultBoundaryKnown) {
     throw new Error('delayed_zero_did_not_discard_accumulated_cards');
+  }
+  // The result pages' controls, as button elements or as elements marked as
+  // buttons: the same answer either way. Nothing here is pressed.
+  for (const tag of ['button', 'div role="button"']) {
+    const close = tag.split(' ')[0];
+    const control = (label, text, extra = '') => `<${tag} aria-label="${label}"${extra}>${text}</${close}>`;
+    await evaluate(`document.body.innerHTML = ${JSON.stringify('<main><div class="jobs-search-pagination">' +
+      control('Page 1', '1', ' aria-current="true"') + control('Page 2', '2') + control('Page 3', '3') +
+      control('View next page', 'Next') + '</div></main>')}`);
+    const footer = await evaluate(footerExpression);
+    if (footer.hasNext !== true || footer.nextDisabled !== false || footer.currentPage !== 1 ||
+        footer.pageNumbers.join() !== '1,2,3') throw new Error(`footer_wrong:${close}:${JSON.stringify(footer)}`);
+    await evaluate(`document.querySelector('[aria-label="View next page"]').setAttribute('aria-disabled', 'true')`);
+    const last = await evaluate(footerExpression);
+    if (last.hasNext !== false || last.nextDisabled !== true) throw new Error(`footer_last_page_wrong:${close}`);
   }
   socket.close();
 } finally {
