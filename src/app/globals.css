@@ -579,6 +579,8 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
   .side-foot { margin-top: auto; padding: 8px; }
   .tabbar { display: none; }
   .main { padding: 28px 40px 60px; }
+  /* A page drawn without the sidebar (the login page) spans the whole window instead of the sidebar column. */
+  .main:first-child { grid-column: 1 / -1; max-width: none; padding: 0; }
   .appbar { margin: -28px -40px 18px; padding: 14px 32px 10px; }
   .page-head h1 { font-size: 32px; }
 }
