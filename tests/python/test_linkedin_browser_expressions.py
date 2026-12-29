@@ -123,6 +123,12 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # browser alone, with no page asked for, and never in a reading.
         self.pace_check("forget-session", timeout=90)
 
+    def test_a_sign_in_that_reads_no_account_says_what_each_step_found(self) -> None:
+        # Counts and yes/no answers about the page's header, its navigation
+        # and the open account menu, never a name; the diagnostic opens the
+        # menu itself at most once a session and closes it again.
+        self.pace_check("signin-diagnosis", timeout=120)
+
     def test_a_check_that_appears_while_the_reader_works_ends_the_reading_there(self) -> None:
         # The page turns into a check under a click, part-way down a list,
         # part-way through a job, and while the reader is idle. At most one

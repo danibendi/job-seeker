@@ -43,6 +43,9 @@ export const VARIANTS = {
   stuckList: 'stuck-list', // the wheel does not reach the result list
   decoyTitle: 'decoy-title', // one card's title leads to another job's page
   checkMidScroll: 'check-mid-scroll', // a security check appears over the page while its list is scrolled
+  // Chosen by the cookie `fixture_variant`, for pages without search words:
+  signOutCapital: 'sign-out-capital', // the account menu says "Sign Out"
+  labelledMe: 'labelled-me', // the account button says "Me" only in its label, around the account's photo
 };
 // What a security check that appears over a page says. The checks show the
 // same words when they turn a page themselves.
@@ -80,7 +83,8 @@ export function jobFor(id) {
 
 function pageScript(config) {
   const { firstJobId, resultCount, staleIndexes, ownPageIndex, checkpointIndex, accountName } = config;
-  const variant = new URLSearchParams(location.search).get('keywords');
+  const variant = new URLSearchParams(location.search).get('keywords') ??
+    (document.cookie.match(/(?:^|; )fixture_variant=([^;]*)/) || [])[1] ?? null;
   const tally = () => JSON.parse(sessionStorage.getItem('tally') || 'null') ||
     { wheel: 0, wheelBack: 0, wheelUntrusted: 0, oddWheelDeltas: 0, moves: 0, listScrolls: 0, clicks: [],
       turned: false, afterCheck: 0 };
@@ -174,7 +178,9 @@ function pageScript(config) {
       nav.append(item);
     });
     const apart = element('div');
-    const me = element('button', { id: 'me' }, translated ? 'Mi' : 'Me');
+    const labelled = variant === config.variants.labelledMe;
+    const me = labelled ? element('button', { id: 'me', 'aria-label': 'Me' }) : element('button', { id: 'me' }, translated ? 'Mi' : 'Me');
+    if (labelled) me.append(element('img', { alt: accountName, width: '24', height: '24', style: 'display:inline-block' }));
     apart.append(variant === config.variants.coveredMenu ? covered(me) : me, element('span', {}, '|'),
       element('button', {}, translated ? 'Por Komerco' : 'For Business'), element('a', {}, 'Recruiter Lite'));
     header.append(nav, apart);
@@ -188,7 +194,7 @@ function pageScript(config) {
           element('br'), translated ? 'Vidi profilon' : 'View profile');
         menu.append(profile);
       }
-      menu.append(element('span', {}, translated ? 'Elsaluti' : 'Sign out'));
+      menu.append(element('span', {}, translated ? 'Elsaluti' : variant === config.variants.signOutCapital ? 'Sign Out' : 'Sign out'));
       header.append(menu);
     });
     return header;

@@ -171,6 +171,14 @@ let listFailures = 0;
 // is unchanged, which is checked before every use. The hash is compared here
 // and goes nowhere else.
 let knownAccount = null;
+// The sign-in diagnostic of the current desktop check (null outside one):
+// what happened when the account menu was opened. The diagnostic opens the
+// menu itself at most once a session, only where the reader did not, and
+// keeps what it found for the session's later checks.
+let diagnosis = null;
+let menuDiagnosed = false;
+let lastMenu = null;
+const NOT_REACHED = 'not_reached';
 // A reading: the account name and that hash as they were when the name was
 // read. From then on the reader acts only while the browser's cookie is that
 // one; another cookie, or none, ends the reading.
@@ -1065,15 +1073,142 @@ const PAGE_CHECK = String.raw`(() => {
   // photo, that one photo inside the button.
   const shell = linkedin && !challenge && Boolean(accountButton) &&
     (photoLayout ? photos.length === 1 && accountButton.contains(photos[0]) : photos.length === 0);
+  // Signed in means this page itself shows the English navigation with
+  // exactly one account button and exactly one account name. A page that
+  // shows no name, more than one, or more than one account button is not
+  // taken as signed in.
+  const signedIn = linkedin && !challenge && identities.length === 1 && (photoNamed || menuNamed);
+  // The newer layout keeps the name in the account menu, behind the button.
+  const needsMenu = linkedin && !challenge && Boolean(accountButton) && !photoLayout && identities.length === 0 &&
+    meLabel(accountButton);
+  // The sign-in diagnostic (STRUCTURE): each step of reading the account, as
+  // counts and yes/no answers, never text, a name or an address. Of the page
+  // as a whole it counts only its headers and navigation bars. Everything
+  // else it looks at is inside the page's own header or navigation (not one
+  // in the page's content or footer) or in the open account menu. A step
+  // that an earlier one stops is "not_reached", not "no". Only called by
+  // STRUCTURE, during a sign-in session.
+  const diagnose = aim => {
+    const NOT_REACHED = 'not_reached';
+    const all = (selector, root) => [...root.querySelectorAll(selector)];
+    const outermost = list => list.filter(item => !list.some(other => other !== item && other.contains(item)));
+    const HEADER = 'header, [role="banner"]';
+    const NAV = 'nav, [role="navigation"]';
+    const CONTENT = 'main, [role="main"], article, [role="article"], aside, footer, [role="contentinfo"], [role="dialog"]';
+    const headersAll = all(HEADER, document);
+    const navsAll = all(NAV, document);
+    const landmarks = outermost([...headersAll, ...navsAll].filter(shown));
+    const pageAreas = landmarks.filter(area => !area.parentElement?.closest(CONTENT) &&
+      area.getBoundingClientRect().top + scrollY < 240);
+    const areas = pageAreas.slice(0, 4);
+    const inAreas = element => areas.some(area => area.contains(element));
+    const firstPart = text => clean((text || '').split(',')[0]);
+    const named = element => firstPart(element.getAttribute('aria-label')) === 'Me';
+    const isMe = element => element.matches('.global-nav__me') || meLabel(element) || named(element);
+    const CONTROL = 'a, button, [role="button"], .global-nav__me';
+    const pictures = root => all('img', root).filter(shown);
+    const described = list => list.filter(img => Boolean((img.getAttribute('alt') || '').trim())).length;
+    const round = value => Math.round(value);
+    const describeArea = scope => {
+      const box = scope.getBoundingClientRect();
+      const labels = new Set(all('a, button', scope).filter(shown)
+        .flatMap(element => [firstPart(element.getAttribute('aria-label')),
+          ...(element.innerText || '').split(/\n+/).map(firstPart)])
+        .filter(Boolean));
+      const meControls = all(CONTROL, scope).filter(element => shown(element) && isMe(element));
+      const images = pictures(scope);
+      return {kind: scope.matches(HEADER) ? 'header' : 'nav', top: round(box.top), height: round(box.height),
+        width: round(box.width), reader: scopes.includes(scope),
+        controls: all('a, button', scope).filter(shown).length,
+        home: labels.has('Home'), myNetwork: labels.has('My Network'), network: labels.has('Network'),
+        jobs: labels.has('Jobs'), messaging: labels.has('Messaging'), notifications: labels.has('Notifications'),
+        me: labels.has('Me'), english: english(scope),
+        meButtons: meControls.filter(element => element.matches('button')).length,
+        meLinks: meControls.filter(element => element.matches('a')).length,
+        meOther: meControls.filter(element => !element.matches('a, button')).length,
+        meByText: meControls.filter(meLabel).length, meByLabel: meControls.filter(named).length,
+        legacyMe: all('.global-nav__me', scope).length, legacyPhotos: all('img.global-nav__me-photo', scope).filter(shown).length,
+        photos: images.length, describedPhotos: described(images),
+        menus: all('[role="menu"]', scope).filter(shown).length,
+        expanded: all('[aria-expanded="true"]', scope).filter(shown).length};
+    };
+    const TAGS = ['a', 'button', 'div', 'li', 'span', 'img'];
+    const tagOf = element => TAGS.includes(element.localName) ? element.localName : 'other';
+    // The account button as a person would find it: one control that says
+    // "Me" (in its text or its label) in the page's header or navigation.
+    // Only for the diagnostic: the reader's own button is the one above.
+    const candidates = outermost(areas.flatMap(scope => all(CONTROL, scope)).filter(element => shown(element) && isMe(element)));
+    const control = candidates.length === 1 ? candidates[0] : null;
+    let candidate = {count: candidates.length};
+    if (control) {
+      const box = control.getBoundingClientRect();
+      const images = pictures(control);
+      const expanded = control.getAttribute('aria-expanded');
+      const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
+      candidate = {...candidate, tag: tagOf(control), byText: meLabel(control), byLabel: named(control),
+        legacy: control.matches('.global-nav__me'), reader: Boolean(accountButton) &&
+          (accountButton === control || accountButton.contains(control) || control.contains(accountButton)),
+        expanded: expanded === 'true' || expanded === 'false' ? expanded : 'absent',
+        popup: control.hasAttribute('aria-haspopup'), controlsMenu: control.hasAttribute('aria-controls'),
+        photos: images.length, describedPhotos: described(images),
+        x: round(box.x), y: round(box.y), width: round(box.width), height: round(box.height),
+        ...(aim ? {hit: Boolean(under && control.contains(under)), underInArea: Boolean(under && inAreas(under))} : {})};
+    }
+    // The open account menu: one the reader itself recognises (a menu with
+    // "Sign out" and a profile link), the one the account button names as
+    // what it opens, or a menu open inside the page's header.
+    const lines = element => (element.innerText || '').split(/\n+/).map(line => line.trim()).filter(Boolean);
+    const controlled = control && control.getAttribute('aria-controls')
+      ? document.getElementById(control.getAttribute('aria-controls')) : null;
+    const signOutMenus = all('[role="menu"]', document).filter(shown)
+      .filter(menu => lines(menu).some(line => /^sign out$/i.test(line)));
+    const menus = outermost([...new Set([...accountMenus, ...signOutMenus,
+      ...(controlled && shown(controlled) ? [controlled] : []),
+      ...areas.flatMap(scope => all('[role="menu"], .artdeco-dropdown__content', scope)).filter(shown)])]).slice(0, 3);
+    const ROLES = ['menu', 'dialog', 'listbox', 'region', 'list', 'group'];
+    const menuFacts = menu => {
+      const text = lines(menu);
+      const profileLinks = all('a[href*="/in/"]', menu);
+      const shownLinks = profileLinks.filter(shown);
+      const ownLinks = shownLinks.filter(link => {
+        try {
+          const url = new URL(link.href, location.origin);
+          return url.origin === 'https://www.linkedin.com' && /^\/in\/[^/]+\/?$/.test(url.pathname);
+        } catch { return false; }
+      });
+      const first = ownLinks.map(link => (link.innerText || '').split(/\n+/).map(line => line.trim()).find(Boolean) || '');
+      const images = pictures(menu);
+      const role = menu.getAttribute('role');
+      return {reader: accountMenus.includes(menu), controlled: menu === controlled, inArea: inAreas(menu),
+        role: role ? (ROLES.includes(role) ? role : 'other') : 'none',
+        signOutExact: text.includes('Sign out'), signOutAnyCase: text.some(line => /^sign out$/i.test(line)),
+        profileLinks: profileLinks.length, shownProfileLinks: shownLinks.length, ownProfileLinks: ownLinks.length,
+        firstLines: first.filter(Boolean).length, viewProfileLines: first.filter(line => /^view profile$/i.test(line)).length,
+        longLines: first.filter(line => line.length > 120).length,
+        names: new Set(first.filter(name => name && !/^(view profile|sign out)$/i.test(name) && name.length <= 120)).size,
+        headings: all('h1, h2, h3, h4, h5, h6', menu).filter(shown).length,
+        photos: images.length, describedPhotos: described(images)};
+    };
+    const oneNav = navs.length === 1;
+    return {
+      page: {linkedin, check: challenge, restricted, signInForm,
+        path: /^\/jobs(?:\/|$)/.test(path) ? 'jobs' : /^\/feed(?:\/|$)/.test(path) ? 'feed'
+          : /^\/(?:uas\/)?login(?:\/|$)/.test(path) ? 'login' : ${CHECK_PATH}.test(path) ? 'check' : 'other'},
+      landmarks: {headers: headersAll.filter(shown).length, headersAll: headersAll.length,
+        navs: navsAll.filter(shown).length, navsAll: navsAll.length, pageAreas: pageAreas.length,
+        contentAreas: landmarks.length - pageAreas.length},
+      reader: {bars: bars.length, scopes: scopes.length, english: navs.length,
+        accountButtons: oneNav ? accountButtons.length : NOT_REACHED,
+        photoLayout: oneNav ? photoLayout : NOT_REACHED, photos: oneNav ? photos.length : NOT_REACHED,
+        describedPhotos: oneNav ? photoNames.length : NOT_REACHED,
+        needsMenu, menus: accountMenus.length, menuNames: menuNames.length, names: identities.length, shell, signedIn},
+      areas: areas.map(describeArea),
+      candidate,
+      accountMenu: {found: menus.length, menus: menus.map(menuFacts)},
+    };
+  };
   return {challenge, restricted, signInForm, path, linkedin, accountButton, accountMenus, identities, shell,
-    // Signed in means this page itself shows the English navigation with
-    // exactly one account button and exactly one account name. A page that
-    // shows no name, more than one, or more than one account button is not
-    // taken as signed in.
-    signedIn: linkedin && !challenge && identities.length === 1 && (photoNamed || menuNamed),
-    // The newer layout keeps the name in the account menu, behind the button.
-    needsMenu: linkedin && !challenge && Boolean(accountButton) && !photoLayout && identities.length === 0 &&
-      meLabel(accountButton)};
+    signedIn, needsMenu, diagnose};
 })()`;
 
 // The look before every pointer or wheel event and every page the reader
@@ -1095,6 +1230,12 @@ const AUTH = `(() => {
           // Which page this is: the same until the browser loads another one.
           page: performance.timeOrigin};
 })()`;
+
+// The sign-in diagnostic: what each step of reading the account found on
+// this page (PAGE_CHECK's `diagnose`). With a point, also whether the
+// diagnostic's account button is what lies under it.
+const STRUCTURE = (point = null) => `(() => { const seen = ${PAGE_CHECK};
+  return seen.diagnose(${point ? JSON.stringify({ x: point.x, y: point.y }) : 'null'}); })()`;
 
 function shouldRetryMissingAuth(auth) {
   return auth.authenticated === false && auth.challenge === false &&
@@ -1142,21 +1283,96 @@ async function readButton(point) {
  * or not at all: if the click is not possible or did nothing, the menu stays
  * as it is and the page simply shows no account name.
  */
-async function pressAccountButton(wantOpen) {
+async function pressAccountButton(wantOpen, trace = null) {
   let button = await readButton();
   if (!button) return false;
-  if (button.menuOpen === wantOpen) return true;
+  if (button.menuOpen === wantOpen) {
+    if (trace) trace.alreadyOpen = true;
+    return true;
+  }
+  if (trace) trace.sized = button.width > 4 && button.height > 4;
   if (!(button.width > 4 && button.height > 4)) return false;
+  if (trace) trace.tried = true;
   try {
-    await clickAt(targetPoint(rng, button), async at => (await readButton(at))?.hit === true);
+    const hit = await clickAt(targetPoint(rng, button), async at => (await readButton(at))?.hit === true);
+    if (trace) trace.hit = hit;
   } catch (error) {
     // A sign-in session's page showed a check or did not answer: not pressed.
     if (error.message !== 'pointer_withheld') throw error;
+    if (trace) trace.withheld = true;
     return false;
   }
   await pause(thinkDelay(rng));
   button = await readButton();
-  return Boolean(button) && button.menuOpen === wantOpen;
+  const done = Boolean(button) && button.menuOpen === wantOpen;
+  if (trace) trace.opened = done;
+  return done;
+}
+
+/** The open account menu as the diagnostic sees it, with the button's own open or closed mark. */
+async function menuStructure() {
+  const seen = await evaluate(STRUCTURE()).catch(() => null);
+  if (!seen?.accountMenu) return NOT_REACHED;
+  return { ...seen.accountMenu, expanded: seen.candidate?.expanded ?? NOT_REACHED };
+}
+
+/**
+ * The diagnostic's own look at the account menu, once a session, where the
+ * reader did not open it: a real click on the one control that says "Me" in
+ * the page's header, a look at the menu, and a click to close it. A name in
+ * that menu is never taken: only counts and yes/no answers are kept.
+ */
+async function openMenuForDiagnosis() {
+  const trace = { by: 'diagnostic', tried: false, hit: NOT_REACHED, opened: NOT_REACHED, open: NOT_REACHED, closed: NOT_REACHED };
+  const target = async point => (await evaluate(STRUCTURE(point)).catch(() => null))?.candidate ?? null;
+  const press = async () => {
+    const control = await target();
+    if (!(control?.count === 1 && control.width > 4 && control.height > 4)) return false;
+    return await clickAt(targetPoint(rng, control), async at => (await target(at))?.hit === true);
+  };
+  try {
+    const control = await target();
+    trace.sized = Boolean(control?.count === 1 && control.width > 4 && control.height > 4);
+    if (!trace.sized) return trace;
+    trace.tried = true;
+    trace.hit = await press();
+    if (!trace.hit) return trace;
+    await pause(thinkDelay(rng));
+    trace.open = await menuStructure();
+    trace.opened = trace.open === NOT_REACHED ? NOT_REACHED : trace.open.expanded === 'true' || trace.open.found > 0;
+    if (trace.opened !== true) return trace;
+    trace.closed = false;
+    if (await press()) {
+      await pause(thinkDelay(rng));
+      const after = await menuStructure();
+      trace.closed = after !== NOT_REACHED && after.expanded !== 'true' && after.found === 0;
+    }
+  } catch (error) {
+    // The page showed a check or did not answer: nothing more is pressed.
+    if (error.message !== 'pointer_withheld') throw error;
+    trace.withheld = true;
+  }
+  return trace;
+}
+
+/**
+ * What a desktop check of a sign-in session found at each step, when it read
+ * no account: counts and yes/no answers only (see PAGE_CHECK's `diagnose`).
+ */
+async function signInStructure() {
+  const seen = await evaluate(STRUCTURE()).catch(() => null);
+  if (!seen || typeof seen !== 'object') return { answered: false };
+  let menu = diagnosis?.menu ? { ...diagnosis.menu, attempts: diagnosis.attempts } : null;
+  // The reader did not press the account button: the diagnostic does, once.
+  if (menu?.tried !== true && !menuDiagnosed && seen.page?.check === false && seen.candidate?.count === 1) {
+    menuDiagnosed = true;
+    menu = { ...(await openMenuForDiagnosis()), ...(menu ? { readerTried: false } : {}) };
+  }
+  if (menu) lastMenu = menu;
+  else if (lastMenu) menu = { ...lastMenu, earlier: true };
+  const { accountMenu: _closedMenu, ...closed } = seen;
+  void _closedMenu;
+  return { answered: true, ...closed, menu: menu ?? NOT_REACHED };
 }
 
 /** What a page says about the account, without the reader's own bookkeeping. */
@@ -1242,7 +1458,15 @@ async function authenticateSignIn() {
       return { ...auth, authenticated: true, identities: knownAccount.names };
     }
     knownAccount = null;
-    if (await pressAccountButton(true)) {
+    // In a desktop check, the diagnostic records what opening the menu did:
+    // the first time the reader pressed the button, and how often it tried.
+    const trace = diagnosis ? { by: 'reader', tried: false, hit: NOT_REACHED, opened: NOT_REACHED, open: NOT_REACHED,
+      closed: NOT_REACHED, sameSession: NOT_REACHED } : null;
+    if (trace) {
+      diagnosis.attempts += 1;
+      if (diagnosis.menu?.tried !== true) diagnosis.menu = trace;
+    }
+    if (await pressAccountButton(true, trace)) {
       pace.accountMenus += 1;
       const shown = await evaluate(AUTH);
       // The cookie just after the name was read must be the one from just
@@ -1250,7 +1474,10 @@ async function authenticateSignIn() {
       // which session the name belongs to: the name is not accepted, and the
       // page counts as one that does not show whose account it is.
       const after = (await sessionCookie()).mark;
-      await pressAccountButton(false);
+      if (trace && !shown.authenticated) trace.open = await menuStructure();
+      if (trace) trace.sameSession = after === mark;
+      const closed = await pressAccountButton(false);
+      if (trace) trace.closed = closed;
       if (shown.authenticated && after !== mark) {
         return { ...shown, authenticated: false, identities: [], needsAccountMenu: false, unsettled: true };
       }
@@ -1258,6 +1485,8 @@ async function authenticateSignIn() {
       if (shown.authenticated) knownAccount = { page: shown.page, names: shown.identities, session: mark };
       auth = shown;
     }
+    // Pressed, but the reader saw no account menu open: what is there instead.
+    else if (trace?.hit === true) trace.open = await menuStructure();
     return auth;
   };
   let auth = await look(false);
@@ -2220,7 +2449,15 @@ try {
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
         await navigate('https://' + linkedinHost + '/jobs/');
         await navigationDrawn();
-        result = await authenticate();
+        // A sign-in session that reads no account says what it found at each
+        // step (`structure`): counts and yes/no answers, nothing else.
+        diagnosis = reading ? null : { menu: null, attempts: 0 };
+        try {
+          result = await authenticate();
+          if (diagnosis && !result.authenticated && !result.challenge) result = { ...result, structure: await signInStructure() };
+        } finally {
+          diagnosis = null;
+        }
       }
       // What the browser itself reports, read on whatever page is open. Used
       // to check that timezone and language agree with the connection.

@@ -236,6 +236,49 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
 
+    def test_the_unread_account_report_says_what_each_step_found_and_nothing_else(self):
+        class Reporting(Control):
+            def __init__(self):
+                super().__init__()
+                self.reports = []
+
+            def report_progress(self, **kwargs):
+                self.reports.append(kwargs)
+                return True
+
+        # What the reader's diagnostic sends, with text it must never carry
+        # slipped in: a name, an address and a word it does not use.
+        structure = {"answered": True, "page": {"linkedin": True, "check": False, "path": "jobs"},
+                     "landmarks": {"headers": 2, "navs": 2},
+                     "areas": [{"kind": "header", "english": True, "meButtons": 1, "photos": 1, "describedPhotos": 1,
+                                "label": "Avery Example"}],
+                     "candidate": {"count": 1, "tag": "button", "expanded": "false"},
+                     "menu": {"by": "reader", "tried": True, "hit": True, "opened": False,
+                              "open": {"found": 0, "menus": [], "expanded": "true", "href": "https://www.linkedin.com/in/avery-example/"},
+                              "closed": "not_reached"},
+                     "Avery Example": 1, "reader": {"accountButtons": 1, "needsMenu": True, "role": "banner"},
+                     "big": 10 ** 9}
+        desktop = {**FEED_PHONE, "structure": structure}
+        clock, mcp, control = Clock(), Mcp(window_seconds=120), Reporting()
+        browser = Browser([LOGIN_PAGE] + [FEED_PHONE] * 6 + [SIGNED_IN], desktop=desktop)
+        with self.assertLogs("compass_worker", level="INFO") as logs:
+            adapter(browser, mcp, clock).run(signin_claim(), control)
+        self.assertEqual(browser.commands.count("desktop"), 3)
+        [report] = control.reports
+        self.assertEqual(report["checkpoint"]["linkedin_signin_page"], "signed_in_unconfirmed")
+        self.assertEqual(report["checkpoint"]["linkedin_signin_structure"], {
+            "answered": True, "page": {"linkedin": True, "check": False, "path": "jobs"},
+            "landmarks": {"headers": 2, "navs": 2},
+            "areas": [{"kind": "header", "english": True, "meButtons": 1, "photos": 1, "describedPhotos": 1}],
+            "candidate": {"count": 1, "tag": "button", "expanded": "false"},
+            "menu": {"by": "reader", "tried": True, "hit": True, "opened": False,
+                     "open": {"found": 0, "menus": [], "expanded": "true"}, "closed": "not_reached"},
+            "reader": {"accountButtons": 1, "needsMenu": True}})
+        for text in ("Avery", "avery-example", "linkedin.com", "banner"):
+            self.assertNotIn(text, repr(report))
+            self.assertNotIn(text, "\n".join(logs.output))
+        self.assertIn('"meButtons":1', "\n".join(logs.output))
+
     def test_an_unread_account_is_reported_only_after_every_desktop_check(self):
         class Reporting(Control):
             def __init__(self):

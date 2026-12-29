@@ -24,6 +24,8 @@ whether it finished stopping any an earlier session left (``swept``).
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import logging
 import math
 import re
 import time
@@ -57,6 +59,52 @@ LOCAL_FINISH_SECONDS = 45
 # How often the page is looked at, after LinkedIn's session cookie was removed,
 # for LinkedIn's own sign-in page.
 SIGNED_OUT_CHECKS = 3
+
+
+LOGGER = logging.getLogger("compass_worker")
+# What a desktop check found at each step of reading the account, when it read
+# none (the reader's ``structure``): counts and yes/no answers. Only these
+# words pass as values; any other text, a name or an address cannot.
+STRUCTURE_KEY = "linkedin_signin_structure"
+STRUCTURE_WORDS = frozenset({
+    "not_reached", "header", "nav", "jobs", "feed", "login", "check", "other", "reader", "diagnostic",
+    "a", "button", "div", "li", "span", "img", "menu", "dialog", "listbox", "region", "list", "group",
+    "none", "true", "false", "absent",
+})
+STRUCTURE_FIELD = re.compile(r"[A-Za-z]{1,24}")
+STRUCTURE_LIMIT = 12_000
+
+
+def signin_structure(value, depth: int = 0):
+    """The diagnostic's facts with nothing else: only counts, yes/no answers and fixed words survive."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value if -100_000 <= value <= 100_000 else None
+    if isinstance(value, str):
+        return value if value in STRUCTURE_WORDS else None
+    if depth >= 6:
+        return None
+    if isinstance(value, list):
+        items = [signin_structure(item, depth + 1) for item in value[:6]]
+        return [item for item in items if item is not None]
+    if isinstance(value, dict):
+        facts = {}
+        for key, item in list(value.items())[:48]:
+            if isinstance(key, str) and STRUCTURE_FIELD.fullmatch(key):
+                kept = signin_structure(item, depth + 1)
+                if kept is not None:
+                    facts[key] = kept
+        return facts
+    return None
+
+
+def structure_of(auth):
+    """The diagnostic a desktop check sent along, cleaned, or None."""
+    facts = signin_structure(auth.get("structure")) if isinstance(auth, dict) else None
+    if not isinstance(facts, dict) or not facts:
+        return None
+    return facts if len(json.dumps(facts, separators=(",", ":"))) <= STRUCTURE_LIMIT else {"tooLarge": True}
 
 
 class SignInNotFresh(BrowserError):
@@ -267,6 +315,7 @@ class LinkedInSignin:
         """Probe until one account is signed in, the window closes, or the owner cancels."""
         desktop_checks = failures = unconfirmed_reports = reopens = 0
         unconfirmed_reported = False
+        structure = None
         while not control.cancelled and self.clock() < deadline:
             self._wait(control, self.probe_seconds)
             if control.cancelled or self.clock() >= deadline:
@@ -278,6 +327,7 @@ class LinkedInSignin:
                     auth = browser.command("desktop")
                     desktop_checks += 1  # Only a completed check uses one up.
                     identity = single_identity(auth)
+                    structure = structure_of(auth) or structure
                     if identity is None and not (isinstance(auth, dict) and auth.get("authenticated")):
                         browser.command("login")
                 failures = 0
@@ -306,7 +356,7 @@ class LinkedInSignin:
                 if (not unconfirmed_reported and unconfirmed_reports < ACCOUNT_UNCONFIRMED_REPORTS
                         and desktop_checks >= MAX_DESKTOP_CHECKS and left_sign_in(auth)):
                     unconfirmed_reports += 1
-                    unconfirmed_reported = self._report_account_unconfirmed(control)
+                    unconfirmed_reported = self._report_account_unconfirmed(control, structure)
                 continue
             if not switching or signed_out_seen or (initial is not None and identity != initial):
                 return identity
@@ -322,13 +372,23 @@ class LinkedInSignin:
         return isinstance(answer, dict) and answer.get("reopened") is True
 
     @staticmethod
-    def _report_account_unconfirmed(control) -> bool:
-        """Tells the app the page is signed in but its account is unread. False when the app did not take it."""
+    def _report_account_unconfirmed(control, structure=None) -> bool:
+        """Tells the app the page is signed in but its account is unread. False when the app did not take it.
+
+        The report carries what the last desktop check found at each step
+        (``linkedin_signin_structure``), which is also logged: counts and
+        yes/no answers only.
+        """
+        checkpoint = dict(ACCOUNT_UNCONFIRMED)
+        if structure:
+            checkpoint[STRUCTURE_KEY] = structure
+            LOGGER.info("LinkedIn sign-in: account unread; what each step found: %s",
+                        json.dumps(structure, separators=(",", ":"), sort_keys=True))
         report = getattr(control, "report_progress", None)
         if report is None:
             return True
         try:
-            return report(checkpoint=dict(ACCOUNT_UNCONFIRMED),
+            return report(checkpoint=checkpoint,
                           message="LinkedIn looks signed in, but the account could not be read while the sign-in page is open.") is not False
         except Exception:  # noqa: BLE001 - the watch goes on whatever the app answered.
             return False

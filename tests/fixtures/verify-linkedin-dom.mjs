@@ -108,7 +108,9 @@ const authExpression = generate(authTemplate);
 const quickLookExpression = generate(template(/\nconst LOOK = (`[\s\S]*?`);\n/, 'quick-look'));
 const accountButtonExpression = generate(
   template(/\nconst meButton = \(point = null\) => (`[\s\S]*?`);\n/, 'account-button'), { point: null });
-for (const expression of [authExpression, quickLookExpression, accountButtonExpression]) {
+const structureTemplate = template(/\nconst STRUCTURE = \(point = null\) => (`[\s\S]*?`);\n/, 'structure');
+const structureExpression = point => generate(structureTemplate, { point });
+for (const expression of [authExpression, quickLookExpression, accountButtonExpression, structureExpression(null)]) {
   if (expression.split(PAGE_CHECK).length !== 2) throw new Error('page_check_not_shared');
 }
 // The fixture page is served from this machine over plain http. For the checks
@@ -122,6 +124,7 @@ const onOwnSite = expression => expression
 const authOnOwnSite = onOwnSite(authExpression);
 const quickLookOnOwnSite = onOwnSite(quickLookExpression);
 const accountButtonOnOwnSite = onOwnSite(accountButtonExpression);
+const structureOnOwnSite = point => onOwnSite(structureExpression(point));
 const expansionExpression = generate(expansionTemplate, jobScope);
 const detailExpression = expansion => generate(detailTemplate, { ...jobScope, expansion });
 const zeroExpression = generate(zeroTemplate);
@@ -518,6 +521,75 @@ try {
   // The feed's own "Network" tab alone is not LinkedIn's navigation.
   await authCase('feed_tabs_only', '<header><nav><button>For you</button><button>Network</button></nav></header>',
     { ...noEvidence, identities: '', button: false });
+
+  // The sign-in diagnostic: counts and yes/no answers, from the page's own
+  // header and navigation and the open account menu only. A header in the
+  // page's content (a post, a job card) and its photos are not looked at;
+  // of the page as a whole only its headers and navigation bars are counted.
+  const structureCase = async (code, html, check, point = null) => {
+    await showNavigation(html);
+    const seen = await evaluate(structureOnOwnSite(point));
+    const text = JSON.stringify(seen);
+    for (const leak of ['Avery', 'Robin', 'avery-example', 'own-site-fixture', 'http', 'Sign', 'Recruiter']) {
+      if (text.includes(leak)) throw new Error(`structure_leaked:${code}:${leak}`);
+    }
+    const wrong = check(seen);
+    if (wrong) throw new Error(`structure_wrong:${code}:${wrong}:${text}`);
+  };
+  // A post's header near the top of the page, and a header far down it.
+  const otherHeader = style => `<header style="${style}"><img alt="Robin Sample" width="40" height="40" style="display:inline-block">` +
+    '<a href="#">Robin Sample</a><button>Me</button><button>Follow</button></header>';
+  await evaluate(`document.querySelector('main').insertAdjacentHTML('afterbegin',
+    '<article id="post">' + ${JSON.stringify(otherHeader('position:fixed;top:150px;left:300px'))} + '</article>')`);
+  await evaluate(`document.body.insertAdjacentHTML('beforeend',
+    '<div id="far">' + ${JSON.stringify(otherHeader('position:absolute;top:900px;left:0'))} + '</div>')`);
+  await structureCase('current_closed_with_other_headers', current(), seen =>
+    seen.landmarks.headers !== 4 ? 'headers' : seen.landmarks.pageAreas !== 2 ? 'page_areas'
+      : seen.landmarks.contentAreas !== 2 ? 'content_areas' : seen.areas.length !== 2 ? 'areas'
+      : seen.areas[0].english !== true || seen.areas[0].network !== true || seen.areas[0].myNetwork !== false ? 'english'
+      : seen.areas[0].photos !== 1 || seen.areas[0].describedPhotos !== 0 ? 'photos'
+      : seen.areas[1].english !== false || seen.areas[1].photos !== 0 ? 'feed_tabs'
+      : seen.reader.english !== 1 || seen.reader.accountButtons !== 1 || seen.reader.needsMenu !== true ? 'reader'
+      : seen.candidate.count !== 1 || seen.candidate.reader !== true || seen.candidate.tag !== 'button' ? 'candidate'
+      : seen.accountMenu.found !== 0 ? 'menu' : null);
+  await evaluate("document.querySelector('#post').remove(); document.querySelector('#far').remove()");
+  // The open menu, as LinkedIn may write it: "Sign Out", and the name in the
+  // link's first line. The reader's rule wants "Sign out"; the diagnostic says so.
+  const capitalMenu = entries =>
+    `<div role="menu">${entries.map(entry => `<div>${entry}</div>`).join('')}<div><a href="#">Sign Out</a></div></div>`;
+  await structureCase('current_open_sign_out_capital', current() + capitalMenu([profileLink('Avery Example')]), seen => {
+    const [menu] = seen.accountMenu.menus;
+    return seen.accountMenu.found !== 1 ? 'found' : menu.reader !== false ? 'reader'
+      : menu.signOutExact !== false || menu.signOutAnyCase !== true ? 'sign_out'
+      : menu.ownProfileLinks !== 1 || menu.firstLines !== 1 || menu.viewProfileLines !== 0 || menu.names !== 1 ? 'names'
+      : seen.reader.menus !== 0 || seen.reader.names !== 0 ? 'reader_names' : null;
+  });
+  // The menu the account button names as what it opens, wherever it is.
+  const controlling = '<button aria-controls="account-menu" aria-expanded="true" aria-haspopup="menu">Me</button>';
+  await structureCase('current_open_controlled_menu', current({ me: controlling }) +
+    '<div id="account-menu"><a href="https://own-site-fixture.test/in/avery-example/">View profile</a><h3>Avery Example</h3><a href="#">Sign out</a></div>',
+  seen => {
+    const [menu] = seen.accountMenu.menus;
+    return seen.candidate.expanded !== 'true' || seen.candidate.popup !== true || seen.candidate.controlsMenu !== true ? 'candidate'
+      : seen.accountMenu.found !== 1 || menu.controlled !== true || menu.role !== 'none' ? 'found'
+      : menu.signOutExact !== true || menu.viewProfileLines !== 1 || menu.names !== 0 || menu.headings !== 1 ? 'facts' : null;
+  });
+  // Two English navigations: the reader's button cannot be looked for.
+  await structureCase('two_bars_not_reached', modern(english, 'Me') + modern(english, 'Me'), seen =>
+    seen.reader.english !== 2 ? 'english' : seen.reader.accountButtons !== 'not_reached' || seen.reader.photoLayout !== 'not_reached' ||
+      seen.reader.photos !== 'not_reached' ? 'not_reached' : seen.candidate.count !== 2 || 'tag' in seen.candidate ? 'candidate' : null);
+  // "Me" only in the button's label, around the account's photo.
+  const labelledMe = '<button aria-label="Me"><img alt="Avery Example" width="24" height="24" style="display:inline-block"></button>';
+  await structureCase('labelled_me', current({ me: labelledMe }), seen =>
+    seen.reader.english !== 1 || seen.reader.accountButtons !== 0 || seen.reader.needsMenu !== false ? 'reader'
+      : seen.areas[0].meByLabel !== 1 || seen.areas[0].meByText !== 0 || seen.areas[0].describedPhotos !== 1 ? 'area'
+      : seen.candidate.count !== 1 || seen.candidate.byLabel !== true || seen.candidate.reader !== false ? 'candidate' : null);
+  // With a point: whether the diagnostic's button is what lies under it.
+  await showNavigation(current());
+  const box = (await evaluate(structureOnOwnSite(null))).candidate;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await structureCase('hit', current(), seen => seen.candidate.hit !== true || seen.candidate.underInArea !== true ? 'hit' : null, centre);
+  await structureCase('miss', current(), seen => seen.candidate.hit !== false ? 'miss' : null, { x: 5, y: 600 });
   await showNavigation('<nav class="global-nav"></nav>');
 
   await evaluate(`document.querySelector('#more').textContent = 'Expand hidden text';

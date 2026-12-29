@@ -10,7 +10,7 @@
 // reader's session for good.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -769,6 +769,97 @@ async function forgetSessionScenario(reader) {
   if (found.kind !== 'signed_out' || found._pace.clicks !== 0) fail('read_after_the_session_was_forgotten', found);
 }
 
+// The only words the sign-in diagnostic uses as values; the worker passes no others.
+const STRUCTURE_WORDS = new Set(['not_reached', 'header', 'nav', 'jobs', 'feed', 'login', 'check', 'other', 'reader',
+  'diagnostic', 'a', 'button', 'div', 'li', 'span', 'img', 'menu', 'dialog', 'listbox', 'region', 'list', 'group',
+  'none', 'true', 'false', 'absent']);
+/** Counts, yes/no answers and those words, all the way down: no name, text or address. */
+const onlyFacts = (value, code, at = 'structure') => {
+  if (typeof value === 'boolean' || Number.isInteger(value)) return;
+  if (typeof value === 'string') { if (!STRUCTURE_WORDS.has(value)) fail(code, { at, word: 'not_allowed' }); return; }
+  if (Array.isArray(value)) { value.forEach((item, index) => onlyFacts(item, code, `${at}.${index}`)); return; }
+  if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      if (!/^[A-Za-z]{1,24}$/.test(key)) fail(code, { at, key: 'not_allowed' });
+      onlyFacts(item, code, `${at}.${key}`);
+    }
+    return;
+  }
+  fail(code, { at, type: typeof value });
+};
+
+/**
+ * A desktop check of a sign-in session that reads no account says what it
+ * found at each step (`structure`): counts and yes/no answers, never a name,
+ * a text or an address, and it never takes the name it may see. Where the
+ * reader opened the account menu itself, that is what it reports. Where the
+ * reader found no account button to press, the diagnostic opens the menu
+ * once a session, with a real click on the one control in the page's header
+ * that says "Me", and closes it again; a later check says what it found then
+ * and presses nothing.
+ */
+async function signInDiagnosisScenario(reader) {
+  const { command, tally } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  const meClicks = async () => (await tally()).clicks.filter(click => click.on === 'me' && click.trusted).length;
+  const unread = (result, code) => {
+    if (result.authenticated !== false || result.identities?.length !== 0 || result.challenge !== false ||
+        !result.structure || result.structure.answered !== true) fail(code, { authenticated: result.authenticated, keys: Object.keys(result) });
+    onlyFacts(result.structure, code);
+    const text = JSON.stringify(result.structure);
+    for (const leak of [ACCOUNT_NAME, 'sam-fixture', 'jobs-fixture', '/in/', 'http', 'Sign']) {
+      if (text.includes(leak)) fail(code + ':leaked', leak);
+    }
+    return result.structure;
+  };
+  // The account menu says "Sign Out": the reader opens it, as on a plain
+  // signed-in page, and does not recognise it.
+  await reader.setOtherCookie('fixture_variant', VARIANTS.signOutCapital);
+  const capital = unread(await command({ op: 'desktop' }), 'capital_sign_out');
+  const [capitalMenu] = capital.menu?.open?.menus ?? [];
+  if (capital.page.path !== 'jobs' || capital.page.check !== false || capital.landmarks.headers !== 1 ||
+      capital.reader.english !== 1 || capital.reader.accountButtons !== 1 || capital.reader.needsMenu !== true ||
+      capital.candidate.count !== 1 || capital.candidate.reader !== true || capital.candidate.byText !== true ||
+      capital.areas.length !== 1 || capital.areas[0].english !== true || capital.areas[0].network !== true ||
+      capital.areas[0].myNetwork !== false || capital.areas[0].meButtons !== 1 ||
+      capital.menu.by !== 'reader' || capital.menu.tried !== true || capital.menu.hit !== true || capital.menu.opened !== false ||
+      capital.menu.attempts !== 2 ||
+      capital.menu.open.found !== 1 || capitalMenu?.reader !== false || capitalMenu.signOutExact !== false ||
+      capitalMenu.signOutAnyCase !== true || capitalMenu.ownProfileLinks !== 1 || capitalMenu.names !== 1 ||
+      capitalMenu.inArea !== true || capitalMenu.role !== 'menu') {
+    fail('capital_sign_out_wrong', capital);
+  }
+  // The reader's second look, a moment later, pressed the button again: that
+  // closed the menu it did not recognise.
+  if (await meClicks() !== 2) fail('capital_sign_out_clicks', await meClicks());
+  // The account button says "Me" only in its label: the reader finds none to
+  // press, and the diagnostic opens the menu and closes it.
+  await reader.setOtherCookie('fixture_variant', VARIANTS.labelledMe);
+  const labelled = unread(await command({ op: 'desktop' }), 'labelled_me');
+  const [labelledMenu] = labelled.menu?.open?.menus ?? [];
+  if (labelled.reader.english !== 1 || labelled.reader.accountButtons !== 0 || labelled.reader.needsMenu !== false ||
+      labelled.reader.photoLayout !== false || labelled.areas[0].meByLabel !== 1 || labelled.areas[0].meByText !== 0 ||
+      labelled.areas[0].photos !== 1 || labelled.areas[0].describedPhotos !== 1 ||
+      labelled.candidate.count !== 1 || labelled.candidate.byLabel !== true || labelled.candidate.byText !== false ||
+      labelled.candidate.reader !== false || labelled.candidate.describedPhotos !== 1 ||
+      labelled.menu.by !== 'diagnostic' || labelled.menu.tried !== true || labelled.menu.hit !== true ||
+      labelled.menu.opened !== true || labelled.menu.closed !== true || labelled.menu.open.found !== 1 ||
+      labelledMenu?.reader !== true || labelledMenu.signOutExact !== true || labelledMenu.names !== 1) {
+    fail('labelled_me_wrong', labelled);
+  }
+  if (await meClicks() !== 4) fail('labelled_me_clicks', await meClicks());
+  // Once a session: a later check says what was found then and presses nothing.
+  const again = unread(await command({ op: 'desktop' }), 'labelled_me_again');
+  if (again.menu.earlier !== true || again.menu.by !== 'diagnostic' || await meClicks() !== 4) fail('diagnosed_twice', again.menu);
+  // A page that does show whose account it is needs no diagnostic.
+  await reader.setOtherCookie('fixture_variant', 'plain');
+  const plain = await command({ op: 'desktop' });
+  if (plain.authenticated !== true || plain.identities.join() !== ACCOUNT_NAME || 'structure' in plain) {
+    fail('plain_page_wrong', { authenticated: plain.authenticated, keys: Object.keys(plain) });
+  }
+}
+signInDiagnosisScenario.options = { expectedAccount: null };
+
 /** A check, as the reader must report it: sign-in trouble, with nothing read. */
 const expectCheck = (result, code) => {
   if (result.signInStop !== true || result.stopReason !== 'authentication_required' || result.auth?.authenticated !== false ||
@@ -935,6 +1026,7 @@ export const scenarios = {
   'evidence-no-expected-account': noExpectedAccountScenario,
   'stuck-list-and-time': stuckListAndTimeScenario,
   'forget-session': forgetSessionScenario,
+  'signin-diagnosis': signInDiagnosisScenario,
   'check-click': checkClickScenario,
   'check-mid-scroll': checkMidScrollScenario,
   'check-mid-job': checkMidJobScenario,
