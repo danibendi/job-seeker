@@ -185,7 +185,7 @@ type FullTaskContext = Record<string, unknown> & {
   learning?: unknown;
   relatedJobs?: unknown;
   watchlist?: unknown;
-  webSearch?: unknown;
+  web_search?: unknown;
   instructions?: unknown;
 };
 
@@ -241,7 +241,7 @@ function taskContextSections(context: FullTaskContext): Record<TaskContextSectio
     learning: Array.isArray(context.learning) ? context.learning : [],
     related_jobs: Array.isArray(context.relatedJobs) ? context.relatedJobs : [],
     watchlist: context.watchlist ?? null,
-    web_search: context.webSearch ?? null,
+    web_search: context.web_search ?? null,
   };
 }
 

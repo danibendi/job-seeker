@@ -324,7 +324,7 @@ async function insertDirectoriesAndSettings(tx, data) {
     ('owner', 70, 10, ${tx.array(["Design Program Manager", "Design Operations Lead", "Principal Service Designer"])}, ${tx.array(["English", "French"])}, ${tx.array(["Example Tobacco Group"])}, ${tx.array(["junior", "pure brand", "production-only"])}, ${tx.json([{ city: "London", country: "GB", radiusKm: 55 }, { city: "Amsterdam", country: "NL", radiusKm: 30 }])}, ${tx.array(["hybrid"])}, ${tx.json({ enabled: true, countries: ["GB", "NL"], searchLocations: [{ city: "London", country: "GB" }, { city: "Amsterdam", country: "NL" }], includeWorldwide: false, includeUnspecified: false })}, ${tx.json({ enabled: false, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })}, true, 'Prioritise roles with portfolio authority, measurable service outcomes, and mature cross-functional partners. Synthetic preferences for the public demo.', ${at(anchor)})`;
   await tx`insert into agent_execution_settings (id, search_executor, evaluation_executor, search_sources, max_pages, max_detail_fetches, max_duration_seconds, updated_at) values
     ('owner', 'unassigned', 'unassigned', ${tx.array(["watchlist"])}, 20, 30, 1200, ${at(anchor)})
-    on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = excluded.search_sources, updated_at = excluded.updated_at`;
+    on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = excluded.search_sources, max_pages = excluded.max_pages, updated_at = excluded.updated_at`;
 }
 
 const DEMO_ROLES = ["Design Program Manager", "Design Operations Lead", "Principal Service Designer"];

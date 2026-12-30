@@ -33,7 +33,7 @@ Stop writes or put the old app into maintenance during a migration that changes 
 
 The repository also contains a destructive protocol conformance harness for a newly migrated, empty, disposable database. It refuses non-loopback application URLs and refuses to run unless `JOB_SEEKER_DISPOSABLE_DATABASE=true`. Supply `DATABASE_URL`, `JOB_SEEKER_TEST_URL`, `JOB_SEEKER_TEST_OWNER_TOKEN`, `JOB_SEEKER_TEST_WORKER_TOKEN`, `JOB_SEEKER_TEST_WORKER_ID`, and optionally `JOB_SEEKER_TEST_EXECUTOR`, then run `npm run verify:protocol`. The app and database must point to the same disposable installation. The harness creates and changes synthetic jobs, requests, and tasks; never aim it at a real workspace.
 
-This harness exercises owner MCP initialization, discovery and an allowed write; credential separation; concurrent claim ownership; lease expiry and recovery; replaced-token rejection; progress, completion and idempotency; cancellation, retry and waiting-for-user behavior. It does not call a model provider, browser provider, Codex, or Hermes.
+This harness exercises owner MCP initialization, discovery and an allowed write; credential separation; concurrent claim ownership; lease expiry and recovery; replaced-token rejection; progress, completion and idempotency; cancellation, retry and waiting-for-user behavior; search reviews, CV tailoring and Watchlist reports; and the web search plan, with synthetic search words in place of real searches. It does not call a model provider, browser provider, Codex, or Hermes.
 
 ## Worker and scheduler
 

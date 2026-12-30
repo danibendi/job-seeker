@@ -249,7 +249,7 @@ describe("large task context sections", () => {
 
     const large = { ...base, cvs: [{ id: "cv-1", name: "CV", contentMd: "c".repeat(120_000) }] } as TestContext;
     expect(sectioned(large).sections.map((section) => section.name)).not.toContain("web_search");
-    expect(sectioned({ ...large, webSearch: { searches: [], searches_left: 12 } } as TestContext).sections.map((section) => section.name)).toContain("web_search");
+    expect(sectioned({ ...large, web_search: { searches: [], searches_left: 12 } } as TestContext).sections.map((section) => section.name)).toContain("web_search");
   });
 
   it("lists a watchlist section only for a search that has Watchlist work", () => {

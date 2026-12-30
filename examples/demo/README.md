@@ -51,6 +51,7 @@ The seed covers:
 - two CV variants and a small generated fictional PDF source document;
 - two upcoming interviews with fictional interviewers, questions, checklists, and prep briefs;
 - answered, open, and failed requests plus succeeded, waiting, cancelled, and historical search tasks, all explicitly marked synthetic;
+- two example web search reports for the same 12 roles and places: yesterday's stopped at the time limit with three left over, and today's checked those three first and then the rest;
 - completed/skipped synthetic run history, a timeline, digest, strategy, agencies, outreach, and events;
 - Watchlist sites with fictional checks: a first full list with roles still to look at, a role saved since yesterday, a site that did not answer, a site Orbit read, and one not checked yet. "Watchlist sites" is on, but no executor is assigned, so no search runs.
 
@@ -99,6 +100,16 @@ JOB_SEEKER_DEMO_URL=http://localhost:3000 node --env-file=.env.local scripts/dem
 The script refuses a database that does not hold the fictional workspace. It queues one `linkedin_evaluate` task per case and starts no worker. A worker for that executor then evaluates them; **Activity → Timeline** shows each decision, and only the eligible role enters the job list.
 
 `tests/fixtures/codex-usage-limit.py` stands in for the Codex CLI when testing what happens at a subscription usage limit. With `COMPASS_CODEX_BIN` pointing at it, the first claimed task waits for the owner, the worker is paused, and later tasks stay queued until the worker is resumed: by **Resume** on Activity's status row, which also requeues the held task unless retry checks refuse it, or by **Resume worker** in **Operator → Tasks**.
+
+`tests/fixtures/codex-web-search.py` stands in for the Codex CLI in the same way for searches of the public web, and `tests/fixtures/fictional-web.mjs` gives the app a fictional web to check them against, so a whole search runs without a model or the network. Start the app with the fictional web, choose Codex as the search executor with the public source in **Operator → Setup**, then link the stand-in under the name of the behaviour to try:
+
+```bash
+NODE_OPTIONS="--import $PWD/tests/fixtures/fictional-web.mjs" npm run dev
+ln -s "$PWD/tests/fixtures/codex-web-search.py" /path/outside/the/repo/codex-web-search-full
+export COMPASS_CODEX_BIN=/path/outside/the/repo/codex-web-search-full
+```
+
+`-full` runs every search of the [plan](../../docs/worker-protocol.md#web-search-plan), `-quiet` finds nothing that fits, `-blocked` has its second search refused, `-slow` does half and hangs until the time limit, `-batched` puts 14 searches into one call, and `-silent` behaves like a Codex version that does not say what it searched for. Press **Search now**, run the worker once and open **Web search** in **Activity → Searches**.
 
 ## Capture the product tour
 

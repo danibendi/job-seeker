@@ -176,7 +176,7 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
   return {
     task: modelTaskView(publicAgentTask(task)), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
     ...(watchlist ? { watchlist } : {}),
-    ...(webSearch ? { webSearch } : {}),
+    ...(webSearch ? { web_search: webSearch } : {}),
     instructions: buildTaskContextInstructions(task, webSearch ? ("skipped" in webSearch ? "skipped" : "planned") : null),
   };
 }

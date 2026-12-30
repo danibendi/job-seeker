@@ -62,7 +62,7 @@ def context():
     if loaded is None:
         raise SystemExit(f"get_task_context: {error}")
     if loaded.get("context_mode") != "sectioned":
-        return loaded.get("policyHash"), loaded.get("webSearch"), loaded.get("watchlist")
+        return loaded.get("policyHash"), loaded.get("web_search"), loaded.get("watchlist")
     parts = {}
     for name in {"web_search", "watchlist"} & {section["name"] for section in loaded["sections"]}:
         text, cursor = "", 0
