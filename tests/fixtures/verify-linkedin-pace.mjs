@@ -18,7 +18,7 @@ import { waitForDebuggingPort } from './chrome-start.mjs';
 import { ACCOUNT_NAME, CHECKPOINT_INDEX, CHECK_WHILE_READING_INDEX, CHECK_WORDS, COVERED_MORE_INDEX, DECOY_TITLE_INDEX, ELSEWHERE_ORIGIN,
   FIRST_JOB_ID, OTHER_ACCOUNT_NAME,
   OWN_PAGE_INDEX, OWN_SUBDOMAIN_ORIGIN, REFUSED_JOB_ID, REFUSED_PANE_INDEX, RESULT_COUNT, STALE_PANE_INDEXES,
-  TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
+  LATE_FORM_MS, LATE_NAVIGATION_MS, TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
 
 const fail = (code, detail) => { throw new Error(detail === undefined ? code : `${code}:${JSON.stringify(detail)}`); };
 const idAt = index => String(FIRST_JOB_ID + index);
@@ -543,6 +543,24 @@ async function translatedScenario(reader) {
   await realInputOnly(reader);
 }
 
+/**
+ * A page that draws its navigation a few seconds after it loads: the reading
+ * waits for it, only looking, and then reads the page as usual. Nothing is
+ * pressed, scrolled or pointed at before the navigation is there.
+ */
+async function lateNavigationScenario(reader) {
+  const { command, served } = reader;
+  await reader.setSessionCookie(SESSION_COOKIE);
+  const started = Date.now();
+  const late = await command({ op: 'search', url: searchFor(VARIANTS.lateNavigation) });
+  if (!late.auth?.authenticated || late.auth.identities.join() !== ACCOUNT_NAME || late.signInStop ||
+      late.items.length !== RESULT_COUNT || served.documents !== 1) {
+    fail('late_navigation_read_as_signed_out', { auth: late.auth, signInStop: late.signInStop ?? null, items: late.items.length });
+  }
+  if (Date.now() - started < LATE_NAVIGATION_MS) fail('late_navigation_not_waited_for', Date.now() - started);
+  await realInputOnly(reader);
+}
+
 /** English, but the account menu names nobody: not read, opened once, and nothing after it. */
 async function namelessScenario(reader) {
   const { command, served } = reader;
@@ -772,7 +790,7 @@ async function forgetSessionScenario(reader) {
 // The only words the sign-in diagnostic uses as values; the worker passes no others.
 const STRUCTURE_WORDS = new Set(['not_reached', 'header', 'nav', 'jobs', 'feed', 'login', 'check', 'other', 'reader',
   'diagnostic', 'a', 'button', 'div', 'li', 'span', 'img', 'menu', 'dialog', 'listbox', 'region', 'list', 'group',
-  'none', 'true', 'false', 'absent']);
+  'none', 'true', 'false', 'absent', 'checkpoint', 'authwall', 'home']);
 /** Counts, yes/no answers and those words, all the way down: no name, text or address. */
 const onlyFacts = (value, code, at = 'structure') => {
   if (typeof value === 'boolean' || Number.isInteger(value)) return;
@@ -860,6 +878,41 @@ async function signInDiagnosisScenario(reader) {
   }
 }
 signInDiagnosisScenario.options = { expectedAccount: null };
+
+// LinkedIn's sign-in page, opened for a sign-in that has to be seen. A form
+// drawn a moment after the page loads is waited for, only looking. A page
+// that is not the plain form (here shaped like a remembered-account page)
+// says what it showed when the worker asks: yes/no answers and fixed words.
+async function signInPageScenario(reader) {
+  const { command, tally } = reader;
+  await reader.setOtherCookie('fixture_variant', VARIANTS.lateSignInForm);
+  const opened = Date.now();
+  await command({ op: 'login' });
+  if (Date.now() - opened < LATE_FORM_MS) fail('late_form_not_waited_for', Date.now() - opened);
+  const late = await command({ op: 'probe', pageFacts: true });
+  if (late.signInForm !== true || late.authenticated !== false) fail('late_form_missed', { signInForm: late.signInForm ?? null });
+  const drawn = late.signInPage;
+  if (drawn?.kind !== 'login' || drawn.forms !== 1 || drawn.usernameField !== true || drawn.passwordField !== true ||
+      drawn.submitButton !== true || drawn.navigation !== false) fail('late_form_facts_wrong', drawn);
+  onlyFacts(drawn, 'late_form_facts');
+  // Without being asked, a look says nothing more about the page.
+  if ('signInPage' in await command({ op: 'probe' })) fail('facts_without_asking');
+  await reader.setOtherCookie('fixture_variant', VARIANTS.rememberedAccount);
+  await command({ op: 'login' });
+  const remembered = await command({ op: 'probe', pageFacts: true });
+  if (remembered.signInForm === true || remembered.identities?.length !== 0) fail('remembered_page_taken_for_the_form', remembered.signInForm);
+  const facts = remembered.signInPage;
+  if (facts?.kind !== 'login' || facts.forms !== 1 || facts.usernameField !== false || facts.emailField !== false ||
+      facts.passwordField !== true || facts.submitButton !== true || facts.navigation !== false) fail('remembered_facts_wrong', facts);
+  onlyFacts(facts, 'remembered_facts');
+  for (const leak of [ACCOUNT_NAME, 'Welcome', 'session_', 'checkpoint/lg', 'http']) {
+    if (JSON.stringify(facts).includes(leak)) fail('remembered_facts_leaked', leak);
+  }
+  // Only looking: nothing was pressed, scrolled or pointed at.
+  const seen = await tally();
+  if (seen.clicks.length || seen.wheel || seen.moves) fail('input_on_the_sign_in_page', { clicks: seen.clicks.length, wheel: seen.wheel, moves: seen.moves });
+}
+signInPageScenario.options = { expectedAccount: null };
 
 /** A check, as the reader must report it: sign-in trouble, with nothing read. */
 const expectCheck = (result, code) => {
@@ -1017,6 +1070,7 @@ export const scenarios = {
   'refused-between-commands': refusedBetweenCommandsScenario,
   evidence: evidenceScenario,
   'evidence-translated': translatedScenario,
+  'evidence-late-navigation': lateNavigationScenario,
   'evidence-nameless': namelessScenario,
   'evidence-no-cookie': noCookieScenario,
   'evidence-covered-menu': coveredMenuWithoutName,
@@ -1028,6 +1082,7 @@ export const scenarios = {
   'stuck-list-and-time': stuckListAndTimeScenario,
   'forget-session': forgetSessionScenario,
   'signin-diagnosis': signInDiagnosisScenario,
+  'signin-page': signInPageScenario,
   'check-click': checkClickScenario,
   'check-mid-scroll': checkMidScrollScenario,
   'check-mid-job': checkMidJobScenario,

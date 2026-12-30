@@ -19,6 +19,7 @@ import {
   linkedinSigninMode,
   linkedinSigninWindowSeconds,
   signinAccountUnconfirmed,
+  signinPageNotShown,
   staleSigninOutcome,
   visibleSigninLink,
   type LinkedinConnectionRow,
@@ -86,6 +87,21 @@ describe("LinkedIn card state", () => {
     // Failed after its link was shown: it was open, then stopped.
     expect(state(row({ signinTaskId: TASK, signinOutcome: "failed", signinReadyAt: minutes(-23) })))
       .toEqual({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+  });
+
+  it("points to the operator when LinkedIn did not show its sign-in page after a stop", () => {
+    // The worker's checkpoint when the page after removing the session was not LinkedIn's sign-in page.
+    expect(signinPageNotShown({ linkedin_signin_page: "sign_in_page_not_shown" })).toBe(true);
+    for (const checkpoint of [{}, null, { linkedin_signin_page: "signed_in_unconfirmed" }, { linkedin_signin_page: "something else" }]) {
+      expect(signinPageNotShown(checkpoint)).toBe(false);
+    }
+    const failed = { id: TASK, status: "failed", leaseExpiresAt: null, signInPageNotShown: true };
+    const signedOut = row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60), signinTaskId: TASK, signinOutcome: "failed" });
+    expect(state(signedOut, failed)).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true, signInPageNotShown: true });
+    // Only the connection's own last sign-in counts, and only when it failed.
+    expect(state(signedOut, { ...failed, id: "22222222-2222-4222-8222-222222222222" })).not.toHaveProperty("signInPageNotShown");
+    expect(state({ ...signedOut, signinOutcome: "expired" }, failed)).not.toHaveProperty("signInPageNotShown");
+    expect(state(signedOut, { ...failed, signInPageNotShown: false })).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true });
   });
 
   it("asks her to close the LinkedIn page when the worker could not read the account", () => {
@@ -254,6 +270,12 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(card({ kind: "connected", accountName: "Alex Morgan", lastReadAt: minutes(-176) })).toContain("Last searched today 09:04");
     expect(card({ kind: "signed_out", signedOutAt: new Date("2026-11-26T10:00:00Z"), attemptFailed: false })).toContain("Signed out on 26 Nov");
     expect(card({ kind: "not_connected", attemptFailed: true })).toContain("Orbit couldn’t open the sign-in.");
+    // Trying again would meet the same page, so she is pointed to the operator, not told to try again.
+    const pageNotShown = card({ kind: "signed_out", signedOutAt: null, attemptFailed: true, signInPageNotShown: true });
+    expect(pageNotShown).toContain("LinkedIn showed another page instead of its sign-in page, so nothing was saved.");
+    expect(pageNotShown).toContain("Ask the person who set up Orbit to reset its LinkedIn browser first.");
+    expect(pageNotShown).not.toContain("couldn’t open the sign-in");
+    expect(pageNotShown).not.toContain("Try again.");
     const stopped = card({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
     expect(stopped).toContain("The sign-in stopped before Orbit could see your account.");
     expect(stopped).not.toContain("couldn’t open the sign-in");

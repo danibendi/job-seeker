@@ -44,6 +44,16 @@ MAX_DESKTOP_CHECKS = 3
 # could not be read: the app's card then asks the owner to close the live view,
 # after which the browser is desktop-sized again and the next look reads it.
 ACCOUNT_UNCONFIRMED = {"linkedin_signin_page": "signed_in_unconfirmed"}
+# The checkpoint of a sign-in that had to be seen and failed because LinkedIn
+# did not show its sign-in page after the session cookie was removed. Signing
+# in again would meet the same page, so the card and the summary point to the
+# operator.
+SIGN_IN_PAGE_NOT_SHOWN = "sign_in_page_not_shown"
+SIGN_IN_PAGE_NOT_SHOWN_SUMMARY = (
+    "LinkedIn did not show its usual sign-in page after the worker removed its session, so nothing was saved. "
+    "Signing in again would most likely meet the same page: reset the browser profile the worker uses for "
+    "LinkedIn first. What the page showed is in this task's checkpoint (linkedin_signin_structure) and the "
+    "worker's log.")
 ACCOUNT_UNCONFIRMED_REPORTS = 3
 MAX_PROBE_FAILURES = 8
 # How often a session opens LinkedIn's sign-in page again in a new tab after
@@ -69,7 +79,7 @@ STRUCTURE_KEY = "linkedin_signin_structure"
 STRUCTURE_WORDS = frozenset({
     "not_reached", "header", "nav", "jobs", "feed", "login", "check", "other", "reader", "diagnostic",
     "a", "button", "div", "li", "span", "img", "menu", "dialog", "listbox", "region", "list", "group",
-    "none", "true", "false", "absent",
+    "none", "true", "false", "absent", "checkpoint", "authwall", "home",
 })
 STRUCTURE_FIELD = re.compile(r"[A-Za-z]{1,24}")
 STRUCTURE_LIMIT = 12_000
@@ -108,7 +118,37 @@ def structure_of(auth):
 
 
 class SignInNotFresh(BrowserError):
-    """The profile could not be shown to be signed out, so no sign-in in it can be relied on."""
+    """The profile could not be shown to be signed out, so no sign-in in it can be relied on.
+
+    ``facts``: when LinkedIn did not show its sign-in page, what the last
+    look found (counts, yes/no answers and fixed words only); otherwise None.
+    """
+
+    def __init__(self, message: str, facts=None):
+        super().__init__(message)
+        self.facts = facts
+
+
+def sign_in_page_facts(auth, looks: int):
+    """What a page the worker could not accept as LinkedIn's sign-in page showed, cleaned.
+
+    Only counts, yes/no answers and the fixed words of ``STRUCTURE_WORDS``
+    pass: never a word from the page, its address or an account name.
+    """
+    page = auth if isinstance(auth, dict) else {}
+    identities = page.get("identities")
+    facts = signin_structure({
+        "looks": looks,
+        "answered": isinstance(auth, dict),
+        "linkedin": page.get("linkedin") is True,
+        "signedIn": page.get("authenticated") is True,
+        "check": page.get("challenge") is True,
+        "restricted": page.get("restricted") is True,
+        "signInForm": page.get("signInForm") is True,
+        "names": len(identities) if isinstance(identities, list) else 0,
+        "page": page.get("signInPage") if isinstance(page.get("signInPage"), dict) else "absent",
+    })
+    return facts if len(json.dumps(facts, separators=(",", ":"))) <= STRUCTURE_LIMIT else {"tooLarge": True}
 
 
 def live_view_link(url) -> str:
@@ -279,22 +319,29 @@ class LinkedInSignin:
 
         LinkedIn's session cookie is removed through the browser alone (no
         request to LinkedIn, no other cookie touched), the browser must
-        confirm it is gone, and LinkedIn's own sign-in page must then show.
+        confirm it is gone, and LinkedIn's own sign-in page must then show
+        (opening it waits a few seconds for its form, only looking).
         Anything else, a page that still shows an account or a check
         included, means the sign-in could not be told from a session that was
-        already there: SignInNotFresh, and nothing is saved.
+        already there: SignInNotFresh, and nothing is saved. Then the last
+        look's yes/no facts are logged and kept with the error.
         """
         forgotten = browser.command("forget_session")
         if not isinstance(forgotten, dict) or forgotten.get("forgotten") is not True:
             raise SignInNotFresh("The browser did not confirm that LinkedIn's session was removed")
         browser.command("login")
+        auth, looks = None, 0
         for _attempt in range(SIGNED_OUT_CHECKS):
-            auth = browser.command("probe")
+            auth = browser.command("probe", pageFacts=True)
+            looks += 1
             if on_sign_in_page(auth):
                 return
             if isinstance(auth, dict) and (auth.get("authenticated") or auth.get("challenge")):
                 break
-        raise SignInNotFresh("LinkedIn did not show its sign-in page")
+        facts = sign_in_page_facts(auth, looks)
+        LOGGER.info("LinkedIn sign-in: LinkedIn did not show its sign-in page after the session was removed; what it showed: %s",
+                    json.dumps(facts, separators=(",", ":"), sort_keys=True))
+        raise SignInNotFresh("LinkedIn did not show its sign-in page", facts)
 
     def _local_watch_seconds(self, task, payload, window: int) -> float:
         """How long a sign-in on the worker's own computer may be watched for.
@@ -474,8 +521,13 @@ class LinkedInSignin:
             # connection was missing and names no address.
             self._report_failure(mcp, control, browser)
             return self._result("failed", str(error), "failed", browser)
-        except SignInNotFresh:
+        except SignInNotFresh as error:
             self._report_failure(mcp, control, browser)
+            if error.facts is not None:
+                # LinkedIn showed another page. Trying again would meet it too,
+                # so the card and this summary point to the operator.
+                return self._result("failed", SIGN_IN_PAGE_NOT_SHOWN_SUMMARY, "failed", browser,
+                                    checkpoint={"linkedin_signin_page": SIGN_IN_PAGE_NOT_SHOWN, STRUCTURE_KEY: error.facts})
             return self._result("failed", "The worker could not confirm that LinkedIn was signed out in its browser before the sign-in, so nothing was saved. Connect again.",
                                 "failed", browser)
         except BrowserError:

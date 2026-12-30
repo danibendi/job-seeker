@@ -129,6 +129,18 @@ class LinkedInBrowserExpressionTest(unittest.TestCase):
         # menu itself at most once a session and closes it again.
         self.pace_check("signin-diagnosis", timeout=120)
 
+    def test_the_sign_in_page_waits_for_its_form_and_says_what_another_page_showed(self) -> None:
+        # A form drawn a moment after the page loads is waited for, only
+        # looking; a page shaped like a remembered-account page is not taken
+        # for the form, and says what it showed in yes/no answers, no words.
+        self.pace_check("signin-page", timeout=90)
+
+    def test_a_reading_waits_for_a_navigation_drawn_late_before_reading_the_account(self) -> None:
+        # The navigation appears seconds after the page loads: the reading
+        # waits for it, only looking, and reads the page instead of stopping
+        # as signed out.
+        self.pace_check("evidence-late-navigation", timeout=90)
+
     def test_a_check_that_appears_while_the_reader_works_ends_the_reading_there(self) -> None:
         # The page turns into a check under a click, part-way down a list,
         # part-way through a job, and while the reader is idle. At most one

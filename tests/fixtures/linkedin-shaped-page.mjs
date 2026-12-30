@@ -43,10 +43,18 @@ export const VARIANTS = {
   stuckList: 'stuck-list', // the wheel does not reach the result list
   decoyTitle: 'decoy-title', // one card's title leads to another job's page
   checkMidScroll: 'check-mid-scroll', // a security check appears over the page while its list is scrolled
+  lateNavigation: 'late-navigation', // the navigation is drawn a few seconds after the page loads
   // Chosen by the cookie `fixture_variant`, for pages without search words:
   signOutCapital: 'sign-out-capital', // the account menu says "Sign Out"
   labelledMe: 'labelled-me', // the account button says "Me" only in its label, around the account's photo
+  lateSignInForm: 'late-sign-in-form', // the sign-in page draws its form a moment after it loads
+  rememberedAccount: 'remembered-account', // the sign-in page greets a remembered account and asks only for a password
 };
+// How long after loading the sign-in page draws its form, in the late variant.
+export const LATE_FORM_MS = 1_500;
+// How long after loading a page draws its navigation, in the late variant:
+// longer than the reader's one second look again.
+export const LATE_NAVIGATION_MS = 2_500;
 // What a security check that appears over a page says. The checks show the
 // same words when they turn a page themselves.
 export const CHECK_WORDS = 'Security verification. Complete this check to continue.';
@@ -221,9 +229,32 @@ function pageScript(config) {
   if (/^\/login\/?$/.test(path)) {
     main.append(element('h1', {}, 'Sign in'));
     document.body.append(main);
+    const form = element('form', { action: '/checkpoint/lg/login-submit', method: 'post' });
+    const field = (attributes) => {
+      const input = element('input', attributes);
+      input.style.cssText = 'display:block;width:240px;height:28px;margin:6px 0';
+      return input;
+    };
+    if (variant === config.variants.rememberedAccount) {
+      // Shaped like a remembered-account page: a greeting with the name, no username field.
+      form.append(element('p', {}, 'Welcome back, ' + accountName),
+        field({ type: 'password', name: 'session_password', autocomplete: 'current-password' }),
+        element('button', { type: 'submit' }, 'Sign in'));
+      main.append(form);
+    } else if (variant === config.variants.lateSignInForm) {
+      form.append(field({ type: 'text', name: 'session_key', autocomplete: 'username' }),
+        field({ type: 'password', name: 'session_password', autocomplete: 'current-password' }),
+        element('button', { type: 'submit' }, 'Sign in'));
+      setTimeout(() => main.append(form), config.lateFormMs);
+    }
     return;
   }
-  document.body.append(navigation(), main);
+  if (variant === config.variants.lateNavigation) {
+    document.body.append(main);
+    setTimeout(() => document.body.prepend(navigation()), config.lateNavigationMs);
+  } else {
+    document.body.append(navigation(), main);
+  }
   const ownPage = path.match(/^\/jobs\/view\/(\d+)\/$/);
   if (ownPage) {
     main.append(jobView(jobFor(ownPage[1])));
@@ -358,7 +389,8 @@ export function fixturePage() {
     ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME,
     coveredMoreIndex: COVERED_MORE_INDEX, unshownTailIndex: UNSHOWN_TAIL_INDEX, refusedPaneIndex: REFUSED_PANE_INDEX, decoyTitleIndex: DECOY_TITLE_INDEX,
     checkWhileReadingIndex: CHECK_WHILE_READING_INDEX, checkWords: CHECK_WORDS,
-    otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS };
+    otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS, lateFormMs: LATE_FORM_MS,
+    lateNavigationMs: LATE_NAVIGATION_MS };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Jobs fixture</title>
 <link rel="icon" href="data:,"><style>${STYLE}</style></head><body>
 <script>${jobFor.toString()}\n(${pageScript.toString()})(${JSON.stringify(config)});</script></body></html>`;

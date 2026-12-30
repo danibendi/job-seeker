@@ -1314,6 +1314,10 @@ class SecondAttemptTest(SessionCase):
 LIVE_VIEW = "https://live.synthetic.invalid/view?session=fixture"
 NOT_FRESH = ("The worker could not confirm that LinkedIn was signed out in its browser before the sign-in, "
              "so nothing was saved. Connect again.")
+# LinkedIn showed another page than its sign-in page after the session was removed.
+PAGE_NOT_SHOWN = ("LinkedIn did not show its usual sign-in page after the worker removed its session, so nothing "
+                  "was saved. Signing in again would most likely meet the same page: reset the browser profile the "
+                  "worker uses for LinkedIn first.")
 
 
 class SigninSessionTest(SessionCase):
@@ -1429,13 +1433,27 @@ class FreshSigninSessionTest(SigninSessionTest):
     test_a_local_sign_in_whose_tab_did_not_close_saves_the_account_and_says_so = None
     test_a_hosted_sign_in_whose_last_connection_report_contradicts_the_requirement_saves_nothing = None
 
-    def assert_nothing_saved(self, app, *, swept):
+    def assert_nothing_saved(self, app, *, swept, page=None):
         failed = self.finished(app)
         self.assertEqual(self.own(failed), {"outcome": "failed", "browser_closed": True,
                                                "swept": swept})
         # No link was ever shown, and the owner is told why.
         self.assertEqual(app.of("open_linkedin_signin"), [])
-        self.assertIn(NOT_FRESH, json.dumps(app.last("fail")["arguments"]))
+        told = app.last("fail")["arguments"]
+        if page is None:
+            self.assertIn(NOT_FRESH, json.dumps(told))
+            self.assertNotIn("linkedin_signin_page", json.dumps(told))
+        else:
+            # LinkedIn showed another page: the operator is told, with what the page showed.
+            self.assertIn(PAGE_NOT_SHOWN, json.dumps(told))
+            self.assertEqual(told["checkpoint"]["linkedin_signin_page"], "sign_in_page_not_shown")
+            facts = told["checkpoint"]["linkedin_signin_structure"]
+            if page == "signed_in":
+                # A page that still shows the account is not looked at any further.
+                self.assertEqual((facts["signedIn"], facts["names"], facts["page"]), (True, 1, "absent"))
+            else:
+                self.assertEqual((facts["signedIn"], facts["page"]["kind"], facts["page"]["passwordField"]),
+                                 (False, page, False))
         self.assertNotIn(ACCOUNT, json.dumps(app.calls))
 
     def test_the_browser_is_signed_out_first_and_the_sign_in_is_seen_to_happen(self):
@@ -1475,7 +1493,7 @@ class FreshSigninSessionTest(SigninSessionTest):
         self.assertEqual(code, 0)
         self.assertEqual(events, ["allocated", "stop_requested"])
         self.assertEqual(left["removals"], 1)
-        self.assert_nothing_saved(app, swept=True)
+        self.assert_nothing_saved(app, swept=True, page="signed_in")
 
     def test_a_profile_on_a_check_page_fails(self):
         with ScriptedChrome(kind="check") as chrome, test_reader(), self.hosted(chrome), \
@@ -1483,7 +1501,7 @@ class FreshSigninSessionTest(SigninSessionTest):
             _worker, code = self.work(app, self.hosted_reader())
             left = chrome.state()
         self.assertEqual(code, 0)
-        self.assert_nothing_saved(app, swept=True)
+        self.assert_nothing_saved(app, swept=True, page="checkpoint")
         # Nothing on the check page was touched.
         self.assertEqual(left["input"], 0)
 
@@ -1579,14 +1597,14 @@ class FreshSigninSessionTest(SigninSessionTest):
         self.assertNotIn("account_name", finished["arguments"])
 
     def test_a_local_profile_that_still_shows_its_account_or_a_check_saves_nothing(self):
-        for name, site in (("still signed in", {}), ("a check page", {"kind": "check"}),
-                           ("removal not confirmed", {"needsCookie": True, "keepsCookie": True})):
+        for name, site, page in (("still signed in", {}, "signed_in"), ("a check page", {"kind": "check"}, "checkpoint"),
+                                 ("removal not confirmed", {"needsCookie": True, "keepsCookie": True}, None)):
             with self.subTest(profile=name):
                 with ScriptedChrome(**site) as chrome, test_reader():
                     app, factory, looks, ticker = self.local_fresh(chrome, expires_in=600)
                     with app:
                         _worker, code = self.work(app, factory, wall_clock=lambda: WALL_START + ticker.now)
-                        self.assert_nothing_saved(app, swept=False)
+                        self.assert_nothing_saved(app, swept=False, page=page)
                 self.assertEqual(code, 0)
 
 

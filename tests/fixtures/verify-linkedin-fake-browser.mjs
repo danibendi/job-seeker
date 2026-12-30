@@ -183,6 +183,14 @@ async function startBrowser({ before = () => {}, site = {} }) {
       const aim = JSON.parse(/const aim = (\{[^}]*\}|null);/.exec(expression)?.[1] ?? 'null');
       return { look: seen(), button: { ...ME_BUTTON, menuOpen: browser.menu, hit: Boolean(aim) && onAccountButton(aim) } };
     }
+    // What a page showed that a sign-in which has to be seen could not accept
+    // as LinkedIn's sign-in page (a probe with pageFacts): facts only.
+    if (expression.includes('usernameField: inForm(')) {
+      const signIn = browser.shown === 'sign-in', check = browser.shown === 'check';
+      return { kind: check ? 'checkpoint' : signIn ? 'login' : 'jobs', forms: signIn ? 1 : 0, usernameField: signIn,
+        emailField: false, passwordField: signIn, submitButton: signIn, markedButton: false,
+        navigation: navigationShown(), dialog: false, frame: false };
+    }
     // The reader's look before each pointer or wheel event and each page it opens.
     if (expression.includes('signInCheck')) {
       browser.checkLooks = (browser.checkLooks ?? 0) + 1;

@@ -10,7 +10,8 @@ from scripts.compass_worker import browser as browser_module
 from scripts.compass_worker.browser import BrowserError, CloudBrowser, CloudLifecycleUncertain, ConnectionRefused
 from scripts.compass_worker.client import TaskClaim
 from scripts.compass_worker.linkedin import SearchRoutingAdapter, expected_account_name
-from scripts.compass_worker.linkedin_signin import LinkedInSignin, left_sign_in, live_view_link, single_identity
+from scripts.compass_worker.linkedin_signin import (
+    SIGN_IN_PAGE_NOT_SHOWN_SUMMARY, LinkedInSignin, left_sign_in, live_view_link, single_identity)
 
 LIVE = "https://live.browser-use.com/?session=fictional#token=fictional-secret"
 SIGNED_IN = {"authenticated": True, "challenge": False, "identities": ["Alex Morgan"], "pathname": "/jobs/", "linkedin": True}
@@ -529,6 +530,8 @@ NOT_HELD_MESSAGE = ("When the sign-in ended, the browser provider no longer repo
                     "Check that setting, then connect again.")
 NOT_FRESH_MESSAGE = ("The worker could not confirm that LinkedIn was signed out in its browser before the sign-in, "
                      "so nothing was saved. Connect again.")
+# LinkedIn showed another page than its sign-in page: trying again would meet it too.
+PAGE_NOT_SHOWN = SIGN_IN_PAGE_NOT_SHOWN_SUMMARY
 
 
 class BrowsersInEveryReportTest(unittest.TestCase):
@@ -713,6 +716,12 @@ class FreshSigninTest(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.summary, message)
         self.assertEqual(result.result["linkedin_signin"]["outcome"], "failed")
+        if message == PAGE_NOT_SHOWN:
+            # What the page showed goes with the failure, so the card can point to the operator.
+            self.assertEqual(result.checkpoint["linkedin_signin_page"], "sign_in_page_not_shown")
+            self.assertIsInstance(result.checkpoint["linkedin_signin_structure"], dict)
+        elif message == NOT_FRESH_MESSAGE:
+            self.assertIsNone(result.checkpoint)
         # No link was shown, nothing was watched, and no account was reported.
         self.assertEqual(mcp.calls, [("finish_linkedin_signin", {"outcome": "failed", **flags})])
         self.assertNotIn("desktop", browser.commands)
@@ -746,7 +755,7 @@ class FreshSigninTest(unittest.TestCase):
             with self.subTest(shown=name):
                 browser = Browser([*pages, SIGNED_IN, SIGNED_IN])
                 result, mcp = self.run_fresh(browser)
-                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE, message=PAGE_NOT_SHOWN)
 
     def test_login_address_is_not_proof_of_a_fresh_sign_in(self):
         for changes in ({"signInForm": False, "title": "Security verification"},
@@ -755,7 +764,7 @@ class FreshSigninTest(unittest.TestCase):
             with self.subTest(changes=changes):
                 browser = Browser([{**LOGIN_PAGE, **changes}, SIGNED_IN])
                 result, mcp = self.run_fresh(browser)
-                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE, message=PAGE_NOT_SHOWN)
                 self.assertEqual(browser.commands, ["forget_session", "login", "probe"])
 
     def test_a_profile_on_a_check_page_fails_and_shows_no_link(self):
@@ -764,7 +773,7 @@ class FreshSigninTest(unittest.TestCase):
             with self.subTest(page=name):
                 browser = Browser([page, LOGIN_PAGE, SIGNED_IN])
                 result, mcp = self.run_fresh(browser)
-                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE, message=PAGE_NOT_SHOWN)
                 # It stopped at the check: the page was not looked at again.
                 self.assertEqual(browser.commands, ["forget_session", "login", "probe"])
 
@@ -782,6 +791,39 @@ class FreshSigninTest(unittest.TestCase):
                     **({"message": "The LinkedIn sign-in could not be opened."} if isinstance(answer, Exception) else {}))
                 self.assertEqual(browser.commands, ["forget_session"])
 
+    def test_a_page_that_is_not_the_sign_in_page_says_what_it_showed_and_nothing_else(self):
+        # Shaped like a remembered-account page: LinkedIn's sign-in address,
+        # a password field and no username field. The page's own words, an
+        # address and a name are slipped in where only facts may go.
+        remembered = {**LOGIN_PAGE, "signInForm": False, "pathname": "/login", "title": "Welcome back, Avery Example",
+                      "signInPage": {"kind": "login", "forms": 1, "usernameField": False, "emailField": False,
+                                     "passwordField": True, "submitButton": True, "markedButton": False,
+                                     "navigation": False, "dialog": False, "frame": False,
+                                     "greeting": "Welcome back, Avery Example", "kindOfPage": "avery-example",
+                                     "href": "https://www.linkedin.com/in/avery-example/"}}
+        asked = []
+
+        class Asking(Browser):
+            def command(self, op, **arguments):
+                asked.append((op, arguments))
+                return super().command(op, **arguments)
+
+        browser = Asking([remembered, SIGNED_IN])
+        with self.assertLogs("compass_worker", level="INFO") as logs:
+            result, mcp = self.run_fresh(browser)
+        self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE, message=PAGE_NOT_SHOWN)
+        # The look after the cookie was removed asks the reader for the page's facts.
+        self.assertEqual(asked[:3], [("forget_session", {}), ("login", {}), ("probe", {"pageFacts": True})])
+        self.assertEqual(result.checkpoint["linkedin_signin_structure"], {
+            "looks": 1, "answered": True, "linkedin": True, "signedIn": False, "check": True, "restricted": False,
+            "signInForm": False, "names": 0,
+            "page": {"kind": "login", "forms": 1, "usernameField": False, "emailField": False, "passwordField": True,
+                     "submitButton": True, "markedButton": False, "navigation": False, "dialog": False, "frame": False}})
+        for text in ("Avery", "avery-example", "Welcome", "linkedin.com"):
+            self.assertNotIn(text, repr(result.checkpoint))
+            self.assertNotIn(text, "\n".join(logs.output))
+        self.assertIn('"passwordField":true', "\n".join(logs.output))
+
     def test_a_page_that_never_becomes_the_sign_in_page_fails(self):
         elsewhere = {"authenticated": False, "challenge": False, "identities": [], "pathname": "/v3/signin",
                      "linkedin": False}
@@ -790,7 +832,7 @@ class FreshSigninTest(unittest.TestCase):
             with self.subTest(page=name):
                 browser = Browser([page] * 6)
                 result, mcp = self.run_fresh(browser)
-                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE)
+                self.assert_nothing_saved(result, mcp, browser, flags=HOSTED_DONE, message=PAGE_NOT_SHOWN)
                 self.assertEqual(browser.commands.count("probe"), 3)
 
     def test_a_sign_in_seen_only_after_the_window_does_not_count(self):
@@ -833,7 +875,7 @@ class FreshSigninTest(unittest.TestCase):
             with self.subTest(page=name):
                 browser = self.local([page, SIGNED_IN, SIGNED_IN])
                 result, mcp = self.run_fresh(browser, requestExpiresAt=self.iso(self.WALL + 600))
-                self.assert_nothing_saved(result, mcp, browser, flags=LOCAL_DONE)
+                self.assert_nothing_saved(result, mcp, browser, flags=LOCAL_DONE, message=PAGE_NOT_SHOWN)
 
     def test_a_local_cookie_removal_that_was_not_confirmed_saves_nothing(self):
         browser = self.local([LOGIN_PAGE, SIGNED_IN], forget={"forgotten": False, "removed": 0})

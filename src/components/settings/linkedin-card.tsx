@@ -9,8 +9,12 @@ import type { LinkedinCard } from "@/lib/linkedin-connection";
 type View = { tone: string; icon: ReactNode; spin?: boolean; title: string; meta: string; foot: ReactNode; note?: string };
 
 /** Why the last sign-in ended without a connection, when it failed. */
-function failedNote(state: { attemptFailed: boolean; stoppedAfterOpening?: boolean }, label: string) {
+function failedNote(state: { attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean }, label: string) {
   if (!state.attemptFailed) return undefined;
+  // Trying again would meet the same page: only the operator can clear it.
+  if (state.signInPageNotShown) {
+    return `LinkedIn showed another page instead of its sign-in page, so nothing was saved. Trying again will show the same page. Ask the person who set up ${label} to reset its LinkedIn browser first.`;
+  }
   return state.stoppedAfterOpening
     ? `The sign-in stopped before ${label} could see your account. Nothing was saved. Try again.`
     : `${label} couldn’t open the sign-in. Try again.`;

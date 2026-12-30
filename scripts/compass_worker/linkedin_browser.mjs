@@ -1236,6 +1236,37 @@ const AUTH = `(() => {
           page: performance.timeOrigin};
 })()`;
 
+// What a page showed when a sign-in that has to be seen could not accept it
+// as LinkedIn's sign-in page (a `probe` with `pageFacts`, sign-in sessions
+// only): which kind of page, from a fixed list, and yes/no answers about its
+// sign-in form, its navigation and notices. Never a word from the page, an
+// address, a name or what a field holds.
+const SIGN_IN_PAGE = String.raw`(() => {
+  const path = location.pathname;
+  const visible = element => Boolean(element.getClientRects().length) &&
+    getComputedStyle(element).visibility !== 'hidden' &&
+    element.getBoundingClientRect().width > 1 && element.getBoundingClientRect().height > 1;
+  const any = (selector, root = document) => [...root.querySelectorAll(selector)].some(visible);
+  const forms = [...document.forms].filter(visible);
+  const inForm = selector => forms.some(form => any(selector, form));
+  const kind = location.hostname !== 'www.linkedin.com' ? 'other'
+    : /^\/(?:uas\/)?login(?:\/|$)/.test(path) ? 'login'
+    : /^\/checkpoint(?:\/|$)/.test(path) ? 'checkpoint'
+    : /^\/authwall(?:\/|$)/.test(path) ? 'authwall'
+    : /^\/feed(?:\/|$)/.test(path) ? 'feed'
+    : /^\/jobs(?:\/|$)/.test(path) ? 'jobs'
+    : path === '/' ? 'home' : 'other';
+  return {kind, forms: forms.length,
+    usernameField: inForm('input[name="session_key"], input[autocomplete="username"], input#username'),
+    emailField: inForm('input[type="email"]'),
+    passwordField: inForm('input[type="password"]'),
+    submitButton: inForm('button[type="submit"], input[type="submit"]'),
+    markedButton: inForm('[role="button"]'),
+    navigation: any('header, nav, [role="navigation"]'),
+    dialog: any('[role="dialog"], [role="alertdialog"]'),
+    frame: any('iframe')};
+})()`;
+
 // The sign-in diagnostic: what each step of reading the account found on
 // this page (PAGE_CHECK's `diagnose`). With a point, also whether the
 // diagnostic's account button is what lies under it.
@@ -1248,17 +1279,37 @@ function shouldRetryMissingAuth(auth) {
 }
 
 // LinkedIn draws its navigation some time after the page has loaded. A
-// desktop check made during a sign-in waits for it, a check or another page,
-// for at most this long, only looking at the page, before it reads the account.
+// desktop check made during a sign-in, and a reading before it decides whose
+// page it is, wait for it, a check or another page, for at most this long,
+// only looking at the page (no pointer or wheel event), and never past the
+// command's own time. A reading stops waiting as soon as it has stopped.
 const DESKTOP_DRAW_MS = 6_000;
 async function navigationDrawn(limitMs = DESKTOP_DRAW_MS) {
-  const until = now() + limitMs;
+  const until = Math.min(now() + limitMs, operationDeadline - 1_000);
   for (;;) {
+    if (reading) guard();
     const seen = await evaluate(LOOK).catch(() => null);
+    if (reading) guard();
     // Drawn, a check or sign-in page, or LinkedIn sent the browser away from Jobs.
     if (seen && (seen.shell || seen.signInCheck || !/^\/jobs(?:\/|$)/.test(seen.pathname || ''))) return;
     if (now() >= until) return;
-    await sleep(400);
+    await sleep(Math.min(400, until - now()));
+  }
+}
+
+// The sign-in page's form, too, is drawn after the page has loaded. Opening
+// LinkedIn's sign-in page waits for the form, a notice, an account or another
+// page, for at most this long, only looking, so that a form drawn late is not
+// taken for a page without one.
+const SIGN_IN_PATH = /^\/(?:uas\/)?login(?:\/en-us)?\/?$/;
+async function signInFormDrawn(limitMs = DESKTOP_DRAW_MS) {
+  const until = Math.min(now() + limitMs, operationDeadline - 1_000);
+  for (;;) {
+    const seen = await evaluate(AUTH).catch(() => null);
+    if (seen && (seen.signInForm || seen.restricted || seen.authenticated || seen.shell ||
+        !SIGN_IN_PATH.test(seen.pathname || ''))) return;
+    if (now() >= until) return;
+    await sleep(Math.min(400, until - now()));
   }
 }
 
@@ -1532,6 +1583,9 @@ async function authenticateReading() {
     }
   };
   const nobody = auth => ({ ...auth, authenticated: false, identities: [], needsAccountMenu: false });
+  // Before deciding whose page this is, wait for LinkedIn to draw its
+  // navigation (or a check, or another page), only looking.
+  await navigationDrawn();
   const look = async () => {
     let { auth, mark } = await fullLook();
     if (held) {
@@ -2449,9 +2503,16 @@ try {
         await cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
         // LinkedIn picks the sign-in page's language itself, as for any visitor.
         await navigate('https://' + linkedinHost + '/login');
+        await signInFormDrawn();
         result = {loginPage: true};
       }
-      else if (command.op === 'probe') result = await authenticate();
+      else if (command.op === 'probe') {
+        result = await authenticate();
+        // A sign-in that has to be seen asks what a page it could not accept showed.
+        if (!reading && command.pageFacts === true && !result.authenticated) {
+          result = { ...result, signInPage: await evaluate(SIGN_IN_PAGE).catch(() => null) };
+        }
+      }
       // Before a sign-in that has to be seen to happen. Never in a reading.
       else if (command.op === 'forget_session' && !reading) result = await forgetSession();
       else if (command.op === 'reopen' && !reading) result = await reopenSignInTab();

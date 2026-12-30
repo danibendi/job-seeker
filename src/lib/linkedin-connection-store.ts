@@ -14,6 +14,7 @@ import {
   normalizedAccountName,
   normalizedSigninConnection,
   signinAccountUnconfirmed,
+  signinPageNotShown,
   staleSigninOutcome,
   type LinkedinSigninOutcome,
 } from "@/lib/linkedin-connection-state";
@@ -48,7 +49,7 @@ export async function readLinkedinConnectionTask(tx: Tx | ReturnType<typeof getD
   return {
     row: joined?.row ?? null,
     task: joined?.taskId && joined.taskStatus ? { id: joined.taskId, status: joined.taskStatus, leaseExpiresAt: joined.taskLease,
-      accountUnconfirmed: signinAccountUnconfirmed(joined.taskCheckpoint) } : null,
+      accountUnconfirmed: signinAccountUnconfirmed(joined.taskCheckpoint), signInPageNotShown: signinPageNotShown(joined.taskCheckpoint) } : null,
   };
 }
 
