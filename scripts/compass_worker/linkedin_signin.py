@@ -83,9 +83,12 @@ STRUCTURE_WORDS = frozenset({
 })
 STRUCTURE_FIELD = re.compile(r"[A-Za-z]{1,24}")
 STRUCTURE_LIMIT = 12_000
-# The only facts kept from the reader's look at a page that was not the sign-in form.
-SIGN_IN_PAGE_FIELDS = ("kind", "forms", "usernameField", "emailField", "passwordField", "submitButton",
-                       "markedButton", "navigation", "dialog", "frame")
+# The only facts kept from the reader's look at a page that was not the sign-in
+# form, each of a fixed form: which kind of page (one of a fixed list), how many
+# forms, and eight yes/no answers.
+SIGN_IN_PAGE_KINDS = frozenset({"login", "checkpoint", "authwall", "feed", "jobs", "home", "other"})
+SIGN_IN_PAGE_ANSWERS = ("usernameField", "emailField", "passwordField", "submitButton", "markedButton", "navigation",
+                        "dialog", "frame")
 
 
 def signin_structure(value, depth: int = 0):
@@ -132,19 +135,41 @@ class SignInNotFresh(BrowserError):
         self.facts = facts
 
 
-def sign_in_page_facts(auth, looks: int):
+def page_facts(shown):
+    """The reader's facts about a page, each checked for its own form; "absent" when there are none.
+
+    Named keys only, and each value only in its own form (a word from the
+    fixed list, a count, a yes/no answer): nothing nested, so no word from
+    the page can arrive as a key or a value.
+    """
+    if not isinstance(shown, dict):
+        return "absent"
+    facts = {}
+    if shown.get("kind") in SIGN_IN_PAGE_KINDS:
+        facts["kind"] = shown["kind"]
+    forms = shown.get("forms")
+    if isinstance(forms, int) and not isinstance(forms, bool) and 0 <= forms <= 100:
+        facts["forms"] = forms
+    for key in SIGN_IN_PAGE_ANSWERS:
+        if isinstance(shown.get(key), bool):
+            facts[key] = shown[key]
+    return facts
+
+
+def sign_in_page_facts(auth, looks: int, at_opening: bool = False):
     """What a page the worker could not accept as LinkedIn's sign-in page showed, cleaned.
 
     Only counts, yes/no answers and the fixed words of ``STRUCTURE_WORDS``
     pass: never a word from the page, its address or an account name.
+    ``at_opening``: the reader saw it while it waited for the sign-in page's
+    form, before the worker's own looks.
     """
     page = auth if isinstance(auth, dict) else {}
     identities = page.get("identities")
-    shown = page.get("signInPage")
-    # Listed keys only, so no word from the page can arrive as a key either.
-    shown = {key: shown[key] for key in SIGN_IN_PAGE_FIELDS if key in shown} if isinstance(shown, dict) else "absent"
+    shown = page_facts(page.get("signInPage"))
     facts = signin_structure({
         "looks": looks,
+        "atOpening": at_opening,
         "answered": isinstance(auth, dict),
         "linkedin": page.get("linkedin") is True,
         "signedIn": page.get("authenticated") is True,
@@ -326,7 +351,9 @@ class LinkedInSignin:
         LinkedIn's session cookie is removed through the browser alone (no
         request to LinkedIn, no other cookie touched), the browser must
         confirm it is gone, and LinkedIn's own sign-in page must then show
-        (opening it waits a few seconds for its form, only looking).
+        (opening it waits a few seconds for its form, only looking; a notice,
+        an account or a check page seen during that wait decides, even if the
+        form follows).
         Anything else, a page that still shows an account or a check
         included, means the sign-in could not be told from a session that was
         already there: SignInNotFresh, and nothing is saved. Then the last
@@ -335,16 +362,23 @@ class LinkedInSignin:
         forgotten = browser.command("forget_session")
         if not isinstance(forgotten, dict) or forgotten.get("forgotten") is not True:
             raise SignInNotFresh("The browser did not confirm that LinkedIn's session was removed")
-        browser.command("login")
+        opened = browser.command("login")
+        earlier = opened.get("earlier") if isinstance(opened, dict) else None
         auth, looks = None, 0
-        for _attempt in range(SIGNED_OUT_CHECKS):
-            auth = browser.command("probe", pageFacts=True)
-            looks += 1
-            if on_sign_in_page(auth):
-                return
-            if isinstance(auth, dict) and (auth.get("authenticated") or auth.get("challenge")):
-                break
-        facts = sign_in_page_facts(auth, looks)
+        if isinstance(earlier, dict):
+            # While the reader waited for the form, the page showed a notice,
+            # an account or a check page: a clean form drawn after it does not
+            # undo that, so it is the look that decides.
+            auth, looks = earlier, 1
+        else:
+            for _attempt in range(SIGNED_OUT_CHECKS):
+                auth = browser.command("probe", pageFacts=True)
+                looks += 1
+                if on_sign_in_page(auth):
+                    return
+                if isinstance(auth, dict) and (auth.get("authenticated") or auth.get("challenge")):
+                    break
+        facts = sign_in_page_facts(auth, looks, at_opening=isinstance(earlier, dict))
         LOGGER.info("LinkedIn sign-in: LinkedIn did not show its sign-in page after the session was removed; what it showed: %s",
                     json.dumps(facts, separators=(",", ":"), sort_keys=True))
         raise SignInNotFresh("LinkedIn did not show its sign-in page", facts)
@@ -391,10 +425,15 @@ class LinkedInSignin:
                 # The owner may have closed LinkedIn's tab: while the browser is
                 # there, the sign-in page opens again in a new tab, with fresh
                 # desktop checks, instead of the session failing.
-                if reopens < MAX_REOPENS and self._reopened(browser):
-                    reopens += 1
-                    failures = desktop_checks = 0
-                    continue
+                # Every request that may have opened a tab counts, answered
+                # or not; only "the tab is still there" does not.
+                if reopens < MAX_REOPENS:
+                    reopen = self._reopen(browser)
+                    if reopen != "kept":
+                        reopens += 1
+                    if reopen == "reopened":
+                        failures = desktop_checks = 0
+                        continue
                 if failures >= MAX_PROBE_FAILURES:
                     raise
                 continue
@@ -416,13 +455,22 @@ class LinkedInSignin:
         return None
 
     @staticmethod
-    def _reopened(browser) -> bool:
-        """True when the browser's LinkedIn tab was gone and the sign-in page opened again in a new one."""
+    def _reopen(browser) -> str:
+        """Asks for the sign-in page again if the browser's LinkedIn tab is gone.
+
+        "reopened" when it opened again, "kept" when the tab was still there
+        and nothing was done, and "failed" otherwise: a tab may then have
+        opened all the same.
+        """
         try:
             answer = browser.command("reopen")
         except BrowserError:
-            return False
-        return isinstance(answer, dict) and answer.get("reopened") is True
+            return "failed"
+        if isinstance(answer, dict) and answer.get("reopened") is True:
+            return "reopened"
+        if isinstance(answer, dict) and answer.get("reopened") is False:
+            return "kept"
+        return "failed"
 
     @staticmethod
     def _report_account_unconfirmed(control, structure=None) -> bool:

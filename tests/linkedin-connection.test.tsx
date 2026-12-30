@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/actions", () => ({ controlAgentTask: vi.fn(), resumeWorker: vi.fn(), connectLinkedin: vi.fn(), cancelLinkedinConnect: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+// Whether the card keeps checking, shown in the markup.
+vi.mock("@/components/task-refresh", () => ({ TaskRefresh: ({ active }: { active: boolean }) => React.createElement("i", { "data-refresh": String(active) }) }));
 vi.mock("@/components/save-form", () => ({ SaveForm: ({ label }: { label?: string }) => React.createElement("button", null, label ?? "Save") }));
 import { AgentTaskList } from "@/components/agent-task-list";
 import { LinkedinCardView } from "@/components/settings/linkedin-card";
@@ -102,6 +104,23 @@ describe("LinkedIn card state", () => {
     expect(state(signedOut, { ...failed, id: "22222222-2222-4222-8222-222222222222" })).not.toHaveProperty("signInPageNotShown");
     expect(state({ ...signedOut, signinOutcome: "expired" }, failed)).not.toHaveProperty("signInPageNotShown");
     expect(state(signedOut, { ...failed, signInPageNotShown: false })).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true });
+  });
+
+  it("waits for the reason while the worker that failed the sign-in still holds its task", () => {
+    // The worker has said the sign-in failed; the task's end, with the reason, follows (30 December 2026 review).
+    const failedRow = row({ signinTaskId: TASK, signinOutcome: "failed" });
+    expect(state(failedRow, running)).toEqual({ kind: "not_connected", attemptFailed: true, settling: true });
+    const signedOut = row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60), signinTaskId: TASK, signinOutcome: "failed" });
+    expect(state(signedOut, running)).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true, settling: true });
+    // Its lease ran out, its task ended without a reason, or it is another task: the plain note.
+    expect(state(failedRow, { ...running, leaseExpiresAt: minutes(-1) })).toEqual({ kind: "not_connected", attemptFailed: true });
+    expect(state(failedRow, { ...running, status: "failed", leaseExpiresAt: null })).toEqual({ kind: "not_connected", attemptFailed: true });
+    expect(state(failedRow, { ...running, id: "22222222-2222-4222-8222-222222222222" })).toEqual({ kind: "not_connected", attemptFailed: true });
+    // A reason already known is shown at once.
+    expect(state({ ...failedRow, signinReadyAt: minutes(-23) }, running)).toEqual({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+    expect(state(failedRow, { ...running, signInPageNotShown: true })).toEqual({ kind: "not_connected", attemptFailed: true, signInPageNotShown: true });
+    // Nothing failed: nothing to wait for.
+    expect(state(row({ signinTaskId: TASK, signinOutcome: "cancelled" }), running)).toEqual({ kind: "not_connected", attemptFailed: false });
   });
 
   it("asks her to close the LinkedIn page when the worker could not read the account", () => {
@@ -288,6 +307,17 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(stopped).not.toContain("couldn’t open the sign-in");
     expect(card({ kind: "window_closed", closedAt: minutes(-1) })).toContain("The link closed before you finished signing in.");
     expect(card({ kind: "window_closed", closedAt: minutes(-1) })).not.toContain("11:59");
+    // A failed sign-in whose worker is still writing why: no advice and no button yet, and the card keeps checking.
+    for (const finishing of [card({ kind: "not_connected", attemptFailed: true, settling: true }),
+      card({ kind: "signed_out", signedOutAt: null, attemptFailed: true, settling: true })]) {
+      expect(finishing).toContain("The last sign-in didn’t connect. Orbit is finishing it, and this updates in a few seconds.");
+      expect(finishing).not.toContain("Try again");
+      expect(finishing).not.toContain("couldn’t open the sign-in");
+      expect(finishing).not.toContain("<button");
+      expect(finishing).toContain('data-refresh="true"');
+    }
+    expect(card({ kind: "not_connected", attemptFailed: true })).toContain('data-refresh="false"');
+    expect(card({ kind: "signed_out", signedOutAt: null, attemptFailed: true, signInPageNotShown: true })).toContain('data-refresh="false"');
     // While the worker is still closing the browser, a sign-in made in time may yet arrive.
     const settling = card({ kind: "window_closed", closedAt: minutes(-1), settling: true });
     expect(settling).toContain("checking whether you finished signing in");

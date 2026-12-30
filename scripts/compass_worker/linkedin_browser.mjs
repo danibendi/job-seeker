@@ -633,19 +633,43 @@ async function openOwnTab() {
  * is still there: LinkedIn's sign-in page opens again in a new tab of the
  * reader's own, which the live view then shows. Nothing is done while the tab
  * is still in the browser's own list. Never in a reading.
+ *
+ * A tab asked for earlier whose answer never came may exist: it is found by
+ * the address only it was opened with, or the browser's notice, and used
+ * instead of a second one. While it cannot be found, no other tab is asked
+ * for, and closing the session still looks for it. At most
+ * `MAX_TAB_REQUESTS` new tabs are asked for in one session, each counted
+ * before it is asked for, whether or not the browser answers.
  */
+const MAX_TAB_REQUESTS = 3;
+let tabRequests = 0;
 async function reopenSignInTab() {
+  let reuse = null;
   if (!tabDestroyed) {
     const { targetInfos } = await cdp('Target.getTargets', {}, false);
     if (!Array.isArray(targetInfos)) throw new Error('browser_command_failed');
-    if (targetInfos.some(target => target?.targetId === targetId)) return { reopened: false };
+    if (targetId) {
+      if (targetInfos.some(target => target?.targetId === targetId)) {
+        if (sessionId) return { reopened: false };
+        // The tab is there, but the reader is not attached to it.
+        reuse = targetId;
+      }
+    } else if (tabAsked) {
+      reuse = tabNamed ?? targetInfos.find(target => target?.url === tabMarker)?.targetId ?? null;
+      if (!reuse) throw new Error('browser_command_failed');
+    }
   }
-  targetId = undefined;
+  if (!reuse && tabRequests >= MAX_TAB_REQUESTS) throw new Error('browser_command_failed');
   sessionId = undefined;
-  tabNamed = null;
-  tabDestroyed = false;
   tabClosed = false;
   knownAccount = null;
+  if (reuse) targetId = reuse;
+  else {
+    tabRequests += 1;
+    targetId = undefined;
+    tabNamed = null;
+    tabDestroyed = false;
+  }
   await openOwnTab();
   await navigate('https://' + linkedinHost + '/login');
   return { reopened: true };
@@ -1282,34 +1306,79 @@ function shouldRetryMissingAuth(auth) {
 // desktop check made during a sign-in, and a reading before it decides whose
 // page it is, wait for it, a check or another page, for at most this long,
 // only looking at the page (no pointer or wheel event), and never past the
-// command's own time. A reading stops waiting as soon as it has stopped.
+// command's own time: each look is given only the time that is left.
+//
+// In a reading every one of those looks is the reader's usual paired look at
+// the page and the session cookie (lookOnce): a check, a sign-in page,
+// another account's name, or a session cookie that is gone or another one,
+// seen at any of them ends the reading at once, even if the page shows
+// something else a moment later. Only a missing navigation is waited for.
 const DESKTOP_DRAW_MS = 6_000;
 async function navigationDrawn(limitMs = DESKTOP_DRAW_MS) {
   const until = Math.min(now() + limitMs, operationDeadline - 1_000);
   for (;;) {
     if (reading) guard();
-    const seen = await evaluate(LOOK).catch(() => null);
-    if (reading) guard();
+    const left = until - now();
+    if (left <= 0) return;
+    let seen = null;
+    if (reading) {
+      ({ page: seen } = await lookOnce(LOOK, left));
+      guard();
+    } else {
+      try {
+        seen = await evaluate(LOOK, left);
+      } catch (error) {
+        if (!unanswered(error)) throw error;
+      }
+    }
     // Drawn, a check or sign-in page, or LinkedIn sent the browser away from Jobs.
     if (seen && (seen.shell || seen.signInCheck || !/^\/jobs(?:\/|$)/.test(seen.pathname || ''))) return;
-    if (now() >= until) return;
-    await sleep(Math.min(400, until - now()));
+    const rest = Math.min(400, until - now());
+    if (rest <= 0) return;
+    await sleep(rest);
   }
 }
 
 // The sign-in page's form, too, is drawn after the page has loaded. Opening
 // LinkedIn's sign-in page waits for the form, a notice, an account or another
 // page, for at most this long, only looking, so that a form drawn late is not
-// taken for a page without one.
+// taken for a page without one. A notice, an account, the navigation of a
+// signed-in page or a check page seen while waiting is kept and returned with
+// that page's facts (SIGN_IN_PAGE): a clean form drawn after it does not undo
+// it. Null when the form came, the browser left the sign-in address for a
+// page that showed none of those, or the time ran out.
 const SIGN_IN_PATH = /^\/(?:uas\/)?login(?:\/en-us)?\/?$/;
 async function signInFormDrawn(limitMs = DESKTOP_DRAW_MS) {
   const until = Math.min(now() + limitMs, operationDeadline - 1_000);
   for (;;) {
-    const seen = await evaluate(AUTH).catch(() => null);
-    if (seen && (seen.signInForm || seen.restricted || seen.authenticated || seen.shell ||
-        !SIGN_IN_PATH.test(seen.pathname || ''))) return;
-    if (now() >= until) return;
-    await sleep(Math.min(400, until - now()));
+    const left = until - now();
+    if (left <= 0) return null;
+    let seen = null;
+    try {
+      seen = await evaluate(AUTH, left);
+    } catch (error) {
+      if (!unanswered(error)) throw error;
+    }
+    if (seen && typeof seen === 'object') {
+      const onSignInPath = SIGN_IN_PATH.test(seen.pathname || '');
+      if (seen.restricted || seen.authenticated || (Array.isArray(seen.identities) && seen.identities.length > 0) ||
+          seen.shell || (seen.challenge && !onSignInPath)) {
+        let signInPage = null;
+        try {
+          // Its facts are read at once, given what is left of the wait or a moment.
+          signInPage = await evaluate(SIGN_IN_PAGE, Math.max(1_500, until - now()));
+        } catch (error) {
+          if (!unanswered(error)) throw error;
+        }
+        const { title: _title, page: _page, ...kept } = seen;
+        void _title; void _page;
+        return { ...kept, signInPage };
+      }
+      if (seen.signInForm || !onSignInPath) return null;
+    }
+    const rest = Math.min(400, until - now());
+    if (rest <= 0) return null;
+    await sleep(rest);
   }
 }
 
@@ -1376,11 +1445,16 @@ async function menuStructure() {
  * The diagnostic's own look at the account menu, once a session, where the
  * reader did not open it: a real click on the one control that says "Me" in
  * the page's header, a look at the menu, and a click to close it. A name in
- * that menu is never taken: only counts and yes/no answers are kept.
+ * that menu is never taken: only counts and yes/no answers are kept. Nothing
+ * is pressed on a page that is not LinkedIn's own or shows a check.
  */
 async function openMenuForDiagnosis() {
   const trace = { by: 'diagnostic', tried: false, hit: NOT_REACHED, opened: NOT_REACHED, open: NOT_REACHED, closed: NOT_REACHED };
-  const target = async point => (await evaluate(STRUCTURE(point)).catch(() => null))?.candidate ?? null;
+  // Only on LinkedIn's own page with no check, when it is chosen and again right before it is pressed.
+  const target = async point => {
+    const seen = await evaluate(STRUCTURE(point)).catch(() => null);
+    return seen?.page?.linkedin === true && seen.page.check === false ? seen.candidate ?? null : null;
+  };
   const press = async () => {
     const control = await target();
     if (!(control?.count === 1 && control.width > 4 && control.height > 4)) return false;
@@ -1420,7 +1494,8 @@ async function signInStructure() {
   if (!seen || typeof seen !== 'object') return { answered: false };
   let menu = diagnosis?.menu ? { ...diagnosis.menu, attempts: diagnosis.attempts } : null;
   // The reader did not press the account button: the diagnostic does, once.
-  if (menu?.tried !== true && !menuDiagnosed && seen.page?.check === false && seen.candidate?.count === 1) {
+  if (menu?.tried !== true && !menuDiagnosed && seen.page?.linkedin === true && seen.page.check === false &&
+      seen.candidate?.count === 1) {
     menuDiagnosed = true;
     menu = { ...(await openMenuForDiagnosis()), ...(menu ? { readerTried: false } : {}) };
   }
@@ -1944,17 +2019,22 @@ async function findExpander(root, selected, point = null) {
       /^(?:…\s*)?(?:more|show more|see more)$/i.test(
         (element.innerText || element.getAttribute('aria-label') || '').trim()));
     if (collapsed.length === 0) return {boundaryKnown: true, expanded: false};
-    if (collapsed.length !== 1 || expanders.length !== 1) {
+    // A link marked as a button, or a control holding or held by a link,
+    // could take the page elsewhere: it is not pressed.
+    const navigable = element => Boolean(element.closest('a[href], area[href]') ||
+      element.querySelector('a[href], area[href]'));
+    if (collapsed.length !== 1 || expanders.length !== 1 || navigable(expanders[0])) {
       return {boundaryKnown: true, expansionAmbiguous: true};
     }
     // The reader presses it with the pointer; this only says where it is and
-    // whether it is what lies under a given point.
+    // whether it is what lies under a given point, and not a link.
     const box = expanders[0].getBoundingClientRect();
     const aim = ${point ? JSON.stringify({ x: point.x, y: point.y }) : 'null'};
     const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
     return {boundaryKnown: true, expanded: false,
       expander: {x: box.x, y: box.y, width: box.width, height: box.height,
-        viewportHeight: window.innerHeight, hit: Boolean(under && expanders[0].contains(under))}};
+        viewportHeight: window.innerHeight,
+        hit: Boolean(under && expanders[0].contains(under) && !under.closest('a[href], area[href]'))}};
   })()`);
   return expansion;
 }
@@ -2503,8 +2583,10 @@ try {
         await cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
         // LinkedIn picks the sign-in page's language itself, as for any visitor.
         await navigate('https://' + linkedinHost + '/login');
-        await signInFormDrawn();
-        result = {loginPage: true};
+        // What the wait for the form saw instead, if anything: the worker's
+        // first look when it has to see the sign-in happen.
+        const earlier = await signInFormDrawn();
+        result = {loginPage: true, ...(earlier ? {earlier} : {})};
       }
       else if (command.op === 'probe') {
         result = await authenticate();

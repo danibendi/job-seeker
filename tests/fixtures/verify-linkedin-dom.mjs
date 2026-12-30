@@ -340,7 +340,22 @@ try {
   const twoControls = await evaluate(expansionExpression);
   if (twoControls.expander || twoControls.expansionAmbiguous !== true) throw new Error('marked_second_control_not_ambiguous');
   await evaluate("document.querySelector('#marked-apply').remove()");
-  const markedPress = { x: Math.round(markedBox.x + markedBox.width / 2), y: Math.round(markedBox.y + markedBox.height / 2) };
+  // A link marked as a button, a control holding a link and a control inside
+  // a link could each take the page elsewhere: none is pressed.
+  const markedMore = '<span id="more" role="button" tabindex="0" style="display:inline-block" ' +
+    'onclick="this.textContent=&quot;… less&quot;">… more</span>';
+  for (const [name, html] of [
+    ['link_marked_as_button', '<a id="more" role="button" href="#elsewhere">See more</a>'],
+    ['control_holding_link', '<span id="more" role="button"><a href="#elsewhere">… more</a></span>'],
+    ['control_inside_link', '<a id="wrap" href="#elsewhere"><span id="more" role="button">… more</span></a>'],
+  ]) {
+    await swapMore(html);
+    const seen = await evaluate(expansionExpression);
+    if (seen.expander || seen.expansionAmbiguous !== true) throw new Error(`${name}_would_be_pressed`);
+    await evaluate(`(document.querySelector('#wrap') || document.querySelector('#more')).outerHTML = ${JSON.stringify(markedMore)}`);
+  }
+  if (!(await evaluate(expansionExpression)).expander) throw new Error('marked_expander_not_restored');
+  const markedPress ={ x: Math.round(markedBox.x + markedBox.width / 2), y: Math.round(markedBox.y + markedBox.height / 2) };
   for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
     await cdp('Input.dispatchMouseEvent', { type, x: markedPress.x, y: markedPress.y, pointerType: 'mouse',
       ...(type === 'mouseMoved' ? { button: 'none', buttons: 0 } :

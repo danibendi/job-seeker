@@ -1448,9 +1448,11 @@ class FreshSigninSessionTest(SigninSessionTest):
             self.assertIn(PAGE_NOT_SHOWN, json.dumps(told))
             self.assertEqual(told["checkpoint"]["linkedin_signin_page"], "sign_in_page_not_shown")
             facts = told["checkpoint"]["linkedin_signin_structure"]
+            # The reader saw it while the sign-in page opened, and kept what it showed: nothing more is looked at.
+            self.assertIs(facts["atOpening"], True)
             if page == "signed_in":
-                # A page that still shows the account is not looked at any further.
-                self.assertEqual((facts["signedIn"], facts["names"], facts["page"]), (True, 1, "absent"))
+                self.assertEqual((facts["signedIn"], facts["names"], facts["page"]["kind"], facts["page"]["navigation"]),
+                                 (True, 1, "jobs", True))
             else:
                 self.assertEqual((facts["signedIn"], facts["page"]["kind"], facts["page"]["passwordField"]),
                                  (False, page, False))

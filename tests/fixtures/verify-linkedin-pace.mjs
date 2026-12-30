@@ -50,7 +50,9 @@ async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7',
   let sequence = 0, pageSession = null;
   // What the browser asked for: pages of the test site (and which), requests
   // to another site, to a name under the test site, and for a job's text.
-  const served = { documents: 0, paths: [], elsewhere: 0, subdomain: 0, jobText: 0, unanswered: 0 };
+  // `offsite`: the test site's Jobs page sends the browser to the same
+  // page (`offsite` names its variant) on another site.
+  const served = { documents: 0, paths: [], elsewhere: 0, subdomain: 0, jobText: 0, unanswered: 0, offsite: null };
   const pending = new Map();
   const cdp = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     if (socket.readyState !== WebSocket.OPEN) return reject(new Error('cdp_closed'));
@@ -62,8 +64,13 @@ async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7',
     const message = JSON.parse(event.data);
     if (message.method === 'Fetch.requestPaused' && message.sessionId === pageSession) {
       const url = new URL(message.params.request.url);
-      let responseCode = 200, body = fixturePage();
-      if (url.origin === ELSEWHERE_ORIGIN) {
+      let responseCode = 200, body = fixturePage(), headers = [];
+      if (served.offsite && url.origin === TEST_ORIGIN && url.pathname === '/jobs/') {
+        [responseCode, body] = [302, ''];
+        headers = [{ name: 'location', value: `${ELSEWHERE_ORIGIN}/jobs/offsite/?keywords=${served.offsite}` }];
+      } else if (url.origin === ELSEWHERE_ORIGIN && url.pathname === '/jobs/offsite/') {
+        served.paths.push('offsite');
+      } else if (url.origin === ELSEWHERE_ORIGIN) {
         served.elsewhere += 1;
         [responseCode, body] = [403, ''];
       } else if (url.origin === OWN_SUBDOMAIN_ORIGIN) {
@@ -82,7 +89,7 @@ async function withReader({ endpoint, transportPath, scale = '0.02', seed = '7',
         // Chrome knows no phrase for 999 and wants one spelled out.
         ...(responseCode === 999 ? { responsePhrase: 'Request denied' } : {}),
         responseHeaders: [{ name: 'content-type', value: 'text/html; charset=utf-8' },
-          { name: 'access-control-allow-origin', value: '*' }],
+          { name: 'access-control-allow-origin', value: '*' }, ...headers],
         body: Buffer.from(body).toString('base64'),
       }, pageSession).catch(() => { served.unanswered += 1; });
       return;
@@ -851,6 +858,17 @@ async function signInDiagnosisScenario(reader) {
   // The reader's second look, a moment later, pressed the button again: that
   // closed the menu it did not recognise.
   if (await meClicks() !== 2) fail('capital_sign_out_clicks', await meClicks());
+  // The same page on another site: the diagnostic presses nothing there, and
+  // its one try of the session is still left (30 December 2026 review).
+  // (That page keeps its own tally: it received no click at all.)
+  reader.served.offsite = VARIANTS.labelledMe;
+  const offsite = unread(await command({ op: 'desktop' }), 'offsite_page');
+  reader.served.offsite = null;
+  const offsiteClicks = (await tally()).clicks.length;
+  if (reader.served.paths.at(-1) !== 'offsite' || offsite.page.linkedin !== false || offsite.candidate?.count !== 1 ||
+      offsite.menu?.by === 'diagnostic' || offsiteClicks !== 0) {
+    fail('offsite_page_pressed', { linkedin: offsite.page.linkedin, menu: offsite.menu ?? null, clicks: offsiteClicks });
+  }
   // The account button says "Me" only in its label: the reader finds none to
   // press, and the diagnostic opens the menu and closes it.
   await reader.setOtherCookie('fixture_variant', VARIANTS.labelledMe);

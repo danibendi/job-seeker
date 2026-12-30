@@ -20,6 +20,11 @@ function failedNote(state: { attemptFailed: boolean; stoppedAfterOpening?: boole
     : `${label} couldn’t open the sign-in. Try again.`;
 }
 
+/** A sign-in that failed while its worker is still writing why: no advice and no button until it has. */
+function finishing(label: string) {
+  return { meta: `The last sign-in didn’t connect. ${label} is finishing it, and this updates in a few seconds.`, foot: null };
+}
+
 /**
  * Said before she taps: the live view shows no address bar (it has no tabs to
  * close LinkedIn's by mistake), so the card says where the page opens and what
@@ -82,8 +87,9 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-ghost btn-sm" /> };
       case "signed_out":
         return { tone: "st-warn", icon: <LogIn aria-hidden />, title: state.signedOutAt ? `Signed out on ${formatShortDate(state.signedOutAt, timeZone)}` : "Signed out",
-          meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className={startClass} />,
-          note: failedNote(state, label) };
+          ...(state.settling ? finishing(label) : {
+            meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className={startClass} />,
+            note: failedNote(state, label) }) };
       case "window_closed":
         // The worker is still stopping the browser and may yet report a sign-in made in time.
         if (state.settling) {
@@ -100,15 +106,18 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           meta: "The link closed before you finished signing in. Nothing was saved.",
           foot: <LinkedinStartButton key={startKey} label="Try again" className="btn-primary" /> };
       default:
-        return { tone: "st-neutral", icon: <Unplug aria-hidden />, title: "Not connected", meta: "Searches skip LinkedIn until you connect.",
-          foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className={startClass} />,
-          note: failedNote(state, label) };
+        return { tone: "st-neutral", icon: <Unplug aria-hidden />, title: "Not connected",
+          ...(state.settling ? finishing(label) : {
+            meta: "Searches skip LinkedIn until you connect.",
+            foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className={startClass} />,
+            note: failedNote(state, label) }) };
     }
   })();
+  const settling = "settling" in state && state.settling === true;
   return <section className="card card-pad settings-card li-card" id="linkedin" aria-labelledby="linkedin-heading">
-    <TaskRefresh active={state.kind === "opening" || state.kind === "ready" || (state.kind === "window_closed" && state.settling === true)} intervalMs={4_000} />
+    <TaskRefresh active={state.kind === "opening" || state.kind === "ready" || settling} intervalMs={4_000} />
     <LinkedinCardAnchor />
-    <LinkedinCardReveal state={state.kind === "window_closed" && state.settling ? "window_closed:settling" : state.kind} />
+    <LinkedinCardReveal state={settling ? `${state.kind}:settling` : state.kind} />
     <h2 id="linkedin-heading">LinkedIn</h2>
     <div aria-live="polite"><div className="li-body" data-kind={state.kind}>
       <div className="li-status">

@@ -1170,6 +1170,57 @@ if (wanted('account')) {
     const seen = await command({ op: 'desktop' });
     if (seen.authenticated !== true || JSON.stringify(seen.identities) !== JSON.stringify([ACCOUNT])) fail('reopened_sign_in_tab_not_read', seen);
   });
+  // The browser makes the new tab and its answer is lost (30 December 2026
+  // review): the next reopen finds that tab by the address only it was opened
+  // with, or by the browser's notice, and uses it; no second tab is made, and
+  // closing the session leaves no tab behind. A tab that cannot be found is
+  // not replaced by another.
+  const QUICK = { ...VIRTUAL, COMPASS_TEST_CDP_TIMEOUT_MS: '40' };
+  for (const [name, { site = {}, lose, made, closed }] of Object.entries({
+    announced: { lose: 'lost', made: 2, closed: true },
+    listed: { site: { announces: false }, lose: 'lost', made: 2, closed: true },
+    never_made: { lose: 'silent', made: 1, closed: false },
+  })) {
+    let losing = false;
+    await withReader({ env: QUICK, site: { ...MODERN, ...site },
+      before: message => (losing && message.method === 'Target.createTarget' ? (losing = false, lose) : undefined) },
+    async ({ browser, command, attempt }) => {
+      await command({ op: 'login' });
+      browser.targets.delete('fixture-target');
+      browser.tabNotice('Target.targetDestroyed', { targetId: 'fixture-target' });
+      losing = true;
+      const unanswered = await attempt({ op: 'reopen' });
+      if (unanswered.reply.ok !== false || browser.made !== made) fail(`lost_reopen_wrong:${name}`, { reply: unanswered.reply, made: browser.made });
+      const loads = browser.loads;
+      const again = await attempt({ op: 'reopen' });
+      if (made === 2) {
+        if (again.reply.ok !== true || again.reply.result.reopened !== true || browser.made !== 2 || browser.loads !== loads + 1) {
+          fail(`pending_tab_not_used:${name}`, { reply: again.reply, made: browser.made });
+        }
+        const seen = await command({ op: 'desktop' });
+        if (JSON.stringify(seen.identities) !== JSON.stringify([ACCOUNT])) fail(`pending_tab_not_read:${name}`, seen);
+      } else if (again.reply.ok !== false || browser.made !== 1) {
+        fail(`tab_made_while_one_may_exist:${name}`, { reply: again.reply, made: browser.made });
+      }
+      const end = await attempt({ op: 'close' });
+      if (end.reply.ok !== true || end.reply.result.closed !== closed || browser.targets.size !== 0) {
+        fail(`tab_left_after_a_lost_reopen:${name}`, { end: end.reply, left: [...browser.targets.keys()] });
+      }
+    });
+  }
+  // At most three new tabs in a session, however often the tab is closed.
+  await withReader({ env: QUICK, site: MODERN }, async ({ browser, command, attempt }) => {
+    await command({ op: 'login' });
+    for (let round = 1; round <= 4; round++) {
+      const current = [...browser.targets.keys()][0];
+      browser.targets.delete(current);
+      browser.tabNotice('Target.targetDestroyed', { targetId: current });
+      const reopened = await attempt({ op: 'reopen' });
+      if (reopened.reply.ok !== (round <= 3) || browser.made !== 1 + Math.min(round, 3)) {
+        fail('new_tabs_not_capped', { round, reply: reopened.reply, made: browser.made });
+      }
+    }
+  });
   // The owner signs in to another account on the page the worker is watching:
   // the next look names that account, not the one seen before.
   await withReader({ env: VIRTUAL, site: MODERN, expected: null }, async ({ browser, command }) => {
@@ -1459,6 +1510,92 @@ if (wanted('account')) {
         }
       }
       if (events < 20) fail('too_few_events_to_judge', events);
+    });
+  }
+
+  // While a reading waits for LinkedIn to draw a page's navigation, each look
+  // is its usual paired look at the page and the session cookie. Trouble seen
+  // at any of them (a check, the sign-in page, another account, the cookie
+  // gone) ends the reading before anything is pressed, even when the page
+  // looks fine a moment later; a page that only draws its navigation late is
+  // read as before (30 December 2026 review).
+  const pageLook = message => message.method === 'Runtime.evaluate' && message.params.expression.includes('signInCheck');
+  const undrawn = { authenticated: false, challenge: false, identities: [], pathname: '/jobs/search/', linkedin: true,
+    signInCheck: false, shell: false, names: [] };
+  const troubleShown = {
+    check: { challenge: true, restricted: true, signInCheck: true },
+    sign_in_page: { challenge: true, signInCheck: true, pathname: '/login', signInForm: true },
+    another_account: { authenticated: true, identities: [OTHER_ACCOUNT], shell: true, names: [OTHER_ACCOUNT] },
+    check_on_a_later_look: { challenge: true, restricted: true, signInCheck: true },
+  };
+  for (const [name, kind] of Object.entries({ check: 'challenge', sign_in_page: 'signed_out',
+    another_account: 'different_account', cookie_gone: 'signed_out', check_on_a_later_look: 'challenge',
+    late_navigation: null })) {
+    const troubleAt = name === 'check_on_a_later_look' ? 3 : 1;
+    let opened = false, looks = 0, shown = false;
+    await withReader({ env: VIRTUAL, before(message) {
+      if (message.method === 'Page.navigate') opened = true;
+      if (!opened) return undefined;
+      if (name === 'cookie_gone' && message.method === 'Network.getCookies' && looks === 1 && !shown) {
+        shown = true;
+        return { result: { cookies: [] } };
+      }
+      if (!pageLook(message)) return undefined;
+      looks += 1;
+      if (name === 'late_navigation' ? looks < 5 : looks < troubleAt) return { result: { result: { value: undrawn } } };
+      if (looks !== troubleAt || !troubleShown[name]) return undefined;
+      shown = true;
+      const page = { ...undrawn, ...troubleShown[name] };
+      // The quick look answers only what it asks.
+      if (!message.params.expression.includes('needsAccountMenu')) {
+        for (const field of ['challenge', 'authenticated', 'identities', 'linkedin', 'signInForm']) delete page[field];
+      }
+      return { result: { result: { value: page } } };
+    } }, async ({ browser, command }) => {
+      const found = await command({ op: 'search', url: SEARCH });
+      const end = await command({ op: 'acknowledge' });
+      const close = await command({ op: 'close' });
+      const asked = browser.since();
+      if (kind === null) {
+        if (found.items.length !== RESULT_COUNT || found.stopReason != null || end.clear !== true || asked.input === 0) {
+          fail('late_navigation_not_read', { items: found.items.length, stop: found.stopReason, end, asked });
+        }
+        return;
+      }
+      if (!shown || asked.input !== 0 || found.items.length !== 0 || found.stopReason !== 'authentication_required' ||
+          found.kind !== kind || end.kind !== kind || close.stopReason !== 'authentication_required') {
+        fail(`trouble_while_waiting_for_the_navigation_not_kept:${name}`,
+          { shown, asked, items: found.items.length, stop: found.stopReason, kind: found.kind, end: end.kind, close: close.stopReason });
+      }
+    });
+  }
+
+  // The wait for the navigation, and for the sign-in page's form, ends six
+  // seconds after it began even when a look is never answered: each look is
+  // given only the time left (real time, 30 December 2026 review).
+  for (const op of ['search', 'login']) {
+    let firstLook = null, waitEnded = null, looks = 0;
+    await withReader({ env: { COMPASS_TEST_PACE_SCALE: '0' }, expected: op === 'login' ? null : ACCOUNT,
+      site: { emptyResults: true }, before(message, browser) {
+        if (!browser.loads || !pageLook(message) || waitEnded) return undefined;
+        looks += 1;
+        firstLook ??= Date.now();
+        // Undrawn for three seconds, then a look that is never answered.
+        if (Date.now() - firstLook < 3_000) {
+          return { result: { result: { value: op === 'login' ? { ...undrawn, pathname: '/login', signInForm: false } : undrawn } } };
+        }
+        if (looks > 1 && !browser.stalled) {
+          browser.stalled = Date.now();
+          return 'silent';
+        }
+        waitEnded = Date.now();
+        return undefined;
+      } }, async ({ browser, attempt }) => {
+      const { reply } = await attempt(op === 'login' ? { op } : { op: 'search', url: SEARCH }, 25_000);
+      const waited = (waitEnded ?? Date.now()) - firstLook;
+      if (!browser.stalled || reply.ok !== true || waited > 6_400 || waited < 5_500 || browser.since().input !== 0) {
+        fail(`wait_not_capped:${op}`, { stalled: Boolean(browser.stalled), ok: reply.ok, error: reply.error, waited });
+      }
     });
   }
 }
@@ -1857,6 +1994,17 @@ if (wanted('ending')) {
     const sure = await command({ op: 'acknowledge' });
     if (sure.backoff !== 'errors' || sure.stopReason !== 'source_backoff' || sure.signInStop !== undefined ||
         sure.lastLook !== 'answered' || browser.since(from).beyondLooks) fail('errors_lost_without_navigation', sure);
+  });
+
+  // A quiet reading whose page has lost its navigation by the last question:
+  // that alone ends it as signed out (the rule a refusal leaves alone).
+  await withReader({ env: VIRTUAL }, async ({ browser, command }) => {
+    wholeList(await command({ op: 'search', url: SEARCH }), 'list_before_the_navigation_went_not_read');
+    browser.shown = 'translated';
+    const from = browser.requests.length;
+    const sure = await command({ op: 'acknowledge' });
+    if (sure.kind !== 'signed_out' || sure.stopReason !== 'authentication_required' || sure.refused !== undefined ||
+        sure.lastLook !== 'answered' || browser.since(from).beyondLooks) fail('quiet_reading_without_navigation_not_signed_out', sure);
   });
 
   // Nothing happened: the last question says so, and asks the page nothing
@@ -2564,6 +2712,42 @@ if (wanted('fresh')) {
     }
     wholeList(await command({ op: 'search', url: SEARCH }), 'list_after_a_refused_removal_not_read');
   });
+  // Opening the sign-in page waits for its form, only looking. A notice, an
+  // account or a check seen during that wait is kept and sent with the page's
+  // facts, even when the clean form is drawn a moment later (30 December 2026
+  // review): the worker then decides on what was seen first. Without one,
+  // the answer says only that the page opened.
+  const firstShown = {
+    a_notice: { restricted: true, challenge: true, signInCheck: true, pathname: '/login', signInForm: false },
+    an_account: { authenticated: true, identities: [OTHER_ACCOUNT], shell: true, names: [OTHER_ACCOUNT], pathname: '/feed/' },
+    a_check: { challenge: true, signInCheck: true, pathname: '/checkpoint/challenge/' },
+    nothing: null,
+  };
+  for (const [name, page] of Object.entries(firstShown)) {
+    let opened = false, answered = false;
+    await withReader({ env: VIRTUAL, site: { ...SIGN_IN, needsCookie: true }, expected: null, before(message) {
+      if (message.method === 'Page.navigate') opened = true;
+      if (!opened || answered || !page || message.method !== 'Runtime.evaluate' ||
+          !message.params.expression.includes('needsAccountMenu')) return undefined;
+      answered = true;
+      return { result: { result: { value: { authenticated: false, challenge: false, identities: [], linkedin: true,
+        title: 'Fixture title', page: 1, needsAccountMenu: false, signInCheck: false, shell: false, names: [], ...page } } } };
+    } }, async ({ browser, command }) => {
+      await command({ op: 'forget_session' });
+      const from = browser.requests.length;
+      const shown = await command({ op: 'login' });
+      if (shown.loginPage !== true || browser.since(from).input !== 0) fail(`sign_in_page_not_opened:${name}`, shown);
+      if (!page) {
+        if ('earlier' in shown) fail('sign_in_page_reported_trouble_it_did_not_see', shown);
+        return;
+      }
+      const earlier = shown.earlier;
+      if (!earlier || Object.entries(page).some(([key, value]) => JSON.stringify(earlier[key]) !== JSON.stringify(value)) ||
+          'title' in earlier || 'page' in earlier || earlier.signInPage?.kind !== 'login') {
+        fail(`first_sighting_not_kept:${name}`, shown);
+      }
+    });
+  }
   // Told to end, the reader removes nothing either.
   await withReader({ env: VIRTUAL, site: SIGN_IN, expected: null }, async ({ browser, attempt, signal }) => {
     signal('SIGTERM');

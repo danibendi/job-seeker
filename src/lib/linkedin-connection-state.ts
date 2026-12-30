@@ -103,12 +103,18 @@ export function signinPageNotShown(checkpoint: unknown) {
   return Boolean(checkpoint && typeof checkpoint === "object" && (checkpoint as Record<string, unknown>).linkedin_signin_page === SIGNIN_PAGE_NOT_SHOWN);
 }
 
+/**
+ * `settling` on a failed sign-in: its worker has said the sign-in failed and
+ * is still writing why (its task is running with a live lease). The card
+ * waits for that reason, checking again, instead of offering a retry that
+ * may be the wrong advice.
+ */
 export type LinkedinCardState =
-  | { kind: "not_connected"; attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean }
+  | { kind: "not_connected"; attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean; settling?: boolean }
   | { kind: "opening"; taskId: string }
   | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date; accountUnconfirmed?: boolean }
   | { kind: "connected"; accountName: string; lastReadAt: Date | null }
-  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean }
+  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean; settling?: boolean }
   | { kind: "window_closed"; closedAt: Date; settling?: boolean; accountUnconfirmed?: boolean };
 
 /** True while the sign-in session's task can still produce or use a link. */
@@ -179,8 +185,11 @@ export function linkedinCardState(input: { row: LinkedinConnectionRow | null; ta
   const attemptFailed = row?.signinOutcome === "failed";
   // The last sign-in failed after its link was shown: it was open, and stopped.
   // Or it failed before, because LinkedIn did not show its sign-in page.
+  // Or no reason is known yet while its worker still holds the task: the reason comes with the task's end.
   const stopped = attemptFailed && Boolean(row?.signinReadyAt) ? { stoppedAfterOpening: true }
-    : attemptFailed && task?.signInPageNotShown && row?.signinTaskId === task.id ? { signInPageNotShown: true } : {};
+    : attemptFailed && task?.signInPageNotShown && row?.signinTaskId === task.id ? { signInPageNotShown: true }
+    : attemptFailed && task && row?.signinTaskId === task.id && task.status === "running"
+      && task.leaseExpiresAt !== null && task.leaseExpiresAt > now ? { settling: true } : {};
   if (row && linkedinReadable(row) && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
   if (row && linkedinSignedOut(row)) return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed, ...stopped };
   if (row?.signinOutcome === "expired" && (row.signinExpiresAt ?? row.signinEndedAt)) {
