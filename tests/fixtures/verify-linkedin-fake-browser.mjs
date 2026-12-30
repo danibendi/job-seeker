@@ -525,12 +525,18 @@ const atInput = (nth, act) => {
   };
 };
 
+// At Page.navigate, report the refusal of the document about to load.
+const refusePage = (browser, status) => browser.answerSeen({
+  url: SEARCH, status, type: 'Document', loaderId: `loader-${browser.loads + 1}`,
+});
+
 // ---- Playing the browser for a reader someone else starts. -------------------
 
 /**
  * Prints `{"endpoint": "ws://..."}`, then answers one instruction a line:
  *   {"do":"set","values":{...}}       change the browser's state (see `site` above)
  *   {"do":"refuse","url":U,"status":N} the browser reports that answer to a request of the page
+ *   {"do":"refusePage","status":N}    the search page itself is refused at Page.navigate
  *   {"do":"address","url":U}          the browser reports that the page went to U
  *   {"do":"hold","methods":[...]}     requests the browser leaves unanswered from now on
  *   {"do":"blind"}                    the page no longer answers a look at it (whose page it is,
@@ -552,6 +558,7 @@ async function serve() {
     if (asked.do === 'set') Object.assign(browser, asked.values);
     else if (asked.do === 'blind') blind = asked.off !== true;
     else if (asked.do === 'refuse') browser.answerSeen({ url: asked.url, status: asked.status });
+    else if (asked.do === 'refusePage') refusePage(browser, asked.status);
     else if (asked.do === 'address') browser.addressChanged(asked.url);
     else if (asked.do === 'hold') for (const method of asked.methods) held.add(method);
     else if (asked.do === 'when') waiting.push({ method: asked.method, left: asked.nth ?? 1, then: asked.then ?? [] });
@@ -1795,6 +1802,54 @@ if (wanted('ending')) {
   };
   const noTrouble = end => end.refused === undefined && end.signInStop === undefined && end.stateUnknown === undefined &&
     end.stopReason === undefined && end._response.refused === 0;
+
+  // A refusal page has no account navigation. That alone says nothing about
+  // the session, but a lost cookie or a check still needs the owner.
+  for (const status of [429, 999]) {
+    for (const change of ['none', 'cookie_gone', 'check']) {
+      await withReader({ env: VIRTUAL, site: { kind: 'translated' }, before: (message, browser) => {
+        if (message.method === 'Page.navigate') refusePage(browser, status);
+      } }, async ({ browser, command, attempt }) => {
+        const found = await command({ op: 'search', url: SEARCH });
+        const asked = browser.since();
+        if (found._response.status !== status || asked.pages !== 1) fail(`page_not_refused_once:${status}`, found._response);
+        refusedUntouched(found, { ...asked, pages: 0 }, `refusal_page_touched:${status}`);
+
+        if (change === 'cookie_gone') browser.cookie = null;
+        if (change === 'check') browser.shown = 'check';
+        const from = browser.requests.length;
+        const sure = await command({ op: 'acknowledge' });
+        if (browser.since(from).beyondLooks) fail(`refusal_page_touched_at_the_end:${status}:${change}`, browser.since(from));
+        if (change !== 'none') {
+          stoppedThere(sure, browser.since(from), `sign_in_stop_after_refused_page_missed:${status}:${change}`);
+          if (sure.refused !== true || sure.lastLook !== 'answered' ||
+              (change === 'cookie_gone' ? sure.kind !== 'signed_out' : sure.auth.challenge !== true)) {
+            fail(`wrong_sign_in_stop_after_refused_page:${status}:${change}`, sure);
+          }
+          return;
+        }
+        const stillRefused = end => end.refused === true && end.stopReason === 'refused' && end.lastLook === 'answered' &&
+          end.signInStop === undefined && end.kind === undefined;
+        if (!stillRefused(sure)) fail(`refused_page_wrong_at_last_question:${status}`, sure);
+        const end = await closing(attempt, `refused_page_close_not_answered:${status}`);
+        if (!stillRefused(end) || end.closed !== true || browser.since(from).input || browser.since(from).pages) {
+          fail(`refused_page_wrong_at_close:${status}`, end);
+        }
+      });
+    }
+  }
+
+  // The page loses its navigation after two server errors between commands.
+  await withReader({ env: VIRTUAL }, async ({ browser, command }) => {
+    wholeList(await command({ op: 'search', url: SEARCH }), 'list_before_errors_and_lost_navigation_not_read');
+    const from = browser.requests.length;
+    for (let n = 0; n < 2; n++) browser.answerSeen(NOT_A_REFUSAL[6]);
+    await quiet(30);
+    browser.shown = 'translated';
+    const sure = await command({ op: 'acknowledge' });
+    if (sure.backoff !== 'errors' || sure.stopReason !== 'source_backoff' || sure.signInStop !== undefined ||
+        sure.lastLook !== 'answered' || browser.since(from).beyondLooks) fail('errors_lost_without_navigation', sure);
+  });
 
   // Nothing happened: the last question says so, and asks the page nothing
   // but one look. Then the tab is closed and the browser no longer lists it.

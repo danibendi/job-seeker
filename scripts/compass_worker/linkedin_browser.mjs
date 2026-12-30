@@ -2339,20 +2339,22 @@ async function troubleResult({ look = true, until = undefined } = {}) {
  * in? Trouble it finds is kept like any other (see stopped). Returns 'none'
  * when there is no page of a reading to look at, 'answered' when the look was
  * answered, and 'unanswered' when it was not: an unanswered look is never
- * "nothing seen". After a refusal, or a page the reader could not make out,
- * it still looks for what is worse and needs the owner: a check, a session
- * cookie that is another one or gone, or another account's name on the page.
+ * "nothing seen". Missing account navigation means a sign-out only when the
+ * reading would otherwise end clear. After a refusal, slow or failing answers
+ * or a page the reader could not make out, it still looks for a check, a
+ * sign-in page, a missing or changed session cookie or another account's name.
  */
 async function lookAtTheEnd(forMs) {
   if (!reading || !pageOpened) return 'none';
   const until = now() + forMs;
+  const stoppedOtherwise = () => readingEvidence.refused > 0 || readingEvidence.unknown || backoff() !== null;
   let missingShell = false;
   for (let tries = 0; tries < LOOK_TRIES && now() < until; tries++) {
     if (readingEvidence.signIn?.rank === 4) return 'answered';
     try {
       const { page, cookie } = await lookOnce(LOOK, until - now());
       if (page && cookie.answered) {
-        if (readingEvidence.signIn || page.shell) return 'answered';
+        if (readingEvidence.signIn || page.shell || stoppedOtherwise()) return 'answered';
         missingShell = true;
       }
     } catch {
@@ -2360,7 +2362,7 @@ async function lookAtTheEnd(forMs) {
     }
     if (now() < until) await sleep(Math.min(lookPauseMs, until - now()));
   }
-  if (missingShell && !readingEvidence.signIn) noteSessionLost(null);
+  if (missingShell && !readingEvidence.signIn && !stoppedOtherwise()) noteSessionLost(null);
   return readingEvidence.signIn ? 'answered' : 'unanswered';
 }
 

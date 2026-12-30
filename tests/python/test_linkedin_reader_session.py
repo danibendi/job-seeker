@@ -847,6 +847,16 @@ class ReaderRulesReachTheAppTest(SessionCase):
         self.assertEqual((left["input"], left["loads"]), (0, 0))
         self.assertEqual(self.record(app.last("complete"))["trouble"], "signed_out")
 
+    def test_a_refused_page_without_navigation_is_not_a_sign_out(self):
+        app, left = self.reading(site={"kind": "translated"}, prepare=lambda chrome: chrome.when(
+            "Page.navigate", {"do": "refusePage", "status": 429}))
+        self.assertEqual(self.told(app), [("fresh", "source_backoff", "refused")])
+        record = self.record(app.last("complete"))
+        self.assertEqual((record["stopReason"], record["trouble"], record["finalCheck"]),
+                         ("source_backoff", "refused", "trouble"))
+        self.assertNotIn("earlierTrouble", record)
+        self.assertEqual((left["input"], left["loads"], left["targets"]), (0, 1, 0))
+
     def test_sign_out_cannot_hide_a_later_check_or_refusal(self):
         for moment in ("last question", "closing", "refusal", "both"):
             with self.subTest(moment=moment), ScriptedChrome() as chrome, test_reader(), AppStandIn(reading_task()) as app:
