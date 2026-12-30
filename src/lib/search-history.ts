@@ -2,6 +2,7 @@ import { isPartialSearchResult } from "./agent-tasks";
 import { isInterruptedTask } from "./assistant-status";
 import { linkedinContinuesLater } from "./linkedin-continuation";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
+import { webSearchComplete, webSearchGapLabel, webSearchMatches, webSearchProgress, webSearchSkipLabel, type WebSearchReport } from "./web-search-report";
 
 /** How many searches Activity → Searches lists at first and adds per "Show more". */
 export const SEARCH_PAGE_SIZE = 20;
@@ -21,12 +22,14 @@ export type SearchRowTask = {
 /** LinkedIn evaluation tasks a search created, counted by outcome. */
 export type EvaluationCounts = { total: number; active: number; succeeded: number };
 
-export type SearchOutcomeKind = "done" | "checking" | "partly" | "failed" | "cancelled" | "running" | "waiting" | "hold";
+export type SearchOutcomeKind = "done" | "checking" | "partly" | "skipped" | "failed" | "cancelled" | "running" | "waiting" | "hold";
 
 export type SearchOutcome = {
   kind: SearchOutcomeKind;
   label: string;
   tone: "good" | "warn" | "bad" | "brand" | "neutral";
+  /** Lines under the label: what the web search found or left, and other results it has room for. */
+  notes: string[];
 };
 
 export const NO_EVALUATIONS: EvaluationCounts = { total: 0, active: 0, succeeded: 0 };
@@ -72,31 +75,67 @@ function runningLabel(startedAt: Date | null | undefined, usualMinutes: number |
   return parts.length ? `Searching · ${parts.join(", ")}` : "Searching";
 }
 
+/** What a finished search's web part adds: its count for the label, and the line under it. */
+function webSearchLines(web: WebSearchReport, stopped: unknown) {
+  const gap = webSearchGapLabel(web);
+  // Every search was done, but the time ran out on something after it.
+  const cut = !gap && stopped === "time_limit" ? ["Time limit reached"] : [];
+  return { progress: webSearchProgress(web), notes: gap ? [gap] : [...cut, webSearchMatches(web)] };
+}
+
+/** Whether a search read anything besides the public web. */
+function readOtherSources(result: SearchRowTask["result"]) {
+  const watchlist = result?.watchlist_coverage as { due?: unknown } | undefined;
+  return Boolean(result?.linkedin_coverage) || (typeof watchlist?.due === "number" && watchlist.due > 0);
+}
+
+function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web: WebSearchReport | null): SearchOutcome {
+  const lines = web && !web.skipped ? webSearchLines(web, task.result?.stopped) : null;
+  const skipped = web?.skipped ? webSearchSkipLabel(web.skipped) : null;
+  const skippedNotes = skipped ? [`Web search skipped: ${skipped.toLowerCase()}`] : [];
+  if (evaluations.active > 0) {
+    return {
+      kind: "checking", tone: "brand", label: `Checking roles · ${evaluations.total - evaluations.active} of ${evaluations.total}`,
+      notes: lines ? [`${lines.progress} done`, ...lines.notes] : skippedNotes,
+    };
+  }
+  // Some checks can fail or be cancelled: say how many of the roles were actually checked.
+  const roles = evaluations.succeeded < evaluations.total ? `${evaluations.succeeded} of ${evaluations.total} roles checked`
+    : evaluations.succeeded > 0 ? rolesChecked(evaluations.succeeded) : null;
+  if (isPartialSearchResult(task.result)) {
+    const continues = linkedinContinuesLater(task.result);
+    if (lines) return { kind: "partly", tone: "warn", label: `Partly done · ${lines.progress}`, notes: [...lines.notes, ...(continues ? ["LinkedIn continues next search"] : [])] };
+    return { kind: "partly", tone: "warn", label: continues ? "Partly done · continues next search" : "Partly done", notes: skippedNotes };
+  }
+  if (lines) return { kind: "done", tone: "good", label: `Done · ${lines.progress}`, notes: [...lines.notes, ...(roles ? [roles] : [])] };
+  if (skipped && !readOtherSources(task.result)) return { kind: "skipped", tone: "warn", label: "Web search skipped", notes: [skipped] };
+  return { kind: "done", tone: "good", label: roles ? `Done · ${roles}` : "Done", notes: skippedNotes };
+}
+
+/** A search that ended early: how far its web part got, or that nobody can tell. */
+function endedSearch(kind: "failed" | "cancelled", label: string, web: WebSearchReport | null): SearchOutcome {
+  const tone = kind === "failed" ? "bad" as const : "neutral" as const;
+  if (!web) return { kind, tone, label, notes: [] };
+  if (web.skipped) return { kind, tone, label, notes: [`Web search skipped: ${webSearchSkipLabel(web.skipped).toLowerCase()}`] };
+  if (!web.known) return { kind, tone, label, notes: ["Web search progress unknown"] };
+  return { kind, tone, label: `${label} · ${webSearchProgress(web)}`, notes: webSearchComplete(web) || web.vacancies.new ? [webSearchMatches(web)] : [] };
+}
+
 /**
  * One search in the job seeker's words: no worker names, attempts or log text.
  * `waitReason` is what a queued search waits for (for example "Orbit is paused",
  * see taskWaitReason). "Checking roles · 6 of 14" counts finished
- * checks, failed ones included, as progress.
+ * checks, failed ones included, as progress. `web` is the report of a search
+ * that planned its web searches; others are described as before.
  */
-export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date(), usualMinutes: number | null = null): SearchOutcome {
-  if (task.status === "succeeded") {
-    if (evaluations.active > 0) {
-      return { kind: "checking", tone: "brand", label: `Checking roles · ${evaluations.total - evaluations.active} of ${evaluations.total}` };
-    }
-    if (isPartialSearchResult(task.result)) {
-      const continues = linkedinContinuesLater(task.result);
-      return { kind: "partly", tone: "warn", label: continues ? "Partly done · continues next search" : "Partly done" };
-    }
-    // Some checks failed or were cancelled: say how many of the roles were actually checked.
-    if (evaluations.succeeded < evaluations.total) return { kind: "done", tone: "good", label: `Done · ${evaluations.succeeded} of ${evaluations.total} roles checked` };
-    return { kind: "done", tone: "good", label: evaluations.succeeded > 0 ? `Done · ${rolesChecked(evaluations.succeeded)}` : "Done" };
-  }
-  if (task.status === "failed") return { kind: "failed", tone: "bad", label: "Didn’t finish" };
-  if (task.status === "cancelled") return { kind: "cancelled", tone: "neutral", label: "Cancelled" };
-  if (task.status === "waiting_for_user") return { kind: "hold", tone: "warn", label: "On hold" };
-  if (task.status === "running" && !isInterruptedTask(task, now)) return { kind: "running", tone: "brand", label: runningLabel(task.startedAt, usualMinutes, now) };
+export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date(), usualMinutes: number | null = null, web: WebSearchReport | null = null): SearchOutcome {
+  if (task.status === "succeeded") return finishedSearch(task, evaluations, web);
+  if (task.status === "failed") return endedSearch("failed", "Didn’t finish", web);
+  if (task.status === "cancelled") return endedSearch("cancelled", "Cancelled", web);
+  if (task.status === "waiting_for_user") return { kind: "hold", tone: "warn", label: "On hold", notes: [] };
+  if (task.status === "running" && !isInterruptedTask(task, now)) return { kind: "running", tone: "brand", label: runningLabel(task.startedAt, usualMinutes, now), notes: [] };
   // Queued, or running on a worker that stopped: it starts again when a worker can take it.
-  return { kind: "waiting", tone: "neutral", label: waitReason ? `Waiting · ${waitReason}` : "Waiting" };
+  return { kind: "waiting", tone: "neutral", label: waitReason ? `Waiting · ${waitReason}` : "Waiting", notes: [] };
 }
 
 const DAY_MS = 86_400_000;
@@ -117,4 +156,13 @@ export function formatSearchWhen(date: Date, now: Date, timeZone: string) {
   const sameYear = target.date.slice(0, 4) === today.date.slice(0, 4);
   const day = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) }).format(date).replaceAll(",", "");
   return `${day} ${time}`;
+}
+
+/** When the search before was, for "missed …", in the owner's time zone: only today's row can say "yesterday". */
+export function missedWhen(previousRunAt: string | null, runAt: Date, now: Date, timeZone: string) {
+  if (!previousRunAt) return "last time";
+  const tz = isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
+  const day = (date: Date) => dayNumber(zonedDateParts(date, tz).date);
+  if (day(runAt) - day(new Date(previousRunAt)) !== 1) return "last time";
+  return day(now) === day(runAt) ? "yesterday" : "the day before";
 }

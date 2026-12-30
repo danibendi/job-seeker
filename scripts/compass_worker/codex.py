@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import selectors
@@ -25,6 +26,7 @@ from .model_view import (
 )
 from .runner import AdapterResult, TaskControl
 
+LOGGER = logging.getLogger("compass_worker")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _RESOURCES = Path(__file__).with_name("resources")
 DEFAULT_SCHEMA = _RESOURCES / "task-result.schema.json"
@@ -34,6 +36,13 @@ _MAX_EVENT_LINE_BYTES = 1_000_000
 _MAX_STDERR_TAIL_BYTES = 32_000
 _PROCESS_TERMINATE_GRACE_SECONDS = 5.0
 _VERSION_PROBE_SECONDS = 10.0
+# One report to the app: bounded lists of what the CLI said it searched and opened.
+_MAX_QUERY_CHARS = 2_000
+_MAX_PAGE_CHARS = 2_000
+_WEB_REPORT_ITEMS = 40
+_WEB_REPORT_TRIES = 3
+_WEB_REPORT_RETRY_SECONDS = 1.0
+_WEB_REPORT_PAUSE_SECONDS = 5.0
 _RESULT_KEYS = {"status", "summary", "details", "artifacts", "checkpoint", "retryable"}
 _ARTIFACT_KEYS = {"kind", "id", "url", "label"}
 TASK_KINDS = ("search", "question", "linkedin_evaluate", "cv_tailor", "search_review")
@@ -200,6 +209,13 @@ class _EventLog:
         self.tool_calls: Counter[str] = Counter()
         self.tool_failures = 0
         self.errors: deque[str] = deque(maxlen=8)
+        # What the CLI said about its web use, for the app's web search report.
+        # Never logged and never part of the run record.
+        self.searches: list[str] = []
+        self.pages: list[str] = []
+        self.failed_web_calls = 0
+        # Finished web calls in a form this worker does not know.
+        self.unknown_web_calls = 0
 
     def feed(self, chunk: bytes) -> None:
         data = self._pending + chunk
@@ -253,8 +269,118 @@ class _EventLog:
                     self.tool_failures += 1
             elif item_type == "web_search":
                 self.tool_calls["web_search"] += 1
+                self._web_call(item)
             elif isinstance(item_type, str) and item_type not in {"agent_message", "reasoning", "error", "todo_list"}:
                 self.tool_calls[item_type[:60]] += 1
+
+
+    def _web_call(self, item: Mapping[str, Any]) -> None:
+        """Read one finished web call: a search, a page opened, or neither.
+
+        Seen in Codex 0.171.0 and 0.177.3. One call can hold several searches,
+        each counted. A call that failed says only ``other``.
+        """
+        action = item.get("action")
+        kind = action.get("type") if isinstance(action, dict) else None
+        if kind == "search":
+            queries = action.get("queries")
+            if not isinstance(queries, list):
+                queries = [action.get("query")]
+            found = [query[:_MAX_QUERY_CHARS] for query in queries if isinstance(query, str) and query.strip()]
+            if item.get("error") or item.get("status") == "failed":
+                self.failed_web_calls += 1
+            elif found:
+                self.searches.extend(found)
+            else:
+                self.unknown_web_calls += 1
+        elif kind == "open_page":
+            url = action.get("url")
+            if isinstance(url, str) and url.strip():
+                self.pages.append(url[:_MAX_PAGE_CHARS])
+        elif kind == "other":
+            self.failed_web_calls += 1
+        elif kind != "find_in_page":
+            self.unknown_web_calls += 1
+
+    @property
+    def web_unreadable(self) -> bool:
+        """The CLI used the web without once saying what it searched for or opened."""
+        return bool(self.unknown_web_calls and not self.searches and not self.pages)
+
+
+class _WebPlan:
+    """The app's web search plan for one run, seen from the worker.
+
+    The app decides which role and place pairs count as checked, and needs to
+    know which live searches really happened. The assistant cannot vouch for
+    that itself, so this worker reports what the CLI said it did.
+    """
+
+    def __init__(self, control: TaskControl, events: _EventLog, searches_left: int) -> None:
+        self._control = control
+        self._events = events
+        self._searches_left = searches_left
+        self._searches_sent = 0
+        self._pages_sent = 0
+        self._failed_sent = 0
+        self._next_try = 0.0
+
+    @property
+    def over_limit(self) -> bool:
+        """More live searches than this search had left. Seen only once a call has finished."""
+        return len(self._events.searches) > self._searches_left
+
+    def _pending(self) -> bool:
+        return (
+            len(self._events.searches) > self._searches_sent
+            or len(self._events.pages) > self._pages_sent
+            or self._events.failed_web_calls > self._failed_sent
+        )
+
+    def _send(self, event: str, **extra: Any) -> bool:
+        first = self._searches_sent
+        searches = self._events.searches[first:first + _WEB_REPORT_ITEMS]
+        pages = self._events.pages[self._pages_sent:self._pages_sent + _WEB_REPORT_ITEMS]
+        failed = self._events.failed_web_calls
+        reply = self._control.web_search({  # type: ignore[attr-defined]
+            "event": event,
+            "searches": [{"n": first + index + 1, "query": query} for index, query in enumerate(searches)],
+            "pages": pages,
+            "failed_calls": failed,
+            **extra,
+        })
+        if reply is None:
+            return False
+        self._searches_sent += len(searches)
+        self._pages_sent += len(pages)
+        self._failed_sent = failed
+        return True
+
+    def _report_all(self) -> bool:
+        while self._pending():
+            if not self._send("progress"):
+                return False
+        return True
+
+    def report(self) -> None:
+        """Send what is new. What does not arrive is kept and sent again after a pause."""
+        if time.monotonic() >= self._next_try and not self._report_all():
+            self._next_try = time.monotonic() + _WEB_REPORT_PAUSE_SECONDS
+
+    def finish(self, stopped: str | None = None) -> None:
+        """The last report, before the task's own terminal write."""
+        extra: dict[str, Any] = {}
+        if stopped:
+            extra["stopped"] = stopped
+        if self._events.web_unreadable:
+            extra["unreadable"] = True
+        for attempt in range(_WEB_REPORT_TRIES):
+            if self._report_all() and (not extra or self._send("stop", **extra)):
+                return
+            if self._control.cancelled or attempt == _WEB_REPORT_TRIES - 1:
+                break
+            time.sleep(_WEB_REPORT_RETRY_SECONDS)
+        LOGGER.warning("The app did not receive the last report of this search's web use; those searches will show as unfinished")
 
 
 class CodexAdapter:
@@ -728,6 +854,51 @@ class CodexAdapter:
             result.checkpoint = {**(result.checkpoint or {}), "worker_run": record}
         return result
 
+    @staticmethod
+    def _budget(task: Mapping[str, Any], name: str) -> int | None:
+        payload = task.get("payload")
+        budgets = payload.get("budgets") if isinstance(payload, dict) else None
+        value = budgets.get(name) if isinstance(budgets, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    def _start_web_plan(self, claim: TaskClaim, control: TaskControl, time_limit: float) -> dict[str, Any] | None:
+        """Have the app plan this search's web part, or None when it has no plan to follow."""
+        if claim.task.get("kind") != "search" or "public" not in self._sources(claim.task):
+            return None
+        report = getattr(control, "web_search", None)
+        if report is None:
+            return None
+        start = {"event": "start", "time_limit_seconds": int(time_limit)}
+        for name, budget in (("max_searches", "maxPages"), ("max_postings", "maxDetailFetches")):
+            value = self._budget(claim.task, budget)
+            if value is not None:
+                start[name] = min(value, 1_000 if name == "max_searches" else 10_000)
+        for attempt in range(_WEB_REPORT_TRIES):
+            reply = report(start)
+            if reply is not None:
+                if reply.get("state") == "unsupported":
+                    LOGGER.warning("The app does not plan web searches; upgrade the app first")
+                return reply if reply.get("state") in {"planned", "skipped"} else None
+            if control.cancelled:
+                break
+            if attempt < _WEB_REPORT_TRIES - 1:
+                time.sleep(_WEB_REPORT_RETRY_SECONDS)
+        return {"state": "unavailable"}
+
+    def skip_web_search(self, claim: TaskClaim, control: TaskControl) -> None:
+        """Record a web part that never began because the time ran out before it."""
+        reply = self._start_web_plan(claim, control, 0)
+        if reply and reply.get("state") == "planned":
+            control.web_search({"event": "stop", "stopped": "time_limit"})  # type: ignore[attr-defined]
+
+    def _check_web_reporting(self, events: _EventLog) -> None:
+        if events.web_unreadable:
+            LOGGER.warning(
+                "Codex %s used the web without saying what it searched for, so the app cannot confirm any web search. "
+                "Use a Codex version this worker supports (docs/agents.md)",
+                self.cli_version or "(unknown version)",
+            )
+
     def run(self, claim: TaskClaim, control: TaskControl) -> AdapterResult:
         try:
             self._validate_result_schema()
@@ -736,6 +907,51 @@ class CodexAdapter:
         timeout = self._task_timeout(claim.task)
         started = time.monotonic()
         events = _EventLog()
+        reply = self._start_web_plan(claim, control, timeout)
+        if reply is None:
+            return self._run_cli(claim, control, timeout, started, events, None)
+        if reply["state"] == "unavailable":
+            return AdapterResult(
+                status="failed",
+                summary=control.reason or "The app could not prepare this search's web searches.",
+                retryable=not control.cancelled,
+            )
+        if reply["state"] == "skipped" and "watchlist" not in self._sources(claim.task):
+            # Nothing to search for and no other source: no assistant is started.
+            return AdapterResult(status="succeeded", summary=str(reply.get("message") or "Web search skipped."))
+        if reply["state"] == "skipped":
+            return self._run_cli(claim, control, timeout, started, events, None)
+        left = reply.get("searches_left")
+        plan = _WebPlan(control, events, left if isinstance(left, int) and not isinstance(left, bool) else 0)
+        result = self._run_cli(claim, control, timeout, started, events, plan)
+        self._check_web_reporting(events)
+        return result
+
+    def _stopped_at_limit(self, limit: str, plan: _WebPlan) -> AdapterResult:
+        """A search cut short keeps what it saved and ends as partly done, not as a failure to repeat."""
+        plan.finish(stopped=limit)
+        if limit == "search_limit":
+            # Whether anything is left over is the app's to say: every planned search may be done.
+            return AdapterResult(
+                status="succeeded",
+                summary="The search used all the web searches it is allowed. Everything saved until then is kept.",
+                result={"stopped": limit},
+            )
+        return AdapterResult(
+            status="succeeded",
+            summary="The search reached its time limit before it finished. Everything saved until then is kept.",
+            result={"status": "partial", "stopped": limit},
+        )
+
+    def _run_cli(
+        self,
+        claim: TaskClaim,
+        control: TaskControl,
+        timeout: float,
+        started: float,
+        events: _EventLog,
+        plan: _WebPlan | None,
+    ) -> AdapterResult:
         with tempfile.TemporaryDirectory(prefix="compass-codex-") as directory:
             temp_dir = Path(directory)
             output_path = temp_dir / "result.json"
@@ -795,12 +1011,14 @@ class CodexAdapter:
                         selector.register(stream, selectors.EVENT_READ)
                     open_streams = 2
                     stop_reason: str | None = None
+                    limit: str | None = None
                     while True:
                         if control.cancelled:
                             stop_reason = control.reason or "Task was cancelled"
                             break
                         if time.monotonic() - started >= timeout:
                             stop_reason = f"Codex task exceeded its {int(timeout)} second time limit"
+                            limit = "time_limit"
                             break
                         if open_streams:
                             ready = selector.select(timeout=0.05)
@@ -828,6 +1046,11 @@ class CodexAdapter:
                                 )
                                 break
                             events.feed(chunk)
+                        if plan is not None:
+                            plan.report()
+                            if stop_reason is None and plan.over_limit:
+                                stop_reason = "Codex ran more web searches than this search allows"
+                                limit = "search_limit"
                         if stop_reason is not None:
                             break
                         # A descendant may keep the pipes open after the CLI
@@ -838,9 +1061,15 @@ class CodexAdapter:
                     if stop_reason is not None:
                         category = (
                             None if control.cancelled
-                            else "timeout" if stop_reason.endswith("time limit")
-                            else "output_limit"
+                            else "timeout" if limit == "time_limit"
+                            else limit or "output_limit"
                         )
+                        if plan is not None and limit is not None and not control.cancelled:
+                            # The CLI is ended first, so nothing it still does goes unreported.
+                            self._terminate_group(process)
+                            return self._finish(self._stopped_at_limit(limit, plan), claim.task, events, started, category)
+                        if plan is not None:
+                            plan.finish()
                         return self._finish(
                             AdapterResult(
                                 status="failed",
@@ -861,6 +1090,8 @@ class CodexAdapter:
                         if pipe is not None:
                             pipe.close()
                 events.finish()
+                if plan is not None:
+                    plan.finish()
             if return_code != 0:
                 category = classify_codex_failure(
                     list(events.errors), stderr_tail.decode("utf-8", "replace")

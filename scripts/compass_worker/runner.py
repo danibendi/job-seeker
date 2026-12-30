@@ -62,6 +62,8 @@ class TaskControl(Protocol):
         message: str | None = None,
     ) -> bool: ...
 
+    def web_search(self, update: dict[str, Any]) -> dict[str, Any] | None: ...
+
 
 class TaskAdapter(Protocol):
     def run(self, claim: TaskClaim, control: TaskControl) -> AdapterResult: ...
@@ -170,6 +172,24 @@ class LeaseKeeper:
             if not error.retryable:
                 self._cancel(f"progress rejected: {error}")
             return False
+
+    def web_search(self, update: dict[str, Any]) -> dict[str, Any] | None:
+        """Report this search's web use to the app; None when it could not be delivered.
+
+        A reply of ``{"state": "unsupported"}`` means an app from before web
+        search plans, which the search then runs without. A refusal means the
+        attempt lost its authority, as for progress.
+        """
+        if self.cancelled:
+            return None
+        try:
+            return self.client.web_search(self.claim.id, self.claim.claim_token, update)
+        except ApiError as error:
+            if error.status == 404:
+                return {"state": "unsupported"}
+            if error.status in {401, 403, 409, 410}:
+                self._cancel(f"web search report rejected: {error}")
+            return None
 
     def _cancel(self, reason: str) -> None:
         with self._state_lock:

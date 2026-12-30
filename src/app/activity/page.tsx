@@ -12,6 +12,7 @@ import { ResumeAssistant } from "@/components/resume-assistant";
 import { PlaceText } from "@/components/place-text";
 import { SearchNowAppBar } from "@/components/search-now";
 import { SubmitButton } from "@/components/submit-button";
+import { WebSearchReportBody } from "@/components/web-search-report";
 import { retryRequest } from "@/lib/actions";
 import { requestResponse } from "@/lib/agent-tasks";
 import { getActivityData } from "@/lib/data";
@@ -19,7 +20,7 @@ import { formatShortDate, formatTime, humanize, roleName } from "@/lib/format";
 import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 import { cancelledByOwner } from "@/lib/owner-cancel";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, missedWhen, ownerSearchInProgress, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -48,6 +49,7 @@ const OUTCOME_ICONS: Record<SearchOutcomeKind, typeof Clock3> = {
   checking: LoaderCircle,
   running: LoaderCircle,
   partly: AlertTriangle,
+  skipped: AlertTriangle,
   failed: AlertTriangle,
   cancelled: Ban,
   waiting: Clock3,
@@ -63,7 +65,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
   const usualMinutes = usualSearchMinutes(data.searches);
-  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes) }));
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes, search.webSearch) }));
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;
@@ -108,11 +110,15 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
         // What the search read on LinkedIn, or why it left LinkedIn out, in the app's own words.
         const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search, timeZone)].filter((note): note is string => Boolean(note));
-        const answer = search.status === "succeeded" && search.result ? requestResponse(search.result) : null;
-        return <div className="run-row srow" key={search.id} style={answer || search.failure ? { alignItems: "start" } : undefined} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
+        // A search with nothing to search for has no answer beyond the reason in its row.
+        const answer = search.status === "succeeded" && search.outcome.kind !== "skipped" && search.result ? requestResponse(search.result) : null;
+        // A search that ended with a plan for its web searches says what they covered.
+        const web = ["succeeded", "failed", "cancelled"].includes(search.status) && search.webSearch && !search.webSearch.skipped ? search.webSearch : null;
+        return <div className={`run-row srow${web ? " with-report" : answer || search.failure ? " with-answer" : ""}`} key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
-          <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user", "cancelled"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta">{search.outcome.label}</span>{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
+          <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user", "cancelled"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta outcome">{search.outcome.label}</span>{search.outcome.notes.map((note) => <span className="meta" key={note}>{note}</span>)}{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
             {search.failure && <p className="error tiny"><PlaceText text={search.failure} /></p>}
+            {web && <Disclosure quiet title={<span className="small">Web search</span>}><WebSearchReportBody report={web} missedWhen={missedWhen(web.previousRunAt, search.startedAt ?? search.createdAt, now, timeZone)} assistantLabel={assistantStatus.assistantLabel} /></Disclosure>}
             {answer && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={answer} /></Disclosure>}
           </div>
         </div>;

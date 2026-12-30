@@ -37,7 +37,7 @@
 }
 
 * { box-sizing: border-box; }
-html { background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--appbar-measured, var(--appbar-h)) + 12px); }
+html { background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--appbar-measured, var(--appbar-h)) + 12px); scroll-padding-bottom: calc(var(--tabbar-h) + 12px); }
 body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 14.5px; line-height: 1.5; font-feature-settings: "ss01", "cv11"; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -510,6 +510,23 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 :is(.row, .run-row):has(.row-link) :is(a:not(.row-link), button, summary) { position: relative; z-index: 1; }
 .srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+/* A row with a report or an answer to open; the line that says how the search ended leads (DEV-285). */
+.srow { overflow-wrap: anywhere; }
+.srow.with-report, .srow.with-answer { align-items: start; }
+.srow.with-report .meta { color: var(--ink-2); }
+.srow.with-report .meta.outcome { font-weight: 600; }
+.srow .disclosure { overflow: visible; }
+.srow .disclosure + .disclosure { margin: 0; }
+.srow .disclosure summary:focus-visible { outline-offset: 0; outline-color: var(--brand); }
+.srow .disclosure summary:hover .small { color: var(--brand); }
+.web-report { color: var(--ink-2); max-width: 56ch; gap: 12px; font-size: 13px; }
+.web-report .ck-h { color: var(--ink); font-weight: 700; line-height: 1.45; }
+.web-report .pairs, .web-report .outcomes { padding: 0; margin: 3px 0 0; list-style: none; display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.web-report .pairs li, .web-report .outcomes > div { display: flex; flex-wrap: wrap; gap: 0 10px; justify-content: space-between; }
+.web-report dd { margin: 0; font-weight: 650; color: var(--ink); }
+.web-report .counts { border-top: 1px solid var(--line); padding-top: 10px; }
+.web-report .note { font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
+.web-report .follow { margin-top: 4px; }
 .show-more { margin-top: 12px; }
 #more-searches { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
 /* The card a task link points to (hash-scroll.tsx). */

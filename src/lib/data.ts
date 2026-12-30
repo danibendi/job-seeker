@@ -51,6 +51,8 @@ import { APPLY_PROMPT_STATUSES } from "@/lib/review";
 import { getWorkspace } from "@/lib/workspace";
 import { DEFAULT_WORKSPACE, WORKSPACE_ID } from "@/lib/workspace-values";
 import { roleName } from "@/lib/format";
+import type { WebSearchReport } from "@/lib/web-search-report";
+import { getWebSearchReports } from "@/lib/web-search-store";
 import { workerRegistry } from "@/lib/worker-auth";
 import { supportedExecutor } from "@/lib/executor-options";
 import { executorsWithOfflineUnpausedSibling, heldExecutors } from "@/lib/worker-pauses";
@@ -528,6 +530,8 @@ export type SearchHistoryRow = {
   /** What that reason needs to be put in words: when a rest ends and why, or how long the gap is. */
   linkedinSkippedDetail: Record<string, unknown> | null;
   evaluations: { total: number; active: number; succeeded: number };
+  /** What its web searches covered, once it ended; null for a search that planned none. */
+  webSearch: WebSearchReport | null;
   /** What this search waits for while it is queued, else null. */
   waitReason: string | null;
   /** Why this search did not finish, if it failed. */
@@ -562,6 +566,7 @@ export async function getActivityData(searchLimit: number) {
           .from(agentTasks).where(and(eq(agentTasks.kind, "linkedin_evaluate"), inArray(agentTasks.parentTaskId, shownIds)))
           .groupBy(agentTasks.parentTaskId, agentTasks.status)
         : [];
+      const webSearches = await getWebSearchReports(tx, shownIds);
       const requestRows = await tx.select({ request: requests, job: { id: jobs.id, title: jobs.title }, company: { name: companies.name } }).from(requests).leftJoin(jobs, eq(requests.jobId, jobs.id)).leftJoin(companies, eq(jobs.companyId, companies.id)).orderBy(desc(requests.createdAt)).limit(40);
       const runningTasks = await tx.select({
         id: agentTasks.id,
@@ -594,7 +599,7 @@ export async function getActivityData(searchLimit: number) {
         workerPauses,
         workerContacts,
       });
-      return { searchRows, shown, evaluationRows, requestRows, requestTasks, runningTasks, workerPauses, workerContacts, queuedTasks, assistantStatus };
+      return { searchRows, shown, evaluationRows, webSearches, requestRows, requestTasks, runningTasks, workerPauses, workerContacts, queuedTasks, assistantStatus };
     }, { isolationLevel: "repeatable read", accessMode: "read only" }),
   ]);
   const evaluations = new Map<string, SearchHistoryRow["evaluations"]>();
@@ -617,7 +622,7 @@ export async function getActivityData(searchLimit: number) {
     /** The unfinished task of each request, where it can be cancelled. */
     requestTaskIds: Object.fromEntries(snapshot.requestTasks.flatMap((task) => task.requestId ? [[task.requestId, task.id]] : [])) as Record<string, string>,
     interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
-    searches: snapshot.shown.map(({ lastError, ...row }): SearchHistoryRow => ({ ...row, failure: row.status === "failed" ? lastError : null, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
+    searches: snapshot.shown.map(({ lastError, ...row }): SearchHistoryRow => ({ ...row, failure: row.status === "failed" ? lastError : null, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, webSearch: snapshot.webSearches.get(row.id) ?? null, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
     hasMoreSearches: snapshot.searchRows.length > searchLimit,
     timeZone,
     assistantStatus: snapshot.assistantStatus,

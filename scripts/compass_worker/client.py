@@ -264,6 +264,16 @@ class CompassClient:
             timeout_seconds=max(self.timeout_seconds, 60.0),
         )
 
+    def web_search(self, task_id: str, claim_token: str, update: dict[str, Any]) -> dict[str, Any]:
+        """Start this search's web plan in the app, or report the live searches the worker saw."""
+        return self._request(
+            "POST",
+            f"/api/worker/tasks/{quote(task_id, safe='')}/web-search",
+            {"claim_token": claim_token, "web_search": update},
+            # Sent while the assistant runs: a slow app must not hold up its supervision.
+            timeout_seconds=min(self.timeout_seconds, 10.0),
+        )
+
     def complete(self, task_id: str, claim_token: str, result: dict[str, Any]) -> dict[str, Any]:
         return self._request(
             "POST",

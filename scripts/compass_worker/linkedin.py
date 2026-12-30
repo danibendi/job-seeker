@@ -1458,6 +1458,7 @@ class SearchRoutingAdapter:
                 cleanup_confirmed=collection.cleanup_confirmed,
             )
 
+        staged_claim = dataclasses.replace(claim, task=task)
         signed_out = self._stopped_for_sign_in(collection, control)
         # Watchlist screening reads no result pages, so only time can rule it out;
         # page and detail allowances gate public discovery alone.
@@ -1465,6 +1466,9 @@ class SearchRoutingAdapter:
             "watchlist" not in sources
             and (remaining["maxPages"] < 1 or remaining["maxDetailFetches"] < 1)
         ):
+            skip_web_search = getattr(self.hermes, "skip_web_search", None)
+            if skip_web_search is not None:
+                skip_web_search(staged_claim, control)
             return AdapterResult(
                 # A sign-out alone is the owner's to fix in Settings; it does not hold the search.
                 status="succeeded" if signed_out or not partial else collection.status,
@@ -1485,7 +1489,6 @@ class SearchRoutingAdapter:
                 },
             )
 
-        staged_claim = dataclasses.replace(claim, task=task)
         semantic = self.hermes.run(staged_claim, control)
         public_result = dict(semantic.result)
         public_summary = semantic.summary

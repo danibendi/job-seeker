@@ -14,6 +14,7 @@ import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
 import { linkedinContinuesLater } from "@/lib/linkedin-continuation";
 import { dailyCoverageName, firstPassCoverageName, linkedinReadLabel, linkedinReadingLine, linkedinSkippedNote, type LinkedinReadingSummary } from "@/lib/linkedin-search-labels";
 import { ownerCancelNote } from "@/lib/owner-cancel";
+import { webSearchSkipLabel, type WebSearchGapReason, type WebSearchSkip } from "@/lib/web-search-report";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -41,6 +42,26 @@ function coverageSummary(task: AgentTaskRecord) {
   if (coverage.phase === "bootstrap_30d") return [trackCoverage(firstPassCoverageName(coverage.backfill), coverage.backfill), trackCoverage("New roles", coverage.fresh)].filter((line): line is string => Boolean(line));
   if (coverage.phase === "daily_1d") return [trackCoverage(dailyCoverageName(coverage.fresh), coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
+}
+
+const WEB_GAP_NAMES: Record<WebSearchGapReason, string> = {
+  time_limit: "time limit reached", search_limit: "search limit reached", vacancy_limit: "vacancy limit reached", posting_limit: "posting limit reached",
+  blocked: "some were blocked", unconfirmed: "some could not be confirmed", unreported: "none could be confirmed", stopped_early: "the assistant stopped early",
+};
+
+/** What a search's planned web searches came to, for the operator; empty when it had none. */
+function webSearchLines(task: AgentTaskRecord): string[] {
+  const coverage = record(task.result?.web_search_coverage);
+  if (!coverage) return [];
+  if (typeof coverage.skipped_reason === "string") return [`Web search skipped: ${webSearchSkipLabel(coverage.skipped_reason as WebSearchSkip).toLowerCase()}.`];
+  const reason = typeof coverage.reason === "string" ? WEB_GAP_NAMES[coverage.reason as WebSearchGapReason] : null;
+  const live = nonnegativeInteger(coverage.live_searches);
+  const lines = [`Web searches: ${nonnegativeInteger(coverage.checked)}/${nonnegativeInteger(coverage.planned)} checked · ${live} live ${live === 1 ? "search" : "searches"} seen${reason ? ` · ${reason}` : ""}`];
+  if (coverage.reason === "unreported") {
+    const version = record(task.result?.worker_run)?.codex_cli_version;
+    lines.push(`Codex${typeof version === "string" ? ` ${version}` : ""} did not report what it searched for, so this is not a sign of a bad search. Use a Codex version the worker supports; docs/agents.md lists them.`);
+  }
+  return lines;
 }
 
 function taskTitle(kind: string) {
@@ -142,6 +163,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const skippedLabel = cancelledForIt ? null : skippedNote;
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
+    const webLines = task.kind === "search" ? webSearchLines(task) : [];
     const runSummary = workerRunSummary(task);
     // The person's own choice is not a failure (DEV-263).
     const ownerCancel = ownerCancelNote(task);
@@ -162,7 +184,8 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       {message && <p className="small">{message}</p>}
       {ownerCancel ? <p className="small muted">{ownerCancel}</p> : task.lastError && <p className="error small"><PlaceText text={task.lastError} /></p>}
       {children.length > 0 && <div className="small">{evaluationsPending(children.filter((child) => ["queued", "running", "waiting_for_user"].includes(child.status)).length)} · {children.filter((child) => child.status === "succeeded").length} complete · {children.filter((child) => ["failed", "cancelled"].includes(child.status)).length} failed or cancelled</div>}
-      {partial && <div className="notice warn small"><strong>{hasIncompleteLinkedinCoverage(task) ? "LinkedIn coverage is incomplete." : "Search coverage is incomplete."}</strong>{coverage.map((line) => <div key={line}>{line}</div>)}</div>}
+      {partial && <div className="notice warn small"><strong>{hasIncompleteLinkedinCoverage(task) ? "LinkedIn coverage is incomplete." : "Search coverage is incomplete."}</strong>{[...coverage, ...webLines].map((line) => <div key={line}>{line}</div>)}</div>}
+      {!partial && webLines.map((line) => <p className="small" key={line}>{line}</p>)}
       {summary && <Markdown className="reader small" content={summary} />}
       {task.parentTaskId && <Link className="small link" href={`/operator#task-${task.parentTaskId}`}>Parent search</Link>}
       <details><summary className="small muted">Run details</summary><div className="small muted" style={{ overflowWrap: "anywhere" }}>Task {task.id}{task.claimedBy && <><br />Worker {task.claimedBy}</>}{task.leaseExpiresAt && task.status === "running" && !interrupted && <><br />Lease until {formatTime(task.leaseExpiresAt, timeZone)}</>}{task.externalRef && <><br />External run {task.externalRef}</>}{runSummary && <><br />{runSummary}</>}</div></details>

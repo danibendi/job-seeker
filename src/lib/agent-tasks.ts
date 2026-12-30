@@ -64,6 +64,7 @@ import {
 } from "@/lib/notifications";
 import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
+import { finishWebSearchForTask } from "@/lib/web-search-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -484,6 +485,7 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
     if (failed) await finishWatchlistForTask(tx, task, now);
+    if (failed) await finishWebSearchForTask(tx, task, now);
     if (failed && !(await outcomeSaved(tx, task.requestId))) await queueFailedTaskNotification(tx, task, "The worker stopped responding before it finished.");
     await endSigninForTask(tx, task, "failed", now);
   }
@@ -915,9 +917,7 @@ export function requestResponse(result: AgentTaskResult) {
 
 export function isPartialSearchResult(result: AgentTaskResult | null | undefined) {
   if (!result) return false;
-  const coverage = result.linkedin_coverage;
-  return result.status === "partial"
-    || Boolean(coverage && typeof coverage === "object" && !Array.isArray(coverage) && (coverage as Record<string, unknown>).complete === false);
+  return result.status === "partial" || [result.linkedin_coverage, result.web_search_coverage].some((coverage) => jsonRecord(coverage).complete === false);
 }
 
 export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, result: AgentTaskResult, now = new Date(), tx?: AgentTaskTransaction) {
@@ -946,6 +946,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_continuation") ? { linkedin_continuation: existing.result.linkedin_continuation } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "watchlist_coverage") ? { watchlist_coverage: existing.result.watchlist_coverage } : {}),
+            ...(existing.result && Object.hasOwn(existing.result, "web_search_coverage") ? { web_search_coverage: existing.result.web_search_coverage } : {}),
           }
         : existing.kind === "cv_tailor" ? { ...result, cv_tailoring: existing.result?.cv_tailoring } : result;
       if (existing.resultHash !== stableJsonHash(replayResult)) throw new Error("Task was already completed with a different result");
@@ -1005,7 +1006,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       ]);
       // The app, not the worker, says which Watchlist sites this search covered.
       const watchlistCoverage = await finishWatchlistForTask(store, current, now);
-      storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}), ...(watchlistCoverage ? { watchlist_coverage: watchlistCoverage } : {}) };
+      // The same for its public web searches; the assistant's own claims do not count.
+      const webSearchCoverage = await finishWebSearchForTask(store, current, now);
+      storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}), ...(watchlistCoverage ? { watchlist_coverage: watchlistCoverage } : {}), ...(webSearchCoverage ? { web_search_coverage: webSearchCoverage } : {}) };
       if (coverage && policy) {
         const continuation = linkedinContinuation({ result, coverage, payload: current.payload, currentPolicyHash: policy.policyHash });
         // What a sitting left unread waits for the next one; no follow-up task is queued.
@@ -1251,8 +1254,9 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
-    // A search that stops for good leaves its unchecked Watchlist sites marked as such.
+    // A search that stops for good leaves its unchecked Watchlist sites and web searches marked as such.
     if (!retry) await finishWatchlistForTask(store, updated, now);
+    if (!retry) await finishWebSearchForTask(store, updated, now);
     if (!retry) await endSigninForTask(store, updated, "failed", now);
     if (updated.requestId) await store.update(requests).set(retry
       ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
@@ -1404,6 +1408,7 @@ export async function cancelAgentTask(taskId: string, reason = CANCELLED_BY_ASSI
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
     await finishWatchlistForTask(store, updated, now);
+    await finishWebSearchForTask(store, updated, now);
     await endSigninForTask(store, updated, "cancelled", now);
     if (before) await cancelSigninCleanup(store, before, now);
     // A reading the owner cancels still counted: its worker may have opened pages.

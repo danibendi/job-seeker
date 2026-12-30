@@ -15,6 +15,7 @@ import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } fro
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
 import { searchReviewTaskContext } from "@/lib/search-review-store";
 import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
+import { webSearchTaskContext } from "@/lib/web-search-store";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
 import { publicAgentTask } from "@/lib/worker-tasks";
@@ -171,10 +172,12 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(stored?.jobId ? eq(jobs.id, stored.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
   }
   const watchlist = task.kind === "search" ? await watchlistTaskContext(task, tx) : null;
+  const webSearch = task.kind === "search" ? await webSearchTaskContext(task, policy, tx) : null;
   return {
     task: modelTaskView(publicAgentTask(task)), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
     ...(watchlist ? { watchlist } : {}),
-    instructions: buildTaskContextInstructions(task),
+    ...(webSearch ? { webSearch } : {}),
+    instructions: buildTaskContextInstructions(task, webSearch ? ("skipped" in webSearch ? "skipped" : "planned") : null),
   };
 }
 
