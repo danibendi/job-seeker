@@ -83,6 +83,9 @@ STRUCTURE_WORDS = frozenset({
 })
 STRUCTURE_FIELD = re.compile(r"[A-Za-z]{1,24}")
 STRUCTURE_LIMIT = 12_000
+# The only facts kept from the reader's look at a page that was not the sign-in form.
+SIGN_IN_PAGE_FIELDS = ("kind", "forms", "usernameField", "emailField", "passwordField", "submitButton",
+                       "markedButton", "navigation", "dialog", "frame")
 
 
 def signin_structure(value, depth: int = 0):
@@ -137,6 +140,9 @@ def sign_in_page_facts(auth, looks: int):
     """
     page = auth if isinstance(auth, dict) else {}
     identities = page.get("identities")
+    shown = page.get("signInPage")
+    # Listed keys only, so no word from the page can arrive as a key either.
+    shown = {key: shown[key] for key in SIGN_IN_PAGE_FIELDS if key in shown} if isinstance(shown, dict) else "absent"
     facts = signin_structure({
         "looks": looks,
         "answered": isinstance(auth, dict),
@@ -146,7 +152,7 @@ def sign_in_page_facts(auth, looks: int):
         "restricted": page.get("restricted") is True,
         "signInForm": page.get("signInForm") is True,
         "names": len(identities) if isinstance(identities, list) else 0,
-        "page": page.get("signInPage") if isinstance(page.get("signInPage"), dict) else "absent",
+        "page": shown,
     })
     return facts if len(json.dumps(facts, separators=(",", ":"))) <= STRUCTURE_LIMIT else {"tooLarge": True}
 

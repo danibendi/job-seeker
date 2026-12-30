@@ -800,7 +800,8 @@ class FreshSigninTest(unittest.TestCase):
                                      "passwordField": True, "submitButton": True, "markedButton": False,
                                      "navigation": False, "dialog": False, "frame": False,
                                      "greeting": "Welcome back, Avery Example", "kindOfPage": "avery-example",
-                                     "href": "https://www.linkedin.com/in/avery-example/"}}
+                                     "href": "https://www.linkedin.com/in/avery-example/", "Avery": True,
+                                     "Example": 1}}
         asked = []
 
         class Asking(Browser):
@@ -819,7 +820,7 @@ class FreshSigninTest(unittest.TestCase):
             "signInForm": False, "names": 0,
             "page": {"kind": "login", "forms": 1, "usernameField": False, "emailField": False, "passwordField": True,
                      "submitButton": True, "markedButton": False, "navigation": False, "dialog": False, "frame": False}})
-        for text in ("Avery", "avery-example", "Welcome", "linkedin.com"):
+        for text in ("Avery", "avery-example", "Welcome", "linkedin.com", "Example"):
             self.assertNotIn(text, repr(result.checkpoint))
             self.assertNotIn(text, "\n".join(logs.output))
         self.assertIn('"passwordField":true', "\n".join(logs.output))
