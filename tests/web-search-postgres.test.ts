@@ -67,27 +67,27 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     else process.env.DATABASE_URL = savedUrl;
   });
 
-  type Vacancy = { link: string; company: string; title: string; place?: string; decision: "saved" | "already_known" | "skipped"; job_id?: string; reason?: "location" | "closed" | "fit" };
+  type Vacancy = { link: string; company: string; title: string; place?: string; decision: "saved" | "already_known" | "skipped"; job_id?: string; opened_link?: string; reason?: "location" | "closed" | "fit" };
 
   /** One claimed search, with the worker's and the assistant's sides of it. */
   async function search(payload: Record<string, unknown> = { sources: ["public"] }) {
     const id = `${TASK}${String(next++).padStart(12, "0")}`;
-    const claim = async (attempt: number) => {
+    const claim = async (attempt: number, executor = "codex") => {
       const token = `web-search-test-token-${id}-${attempt}`;
       await sql`insert into agent_tasks (id, kind, executor, status, dedupe_key, payload, attempt_count, max_attempts, claimed_by, claim_token_hash, lease_expires_at, started_at)
-        values (${id}, 'search', 'codex', 'running', ${`web-search-test:${id}`}, ${sql.json(payload as postgres.JSONValue)}, ${attempt}, 3, 'synthetic-worker', ${contract.sha256OpaqueToken(token)}, now() + interval '10 minutes', now())
-        on conflict (id) do update set status = 'running', attempt_count = excluded.attempt_count, claimed_by = excluded.claimed_by, claim_token_hash = excluded.claim_token_hash, lease_expires_at = excluded.lease_expires_at, started_at = excluded.started_at`;
+        values (${id}, 'search', ${executor}, 'running', ${`web-search-test:${id}`}, ${sql.json(payload as postgres.JSONValue)}, ${attempt}, 3, 'synthetic-worker', ${contract.sha256OpaqueToken(token)}, now() + interval '10 minutes', now())
+        on conflict (id) do update set status = 'running', executor = excluded.executor, attempt_count = excluded.attempt_count, claimed_by = excluded.claimed_by, claim_token_hash = excluded.claim_token_hash, lease_expires_at = excluded.lease_expires_at, started_at = excluded.started_at`;
       return { workerId: "synthetic-worker", claimToken: token };
     };
     let attempt = 1;
     let grant = await claim(attempt);
     const inTask = <T>(run: Parameters<typeof capabilities.withTask<T>>[2]) => capabilities.withTask({ task_id: id, attempt }, { token: grant.claimToken }, run);
-    const update = (input: Partial<Parameters<typeof web.updateWebSearch>[2]>) => web.updateWebSearch(id, grant, { event: "progress", searches: [], pages: [], failed_calls: 0, ...input });
+    const update = (input: Partial<Parameters<typeof web.updateWebSearch>[2]>) => web.updateWebSearch(id, grant, web.webSearchUpdateSchema.parse({ event: "progress", ...input }));
     return {
       id, update,
       start: (input: Partial<Parameters<typeof web.updateWebSearch>[2]> = {}) => update({ event: "start", time_limit_seconds: 1_200, ...input }),
-      again: async () => { attempt += 1; grant = await claim(attempt); },
-      plan: async () => (await inTask(async (task, tx) => web.webSearchTaskContext(task, await settings.loadEffectiveSearchPolicy(tx), tx)) as { searches: Array<{ search_id: string; role: string; work: unknown; missed_last_time?: boolean }>; searches_left: number; waiting_for_the_next_search: number; skipped?: string }),
+      again: async (executor?: string) => { attempt += 1; grant = await claim(attempt, executor); },
+      plan: async () => (await inTask(async (task, tx) => web.webSearchTaskContext(task, await settings.loadEffectiveSearchPolicy(tx), tx)) as { searches: Array<{ search_id: string; role: string; work: unknown; missed_last_time?: boolean }>; searches_left: number; waiting_for_the_next_search: number; skipped?: string; stop?: string }),
       record: (search_id: string, query: string, vacancies: Vacancy[] = [], outcome?: "blocked") => inTask((task, tx) => web.recordWebSearch(task, { search_id, query, outcome: outcome ?? (vacancies.length ? "results" : "no_results"), vacancies }, tx)),
       /** A job this search saved, as save_job leaves it behind. */
       save: async (company: string, title: string) => {
@@ -99,8 +99,8 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
         await inTask(async (task, tx) => (await import("../src/lib/watchlist-checks")).rememberSearchJob(tx, task, jobId));
         return { link, company, title, decision: "saved" as const, job_id: jobId as string };
       },
-      complete: (result: Record<string, unknown> = {}) => tasks.completeAgentTask(id, grant, { summary: "Synthetic search finished.", ...result }),
-      fail: (retryable = false) => tasks.failAgentTask(id, grant, "Synthetic failure.", { retryable }),
+      complete: (result: Record<string, unknown> = {}, last?: Record<string, unknown>) => tasks.completeAgentTask(id, grant, { summary: "Synthetic search finished.", ...result }, undefined, undefined, last && web.webSearchUpdateSchema.parse({ event: "stop", ...last })),
+      fail: (retryable = false, last?: Record<string, unknown>) => tasks.failAgentTask(id, grant, "Synthetic failure.", { retryable, webSearch: last && web.webSearchUpdateSchema.parse({ event: "stop", ...last }) }),
       report: async () => (await sql`select report from web_search_runs where task_id = ${id}`)[0]?.report as WebSearchReport | null | undefined,
     };
   }
@@ -152,9 +152,13 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     }
     // A confirmed search is not replaced by one nobody saw, and one live search counts for one pair.
     expect(await run.record(searches[0].search_id, "other words", [skip("two")])).toMatchObject({ outcome: "already_recorded", confirmed: true });
-    await expect(run.record(searches[1].search_id, "Replayed words!", [skip("three")])).rejects.toThrow(/already recorded for another role and place/);
+    expect(await run.record(searches[1].search_id, "Replayed words!", [skip("three")])).toMatchObject({ outcome: "recorded", confirmed: false, note: expect.stringContaining("one role and place only") });
+    // Neither a conflicting report nor a second record of the same words undoes what is confirmed.
+    await run.update({ searches: [{ n: 1, query: "quite other words" }] });
+    expect(await run.record(searches[0].search_id, "replayed words")).toMatchObject({ outcome: "already_recorded", confirmed: true });
     await run.complete();
-    expect(await run.report()).toMatchObject({ searches: 1, vacancies: { distinct: 1 } });
+    expect(await run.report()).toMatchObject({ searches: 1, vacancies: { distinct: 1, skipped: { location: 1 } } });
+    expect(states(await run.report())).toEqual(["checked", "unconfirmed"]);
   });
 
   it("ends as partly done when the proof is missing, whatever the assistant claims", async () => {
@@ -181,6 +185,10 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await expect(run.record(search_id, "words", [{ ...skip("x"), decision: "saved" }])).rejects.toThrow(/needs the job_id/);
     await expect(run.record(search_id, "words", [{ ...skip("x"), decision: "saved", job_id: "00000003-0000-4000-8000-000000000001" }])).rejects.toThrow(/save_job returned to this search/);
     await expect(run.record(search_id, "words", [{ ...skip("x"), reason: undefined }])).rejects.toThrow(/needs a reason/);
+    // A job this search did save cannot stand for a vacancy it does not belong to; naming the page it came from settles it.
+    const job = await run.save("Fabrikam", "Checked Role");
+    await expect(run.record(search_id, "words", [{ ...skip("x"), decision: "saved", job_id: job.job_id }])).rejects.toThrow(/belongs to another vacancy/);
+    expect(await run.record(search_id, "words", [{ ...skip("x"), decision: "saved", job_id: job.job_id, opened_link: job.link }])).toMatchObject({ outcome: "recorded" });
     await expect(run.record("5ea2c400-0000-4000-8000-ffffffffffff", "words")).rejects.toThrow(/not one of this search's web searches/);
   });
 
@@ -194,7 +202,9 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await run.fail(true);
     expect(await run.report()).toBeNull();
     await run.again();
-    expect(await run.start({ max_searches: 5 })).toMatchObject({ state: "planned", searches_left: 3 });
+    // The page limit an operator sets is for each attempt, so its five are whole again; the search as a whole stays at 12.
+    expect(await run.start({ max_searches: 5 })).toMatchObject({ state: "planned", searches_left: 5 });
+    expect(await run.start({ max_searches: 50 })).toMatchObject({ state: "planned", searches_left: 10 });
     const retry = await run.plan();
     expect(retry.searches.map(({ search_id }) => search_id)).toEqual(searches.slice(1).map(({ search_id }) => search_id));
     // The numbering starts again with each attempt.
@@ -264,8 +274,10 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   it("tells the assistant to stop near the time limit, or when the limit on postings is used up", async () => {
     await prefer(["Limited Role"]);
     const late = await search();
-    await late.start({ time_limit_seconds: 59 });
+    await late.start();
     const [first] = (await late.plan()).searches;
+    // Inside the minute kept free to finish.
+    await sql`update web_search_runs set deadline_at = now() + interval '59 seconds' where task_id = ${late.id}`;
     await late.update({ searches: [{ n: 1, query: "late" }] });
     expect(await late.record(first.search_id, "late")).toMatchObject({ stop: "time_limit", next_search: null, seconds_left: 0 });
     await late.complete();
@@ -274,9 +286,171 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     const full = await search();
     await full.start({ max_postings: 1 });
     const [pair] = (await full.plan()).searches;
-    await full.update({ searches: [{ n: 1, query: "full" }], pages: ["https://careers.web-search-test.example/opened"] });
+    await full.update({ searches: [{ n: 1, query: "full" }], pages: ["https://careers.web-search-test.example/opened"], opened_postings: 1 });
     expect(await full.record(pair.search_id, "full")).toMatchObject({ stop: "posting_limit", postings_left: 0 });
     await full.fail();
+  });
+
+  it("hands out no search once a limit is used up, and takes the limit of each attempt as it is", async () => {
+    await prefer(["Spent Role A", "Spent Role B"]);
+    for (const [limits, stop] of [[{ time_limit_seconds: 60 }, "time_limit"], [{ max_searches: 0 }, "search_limit"], [{ max_postings: 0 }, "posting_limit"]] as const) {
+      const run = await search();
+      expect(await run.start(limits)).toMatchObject({ state: "planned", searches: 4, stop });
+      expect(await run.plan()).toMatchObject({ searches: [], stop, waiting_for_the_next_search: 4 });
+      await run.complete();
+      expect(await run.report()).toMatchObject({ searches: 0, reason: stop });
+    }
+    // Another attempt has its own page limit, so more pairs come into reach.
+    const run = await search();
+    await run.start({ max_searches: 1 });
+    expect((await run.plan()).searches).toHaveLength(1);
+    await runAll(run);
+    await run.fail(true);
+    await run.again();
+    expect(await run.start({ max_searches: 3 })).toMatchObject({ searches_left: 3 });
+    expect(await run.plan()).toMatchObject({ searches: [{}, {}, {}], waiting_for_the_next_search: 0 });
+    await runAll(run);
+    await run.complete();
+    expect(await run.report()).toMatchObject({ limit: 4, searches: 4, reason: null });
+  });
+
+  it("does not give a blocked search back when it is tried again", async () => {
+    await prefer(["Refused Role A", "Refused Role B"]);
+    const run = await search();
+    await run.start({ max_searches: 2 });
+    const [pair] = (await run.plan()).searches;
+    await run.update({ failed_calls: 1 });
+    expect(await run.record(pair.search_id, "refused", [], "blocked")).toMatchObject({ confirmed: true, searches_left: 1 });
+    expect(await run.record(pair.search_id, "refused", [], "blocked")).toMatchObject({ outcome: "already_recorded", searches_left: 1 });
+    await run.update({ searches: [{ n: 1, query: "second try" }], failed_calls: 1 });
+    expect(await run.record(pair.search_id, "second try", [skip("later")])).toMatchObject({ confirmed: true, searches_left: 0, stop: "search_limit", next_search: null });
+    await run.complete();
+    expect(await run.report()).toMatchObject({ searches: 2, reason: "search_limit" });
+  });
+
+  it("confirms a pair only from the attempt that recorded it", async () => {
+    await prefer(["Later Role"]);
+    const run = await search();
+    await run.start();
+    const { searches } = await run.plan();
+    await run.record(searches[0].search_id, "claimed early");
+    await run.fail(true);
+    await run.again();
+    await run.start();
+    await run.update({ searches: [{ n: 1, query: "claimed early" }], failed_calls: 1 });
+    await run.record(searches[0].search_id, "claimed early", [], "blocked");
+    await run.complete();
+    expect(states(await run.report())).toEqual(["blocked", "untried"]);
+  });
+
+  it("does not let an old plan's search prove a new target", async () => {
+    await prefer(["Dropped Role"]);
+    const run = await search();
+    await run.start();
+    await run.update({ searches: [{ n: 1, query: "dropped words" }] });
+    await prefer(["Added Role"]);
+    const [pair] = (await run.plan()).searches;
+    expect(await run.record(pair.search_id, "dropped words", [skip("dropped")])).toMatchObject({ confirmed: false });
+    await run.complete();
+    expect(await run.report()).toMatchObject({ searches: 1, vacancies: { distinct: 0 } });
+    expect(states(await run.report())).toEqual(["unconfirmed", "untried"]);
+  });
+
+  it("settles nothing for an attempt whose lease ran out while it waited", async () => {
+    await prefer(["Expired Role A"]);
+    const run = await search();
+    await run.start();
+    await runAll(run);
+    const kept = async () => (await sql`select r.report, r.policy_hash, array_agg(p.role || p.outcome order by p.run_order) pairs from web_search_runs r join web_search_pairs p on p.task_id = r.task_id where r.task_id = ${run.id} group by r.task_id`)[0];
+    const before = await kept();
+    await prefer(["Expired Role B"]);
+    for (const late of [() => run.plan(), () => run.fail()]) {
+      // Held by someone else until the lease has run out.
+      let release = () => {};
+      const waiting = new Promise<void>((resolve) => { release = resolve; });
+      const holding = sql.begin(async (tx) => {
+        await tx`select 1 from web_search_runs where task_id = ${run.id} for update`;
+        await waiting;
+      });
+      await sql`update agent_tasks set lease_expires_at = clock_timestamp() + interval '400 milliseconds' where id = ${run.id}`;
+      const outcome = expect(late()).rejects.toThrow(/invalid or expired/);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      release();
+      await Promise.all([holding, outcome]);
+      expect(await kept()).toEqual(before);
+    }
+    await tasks.cancelAgentTask(run.id);
+  });
+
+  it("follows the plan only while the attempt's own worker does", async () => {
+    await prefer(["Handed Over Role"]);
+    const run = await search();
+    await run.start();
+    const [pair] = (await run.plan()).searches;
+    await run.update({ searches: [{ n: 1, query: "first worker" }] });
+    await run.record(pair.search_id, "first worker", [skip("kept")]);
+    await run.fail(true);
+    await run.again("api");
+    expect(await run.plan()).toBeNull();
+    await expect(run.record(pair.search_id, "first worker")).rejects.toThrow(/no web search plan/);
+    await expect(run.update({ searches: [{ n: 1, query: "x" }] })).rejects.toThrow(/no web search plan/);
+    const { task } = await run.complete();
+    expect(task.result).not.toHaveProperty("web_search_coverage");
+    expect(await run.report()).toBeNull();
+    // What the first worker confirmed still decides what the next search starts with.
+    const next = await search();
+    await next.start();
+    expect((await next.plan()).searches.map(({ work, missed_last_time }) => [work === "remote", missed_last_time ?? false])).toEqual([[true, true], [false, false]]);
+    await next.fail();
+    // An attempt that broke off without taking up the plan leaves what was confirmed before it.
+    const lost = await search();
+    await lost.start();
+    await runAll(lost);
+    await lost.fail(true);
+    await lost.again();
+    await lost.fail();
+    expect(states(await lost.report())).toEqual(["checked", "checked"]);
+  });
+
+  it("gets to every pair in the end, however few searches each run has", async () => {
+    await prefer(Array.from({ length: 16 }, (_, index) => `Endless Role ${index + 1}`));
+    const order: string[] = [];
+    for (let day = 0; day < 34; day += 1) {
+      const run = await search();
+      await run.start({ max_searches: 1 });
+      const [pair] = (await run.plan()).searches;
+      order.push(`${pair.role} ${pair.work}`);
+      await runAll(run);
+      await run.complete();
+    }
+    expect(new Set(order.slice(0, 32)).size).toBe(32);
+    expect(order.slice(32)).toEqual(order.slice(0, 2));
+  }, 60_000);
+
+  it("counts a vacancy as new when it was saved after it was recorded as skipped", async () => {
+    await prefer(["Second Thought Role"]);
+    const run = await search();
+    await run.start();
+    const [pair] = (await run.plan()).searches;
+    const link = "https://careers.web-search-test.example/tailspin-second-thought-role";
+    await run.update({ searches: [{ n: 1, query: "second thought" }] });
+    await run.record(pair.search_id, "second thought", [{ link, company: "Tailspin", title: "Second Thought Role", decision: "skipped", reason: "fit" }]);
+    expect((await run.save("Tailspin", "Second Thought Role")).link).toBe(link);
+    await run.fail();
+    expect(await run.report()).toMatchObject({ vacancies: { distinct: 1, new: 1, skipped: {} } });
+  });
+
+  it("reports the searches the worker counted, also when their report never arrived", async () => {
+    await prefer(["Undelivered Role"]);
+    const run = await search();
+    await run.start();
+    await runAll(run);
+    await run.complete({}, { total_searches: 14, stopped: "search_limit" });
+    expect(await run.report()).toMatchObject({ limit: 12, searches: 14, reason: null });
+    const failed = await search();
+    await failed.start();
+    await failed.fail(false, { total_searches: 2 });
+    expect(await failed.report()).toMatchObject({ searches: 2, known: true, reason: "stopped_early" });
   });
 
   it("counts a job from a Watchlist site as known, so the two never add up to more than was saved", async () => {

@@ -53,12 +53,15 @@ export function slugify(value: string) {
     .slice(0, 220);
 }
 
+/** Company forms that do not tell employers apart, in lower case. */
+export const LEGAL_FORMS = /\b(s\.?r\.?o\.?|a\.?s\.?|ltd\.?|limited|inc\.?|gmbh|corp\.?|company)\b/g;
+
 export function normalizeDedupePart(value?: string | null) {
   return (value ?? "")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/\b(s\.?r\.?o\.?|a\.?s\.?|ltd\.?|limited|inc\.?|gmbh|corp\.?|company)\b/g, "")
+    .replace(LEGAL_FORMS, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .replace(/\s+/g, " ");

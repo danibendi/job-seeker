@@ -332,6 +332,10 @@ export const watchlistRoles = pgTable("watchlist_roles", {
 export const webSearchRuns = pgTable("web_search_runs", {
   taskId: uuid("task_id").primaryKey().references(() => agentTasks.id, { onDelete: "cascade" }),
   policyHash: varchar("policy_hash", { length: 64 }).notNull(),
+  /** Counts the plans made for this search: a change of preferences makes a new one. */
+  plan: integer("plan").notNull().default(1),
+  /** The last attempt whose worker follows the plan. */
+  attempt: integer("attempt").notNull(),
   /** Why there was nothing to search for: no_roles or no_locations. */
   skipped: varchar("skipped", { length: 20 }),
   searchLimit: integer("search_limit").notNull(),
@@ -354,8 +358,6 @@ export const webSearchPairs = pgTable("web_search_pairs", {
   pairIndex: integer("pair_index").notNull(),
   /** Its place in this search. */
   runOrder: integer("run_order").notNull(),
-  /** False for a pair left out by the limit on searches. */
-  planned: boolean("planned").notNull(),
   /** The search before left it unfinished. */
   missed: boolean("missed").notNull().default(false),
   role: text("role").notNull(),
@@ -366,12 +368,13 @@ export const webSearchPairs = pgTable("web_search_pairs", {
   radiusKm: integer("radius_km"),
   outcome: varchar("outcome", { length: 20 }),
   queryHash: varchar("query_hash", { length: 64 }),
+  /** The attempt that recorded it: only what the worker saw in that attempt can confirm it. */
+  attempt: integer("attempt"),
   recordedAt: timestamp("recorded_at", { withTimezone: true }),
   /** Set when the search ends: checked, blocked, unconfirmed or untried. */
   state: varchar("state", { length: 20 }),
 }, (table) => [
   uniqueIndex("web_search_pairs_task_pair_unique").on(table.taskId, table.pairIndex),
-  uniqueIndex("web_search_pairs_task_query_unique").on(table.taskId, table.queryHash),
 ]);
 
 // One vacancy a web search returned and what was decided about it, known only by hashes and a reason.
@@ -380,7 +383,8 @@ export const webSearchVacancies = pgTable("web_search_vacancies", {
   pairId: uuid("pair_id").notNull().references(() => webSearchPairs.id, { onDelete: "cascade" }),
   position: integer("position").notNull(),
   linkHash: varchar("link_hash", { length: 64 }).notNull(),
-  identityHash: varchar("identity_hash", { length: 64 }).notNull(),
+  /** Null when the employer or title does not say enough to be told apart. */
+  identityHash: varchar("identity_hash", { length: 64 }),
   openedHash: varchar("opened_hash", { length: 64 }),
   /** True when it is in Jobs: saved by this search or known before. */
   known: boolean("known").notNull(),

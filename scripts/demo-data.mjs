@@ -343,11 +343,11 @@ function demoWebSearches(anchor) {
   const first = at(anchor, { days: -1, hours: -1 });
   return [
     {
-      id: uuid(21, 6), started: first, completed: at(anchor, { days: -1, hours: -0.6 }), summary: "Found two hybrid roles in London worth a look. Time ran out before the remote searches in Amsterdam. Synthetic demo result; no live search was run.",
+      id: uuid(21, 6), started: first, completed: at(anchor, { days: -1, hours: -0.6 }), summary: "Found two hybrid roles in London worth a look. Time ran out before the remote searches in Amsterdam. Synthetic demo result.",
       report: report({ pairs: [...pairs.slice(0, -3), ...missed.map((pair) => ({ ...pair, state: "untried", missed: false }))], searches: 9, reason: "time_limit", vacancies: { distinct: 21, opened: 14, new: 2, known: 5, skipped: { location: 6, role: 4, closed: 2, unverified: 2 } } }),
     },
     {
-      id: uuid(21, 7), started: at(anchor, { hours: -1 }), completed: at(anchor, { hours: -0.7 }), summary: "One new remote role in Amsterdam. Everything else was already in your list or did not fit. Synthetic demo result; no live search was run.",
+      id: uuid(21, 7), started: at(anchor, { hours: -1 }), completed: at(anchor, { hours: -0.7 }), summary: "One new remote role in Amsterdam. Everything else was already in your list or did not fit. Synthetic demo result.",
       report: report({ pairs: [...missed, ...pairs.slice(0, -3)], searches: 12, previousRunAt: first, vacancies: { distinct: 26, opened: 17, new: 1, known: 11, skipped: { location: 7, role: 4, closed: 3 } } }),
     },
   ];
@@ -361,8 +361,8 @@ async function insertWebSearches(tx, anchor) {
     await tx`insert into agent_tasks (id, kind, executor, status, dedupe_key, payload, checkpoint, result, attempt_count, max_attempts, available_at, started_at, created_at, updated_at, completed_at) values
       (${id}, 'search', 'codex', 'succeeded', ${`demo:${id}`}, ${tx.json({ candidateId: "demo-alex-morgan", demo: true, synthetic: true, sources: ["public"] })}, ${tx.json({ message: "Synthetic public-demo history." })}, ${tx.json({ summary, demo: true, web_search_coverage: coverage })}, 1, 3, ${started}, ${started}, ${started}, ${completed}, ${completed})`;
     // No real preferences stand behind this plan, so the first real search starts a fresh one.
-    await tx`insert into web_search_runs (task_id, policy_hash, search_limit, posting_limit, deadline_at, previous_run_at, evidence, stop_reason, report, finished_at, created_at, updated_at) values
-      (${id}, ${createHash("sha256").update("demo").digest("hex")}, ${report.limit}, 30, ${completed}, ${report.previousRunAt}, ${tx.json({ searches: {}, pages: [], failed: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
+    await tx`insert into web_search_runs (task_id, policy_hash, attempt, search_limit, posting_limit, deadline_at, previous_run_at, evidence, stop_reason, report, finished_at, created_at, updated_at) values
+      (${id}, ${createHash("sha256").update("demo").digest("hex")}, 1, ${report.limit}, 60, ${completed}, ${report.previousRunAt}, ${tx.json({ searches: {}, pages: [], failed: {}, spent: {}, total: {}, opened: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
   }
 }
 

@@ -10,6 +10,7 @@ import selectors
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter, deque
 from pathlib import Path
@@ -43,6 +44,10 @@ _WEB_REPORT_ITEMS = 40
 _WEB_REPORT_TRIES = 3
 _WEB_REPORT_RETRY_SECONDS = 1.0
 _WEB_REPORT_PAUSE_SECONDS = 5.0
+_WEB_REPORT_POLL_SECONDS = 0.1
+# Pages one role and place may still open once the limit on postings is near:
+# five vacancies, each with at most one other address to try.
+_LAST_SEARCH_PAGES = 10
 _RESULT_KEYS = {"status", "summary", "details", "artifacts", "checkpoint", "retryable"}
 _ARTIFACT_KEYS = {"kind", "id", "url", "label"}
 TASK_KINDS = ("search", "question", "linkedin_evaluate", "cv_tailor", "search_review")
@@ -210,9 +215,13 @@ class _EventLog:
         self.tool_failures = 0
         self.errors: deque[str] = deque(maxlen=8)
         # What the CLI said about its web use, for the app's web search report.
-        # Never logged and never part of the run record.
-        self.searches: list[str] = []
+        # Never logged and never part of the run record. Only ever appended to:
+        # another thread reports them while this one reads on.
+        self.searches: list[tuple[str, bool]] = []
         self.pages: list[str] = []
+        # Pages opened since the first live search; the Watchlist's come before it.
+        self.postings = 0
+        # Calls that ended without a result and without saying what they were for.
         self.failed_web_calls = 0
         # Finished web calls in a form this worker does not know.
         self.unknown_web_calls = 0
@@ -285,36 +294,37 @@ class _EventLog:
         """
         action = item.get("action")
         kind = action.get("type") if isinstance(action, dict) else None
+        failed = bool(item.get("error")) or item.get("status") == "failed"
         results = item.get("results")
         views = [
             result.get("url") for result in results
             if isinstance(result, dict) and re.fullmatch(r"turn\d+view\d+", str(result.get("ref_id")))
         ] if isinstance(results, list) else []
-        for url in views:
-            self._page(url)
         if kind == "search":
             queries = action.get("queries")
             if not isinstance(queries, list):
                 queries = [action.get("query")]
             found = [query[:_MAX_QUERY_CHARS] for query in queries if isinstance(query, str) and query.strip()]
-            if item.get("error") or item.get("status") == "failed":
+            self.searches.extend((query, failed) for query in found)
+            if not found and failed:
                 self.failed_web_calls += 1
-            elif found:
-                self.searches.extend(found)
-            else:
+            elif not found:
                 self.unknown_web_calls += 1
         elif kind == "open_page":
-            if not views:
+            if not views and not failed:
                 self._page(action.get("url"))
         elif kind == "other":
             if not views:
                 self.failed_web_calls += 1
         elif kind != "find_in_page":
             self.unknown_web_calls += 1
+        for url in views:
+            self._page(url)
 
     def _page(self, url: Any) -> None:
         if isinstance(url, str) and url.strip() and url[:_MAX_PAGE_CHARS] not in self.pages:
             self.pages.append(url[:_MAX_PAGE_CHARS])
+            self.postings += bool(self.searches)
 
     @property
     def web_unreadable(self) -> bool:
@@ -328,22 +338,35 @@ class _WebPlan:
 
     The app decides which role and place pairs count as checked, and needs to
     know which live searches really happened. The assistant cannot vouch for
-    that itself, so this worker reports what the CLI said it did.
+    that itself, so this worker reports what the CLI said it did. Reports go out
+    on a thread of their own: a slow app never delays ending a CLI that ran past
+    a limit.
     """
 
-    def __init__(self, control: TaskControl, events: _EventLog, searches_left: int) -> None:
+    def __init__(self, control: TaskControl, events: _EventLog, searches_left: int, postings_left: int | None) -> None:
         self._control = control
         self._events = events
         self._searches_left = searches_left
+        self._postings_left = postings_left
         self._searches_sent = 0
         self._pages_sent = 0
         self._failed_sent = 0
-        self._next_try = 0.0
+        self._closed = threading.Event()
+        self._thread = threading.Thread(target=self._report_while_running, name="web-search-report", daemon=True)
+        self._thread.start()
 
     @property
-    def over_limit(self) -> bool:
-        """More live searches than this search had left. Seen only once a call has finished."""
-        return len(self._events.searches) > self._searches_left
+    def limit_passed(self) -> str | None:
+        """The limit the CLI ran past, seen only once a call has finished.
+
+        The app stops handing out searches when a limit is reached. This ends a
+        CLI that goes on regardless, so the last search may still open its pages.
+        """
+        if len(self._events.searches) > self._searches_left:
+            return "search_limit"
+        if self._postings_left is not None and self._events.postings > self._postings_left + _LAST_SEARCH_PAGES:
+            return "posting_limit"
+        return None
 
     def _pending(self) -> bool:
         return (
@@ -359,43 +382,54 @@ class _WebPlan:
         failed = self._events.failed_web_calls
         reply = self._control.web_search({  # type: ignore[attr-defined]
             "event": event,
-            "searches": [{"n": first + index + 1, "query": query} for index, query in enumerate(searches)],
+            "searches": [
+                {"n": first + index + 1, "query": query, **({"failed": True} if unsuccessful else {})}
+                for index, (query, unsuccessful) in enumerate(searches)
+            ],
+            "total_searches": len(self._events.searches),
             "pages": pages,
+            "opened_postings": self._events.postings,
             "failed_calls": failed,
             **extra,
         })
-        if reply is None:
+        # An app that knew the plan a moment ago and now does not has not taken it in.
+        if reply is None or reply.get("state") == "unsupported":
             return False
         self._searches_sent += len(searches)
         self._pages_sent += len(pages)
         self._failed_sent = failed
         return True
 
-    def _report_all(self) -> bool:
-        while self._pending():
-            if not self._send("progress"):
-                return False
-        return True
-
-    def report(self) -> None:
+    def _report_while_running(self) -> None:
         """Send what is new. What does not arrive is kept and sent again after a pause."""
-        if time.monotonic() >= self._next_try and not self._report_all():
-            self._next_try = time.monotonic() + _WEB_REPORT_PAUSE_SECONDS
+        pause = _WEB_REPORT_POLL_SECONDS
+        while not self._closed.wait(pause):
+            pause = _WEB_REPORT_POLL_SECONDS
+            if self._pending() and not self._send("progress"):
+                pause = _WEB_REPORT_PAUSE_SECONDS
+
+    def close(self) -> None:
+        """End the reports sent while the CLI runs. Safe to call again."""
+        self._closed.set()
+        self._thread.join()
 
     def finish(self, stopped: str | None = None) -> None:
-        """The last report, before the task's own terminal write."""
+        """The last report, before the task's own terminal write, which repeats the count of searches."""
+        self.close()
         extra: dict[str, Any] = {}
         if stopped:
             extra["stopped"] = stopped
         if self._events.web_unreadable:
             extra["unreadable"] = True
         for attempt in range(_WEB_REPORT_TRIES):
-            if self._report_all() and (not extra or self._send("stop", **extra)):
+            while self._pending() and self._send("progress"):
+                pass
+            if not self._pending() and (not extra or self._send("stop", **extra)):
                 return
             if self._control.cancelled or attempt == _WEB_REPORT_TRIES - 1:
                 break
             time.sleep(_WEB_REPORT_RETRY_SECONDS)
-        LOGGER.warning("The app did not receive the last report of this search's web use; those searches will show as unfinished")
+        LOGGER.warning("The app did not receive the last report of this search's web use; those searches will show as not confirmed")
 
 
 class CodexAdapter:
@@ -937,37 +971,74 @@ class CodexAdapter:
         reply = self._start_web_plan(claim, control, timeout)
         if reply is None:
             return self._run_cli(claim, control, timeout, started, events, None)
+        watchlist = "watchlist" in self._sources(claim.task)
         if reply["state"] == "unavailable":
             return AdapterResult(
                 status="failed",
                 summary=control.reason or "The app could not prepare this search's web searches.",
                 retryable=not control.cancelled,
             )
-        if reply["state"] == "skipped" and "watchlist" not in self._sources(claim.task):
+        if reply["state"] == "skipped" and not watchlist:
             # Nothing to search for and no other source: no assistant is started.
             return AdapterResult(status="succeeded", summary=str(reply.get("message") or "Web search skipped."))
         if reply["state"] == "skipped":
-            return self._run_cli(claim, control, timeout, started, events, None)
-        left = reply.get("searches_left")
-        plan = _WebPlan(control, events, left if isinstance(left, int) and not isinstance(left, bool) else 0)
-        result = self._run_cli(claim, control, timeout, started, events, plan)
+            return self._without_web_words(self._run_cli(claim, control, timeout, started, events, None), events)
+        stop = reply.get("stop")
+        if isinstance(stop, str) and stop and not watchlist:
+            # Nothing is left of a limit, which the app has noted: no assistant is started.
+            return self._limit_result(stop)
+
+        def left(name: str) -> int | None:
+            value = reply.get(name)
+            return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+        plan = _WebPlan(control, events, left("searches_left") or 0, left("postings_left"))
+        try:
+            result = self._run_cli(claim, control, timeout, started, events, plan)
+        finally:
+            plan.close()
         self._check_web_reporting(events)
+        return self._without_web_words(result, events)
+
+    @staticmethod
+    def _without_web_words(result: AdapterResult, events: _EventLog) -> AdapterResult:
+        """Keep only what this worker says itself and the assistant's answer, without search words or links.
+
+        A web search's report holds targets and counts. What the assistant adds
+        beside its answer could repeat a search or name a vacancy it passed over.
+        """
+        summary = re.sub(r"\[([^\]]*)\]\([^)\s]*\)", r"\1", result.summary)
+        summary = re.sub(r"<?(?:https?://|www\.)\S+", "", summary)
+        for query, _failed in sorted(events.searches, key=lambda search: -len(search[0])):
+            # A shorter one says no more than the role and place the report shows anyway.
+            if len(query.split()) < 6:
+                continue
+            words = r"\s+".join(re.escape(word) for word in query.split())
+            summary = re.sub(rf"[\"“”'‘’`]*{words}[\"“”'‘’`]*", "…", summary, flags=re.IGNORECASE)
+        result.summary = re.sub(r"[ \t]+([.,;:!?])", r"\1", re.sub(r"[ \t]{2,}", " ", summary)).strip() or "The search finished."
+        result.result = {key: value for key, value in result.result.items() if key in {"status", "stopped", "worker_run"}}
+        if result.checkpoint is not None:
+            result.checkpoint = {key: value for key, value in result.checkpoint.items() if key == "worker_run"}
         return result
 
-    def _stopped_at_limit(self, limit: str, plan: _WebPlan) -> AdapterResult:
+    @staticmethod
+    def _limit_result(limit: str) -> AdapterResult:
         """A search cut short keeps what it saved and ends as partly done, not as a failure to repeat."""
-        plan.finish(stopped=limit)
-        if limit == "search_limit":
-            # Whether anything is left over is the app's to say: every planned search may be done.
+        if limit == "time_limit":
             return AdapterResult(
                 status="succeeded",
-                summary="The search used all the web searches it is allowed. Everything saved until then is kept.",
-                result={"stopped": limit},
+                summary="The search reached its time limit before it finished. Everything saved until then is kept.",
+                result={"status": "partial", "stopped": limit},
             )
+        # Whether anything is left over is the app's to say: every planned search may be done.
+        used = {
+            "search_limit": "used all the web searches it is allowed",
+            "posting_limit": "opened all the job postings it is allowed",
+        }.get(limit, "saved all the jobs it is allowed")
         return AdapterResult(
             status="succeeded",
-            summary="The search reached its time limit before it finished. Everything saved until then is kept.",
-            result={"status": "partial", "stopped": limit},
+            summary=f"The search {used}. Everything saved until then is kept.",
+            result={"stopped": limit},
         )
 
     def _run_cli(
@@ -1073,11 +1144,8 @@ class CodexAdapter:
                                 )
                                 break
                             events.feed(chunk)
-                        if plan is not None:
-                            plan.report()
-                            if stop_reason is None and plan.over_limit:
-                                stop_reason = "Codex ran more web searches than this search allows"
-                                limit = "search_limit"
+                        if plan is not None and stop_reason is None and (limit := plan.limit_passed) is not None:
+                            stop_reason = "Codex used the web more than this search allows"
                         if stop_reason is not None:
                             break
                         # A descendant may keep the pipes open after the CLI
@@ -1095,7 +1163,8 @@ class CodexAdapter:
                             # The CLI is ended first and its last output read, so nothing it did goes unreported.
                             self._terminate_group(process)
                             self._drain(process.stdout, events)
-                            return self._finish(self._stopped_at_limit(limit, plan), claim.task, events, started, category)
+                            plan.finish(stopped=limit)
+                            return self._finish(self._limit_result(limit), claim.task, events, started, category)
                         if plan is not None:
                             plan.finish()
                         return self._finish(

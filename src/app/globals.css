@@ -169,7 +169,8 @@ p { margin: 0; }
 .btn-row .btn { width: 100%; }
 
 /* ---------- Segmented / chips ---------- */
-.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 6px; margin: 0 -16px; padding-inline: 16px; scroll-padding-inline: 16px; scroll-snap-type: x proximity; }
+/* The top padding, and the side padding on wide screens, leave room for a tab's focus outline. */
+.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 5px 0 6px; margin: -3px -16px 0; padding-inline: 16px; scroll-padding-inline: 16px; scroll-snap-type: x proximity; }
 .scroller::-webkit-scrollbar { display: none; }
 /* On a phone the strip runs to the screen's edges: what scrolls out fades there, so a tab half off screen reads as "more this way", not as cut off.
    Tabs settle a gutter in from the edge (scroll-padding), clear of the fade. */
@@ -519,11 +520,13 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .srow .disclosure + .disclosure { margin: 0; }
 .srow .disclosure summary:focus-visible { outline-offset: 0; outline-color: var(--brand); }
 .srow .disclosure summary:hover .small { color: var(--brand); }
-.web-report { color: var(--ink-2); max-width: 56ch; gap: 12px; font-size: 13px; }
+.web-report { color: var(--ink-2); max-width: 46ch; gap: 12px; font-size: 13px; }
 .web-report .ck-h { color: var(--ink); font-weight: 700; line-height: 1.45; }
 .web-report .pairs, .web-report .outcomes { padding: 0; margin: 3px 0 0; list-style: none; display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
 .web-report .pairs li, .web-report .outcomes > div { display: flex; flex-wrap: wrap; gap: 0 10px; justify-content: space-between; }
 .web-report dd { margin: 0; font-weight: 650; color: var(--ink); }
+.web-report .outcomes .why { padding-left: 14px; }
+.web-report .outcomes .why dd { font-weight: 500; }
 .web-report .counts { border-top: 1px solid var(--line); padding-top: 10px; }
 .web-report .note { font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
 .web-report .follow { margin-top: 4px; }
@@ -571,7 +574,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
   .hero { padding: 18px 20px 16px; }
   .hero-stat .value { font-size: 32px; }
   .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .scroller { margin: 0; padding-inline: 0; scroll-padding-inline: 0; -webkit-mask-image: none; mask-image: none; }
+  .scroller { margin-inline: -5px; padding-inline: 5px; scroll-padding-inline: 5px; -webkit-mask-image: none; mask-image: none; }
   .board { margin: 0; padding-inline: 0; }
   .board-col { flex-basis: 256px; }
   .loc-add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px auto; align-items: end; }

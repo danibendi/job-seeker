@@ -5051,12 +5051,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "planned": {
-          "name": "planned",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
         "missed": {
           "name": "missed",
           "type": "boolean",
@@ -5113,6 +5107,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "recorded_at": {
           "name": "recorded_at",
           "type": "timestamp with time zone",
@@ -5138,27 +5138,6 @@
             },
             {
               "expression": "pair_index",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "web_search_pairs_task_query_unique": {
-          "name": "web_search_pairs_task_query_unique",
-          "columns": [
-            {
-              "expression": "task_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "query_hash",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -5204,6 +5183,19 @@
         "policy_hash": {
           "name": "policy_hash",
           "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "plan": {
+          "name": "plan",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -5347,7 +5339,7 @@
           "name": "identity_hash",
           "type": "varchar(64)",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "opened_hash": {
           "name": "opened_hash",

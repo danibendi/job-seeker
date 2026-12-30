@@ -4,12 +4,12 @@ function vacancies(count: number) {
   return `${count} distinct ${count === 1 ? "vacancy" : "vacancies"}`;
 }
 
-/** What a finished search's web part covered: each role and place, then every vacancy once. */
-export function WebSearchReportBody({ report, missedWhen, assistantLabel }: { report: WebSearchReport; missedWhen: string; assistantLabel: string }) {
+/** What a finished search's web part covered: each role and place, then every vacancy once. `latest` when no later search has reported. */
+export function WebSearchReportBody({ report, missedWhen, assistantLabel, latest }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; latest: boolean }) {
   if (!report.known) return <div className="ck web-report"><p>No report was saved. We can’t tell which searches ran or how many vacancies {assistantLabel} considered.</p></div>;
   const live = webSearchLiveCount(report);
   return <div className="ck web-report">
-    {webSearchGroups(report, missedWhen, assistantLabel).map((group) => <div key={group.heading}>
+    {webSearchGroups(report, missedWhen, assistantLabel, latest).map((group) => <div key={group.heading}>
       <div className="ck-h">{group.heading}</div>
       <ul className="pairs">{group.pairs.map((pair) => {
         const place = webSearchPlace(pair, report.pairs);
@@ -19,7 +19,7 @@ export function WebSearchReportBody({ report, missedWhen, assistantLabel }: { re
     </div>)}
     <div className="counts">
       <div className="ck-h">{vacancies(report.vacancies.distinct)} · {report.vacancies.opened} opened</div>
-      <dl className="outcomes">{webSearchOutcomes(report).map(({ label, count }) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>
+      <dl className="outcomes">{webSearchOutcomes(report).map(({ label, count, reason }) => <div className={reason && "why"} key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>
     </div>
     {live && <p className="note">{live}</p>}
     <p className="note">{assistantLabel} checks the first {VACANCIES_PER_SEARCH} distinct vacancies each search returns. It can still miss openings.</p>

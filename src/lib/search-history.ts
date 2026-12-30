@@ -85,8 +85,9 @@ function webSearchLines(web: WebSearchReport, stopped: unknown) {
 
 /** Whether a search read anything besides the public web. */
 function readOtherSources(result: SearchRowTask["result"]) {
-  const watchlist = result?.watchlist_coverage as { due?: unknown } | undefined;
-  return Boolean(result?.linkedin_coverage) || (typeof watchlist?.due === "number" && watchlist.due > 0);
+  const watchlist = (result?.watchlist_coverage ?? {}) as Record<string, unknown>;
+  // With no site due it may still have decided about roles from an earlier check.
+  return Boolean(result?.linkedin_coverage) || ["due", "saved", "not_fit"].some((key) => Number(watchlist[key]) > 0);
 }
 
 function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web: WebSearchReport | null): SearchOutcome {

@@ -21,6 +21,7 @@ import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 import { cancelledByOwner } from "@/lib/owner-cancel";
 import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, missedWhen, ownerSearchInProgress, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
+import type { WebSearchReport } from "@/lib/web-search-report";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -42,6 +43,11 @@ function iconFor(type: string, actor: string) {
   if (/cv|tailoring/.test(type)) return { Icon: FileText, tone: "" };
   if (/settings|notification/.test(type)) return { Icon: Settings2, tone: "" };
   return { Icon: actor === "assistant" ? Bot : ThumbsUp, tone: "" };
+}
+
+/** What the web searches of a search that ended with a plan for them covered. */
+function webReport(search: { status: string; webSearch: WebSearchReport | null }) {
+  return ["succeeded", "failed", "cancelled"].includes(search.status) && search.webSearch && !search.webSearch.skipped ? search.webSearch : null;
 }
 
 const OUTCOME_ICONS: Record<SearchOutcomeKind, typeof Clock3> = {
@@ -66,6 +72,8 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const interruptedRequests = new Set(data.interruptedRequestIds);
   const usualMinutes = usualSearchMinutes(data.searches);
   const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes, search.webSearch) }));
+  // The report of the last search to end says what comes first next time; in an older one that has already happened.
+  const latestReport = searches.filter(webReport).sort((left, right) => (right.completedAt?.getTime() ?? 0) - (left.completedAt?.getTime() ?? 0))[0]?.id;
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;
@@ -112,13 +120,12 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search, timeZone)].filter((note): note is string => Boolean(note));
         // A search with nothing to search for has no answer beyond the reason in its row.
         const answer = search.status === "succeeded" && search.outcome.kind !== "skipped" && search.result ? requestResponse(search.result) : null;
-        // A search that ended with a plan for its web searches says what they covered.
-        const web = ["succeeded", "failed", "cancelled"].includes(search.status) && search.webSearch && !search.webSearch.skipped ? search.webSearch : null;
+        const web = webReport(search);
         return <div className={`run-row srow${web ? " with-report" : answer || search.failure ? " with-answer" : ""}`} key={search.id} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
           <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user", "cancelled"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta outcome">{search.outcome.label}</span>{search.outcome.notes.map((note) => <span className="meta" key={note}>{note}</span>)}{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
             {search.failure && <p className="error tiny"><PlaceText text={search.failure} /></p>}
-            {web && <Disclosure quiet title={<span className="small">Web search</span>}><WebSearchReportBody report={web} missedWhen={missedWhen(web.previousRunAt, search.startedAt ?? search.createdAt, now, timeZone)} assistantLabel={assistantStatus.assistantLabel} /></Disclosure>}
+            {web && <Disclosure quiet title={<span className="small">Web search</span>}><WebSearchReportBody report={web} missedWhen={missedWhen(web.previousRunAt, search.startedAt ?? search.createdAt, now, timeZone)} assistantLabel={assistantStatus.assistantLabel} latest={search.id === latestReport} /></Disclosure>}
             {answer && <Disclosure quiet title={<span className="small">Answer</span>}><Markdown className="reader" content={answer} /></Disclosure>}
           </div>
         </div>;

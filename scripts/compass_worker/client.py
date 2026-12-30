@@ -274,11 +274,11 @@ class CompassClient:
             timeout_seconds=min(self.timeout_seconds, 10.0),
         )
 
-    def complete(self, task_id: str, claim_token: str, result: dict[str, Any]) -> dict[str, Any]:
+    def complete(self, task_id: str, claim_token: str, result: dict[str, Any], web_search: dict[str, Any] | None = None) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/worker/tasks/{quote(task_id, safe='')}/complete",
-            {"claim_token": claim_token, "result": result},
+            {"claim_token": claim_token, "result": result, **({"web_search": web_search} if web_search else {})},
         )
 
     def fail(
@@ -291,6 +291,7 @@ class CompassClient:
         waiting_for_user: bool = False,
         checkpoint: dict[str, Any] | None = None,
         pause_worker: str | None = None,
+        web_search: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "claim_token": claim_token,
@@ -304,6 +305,8 @@ class CompassClient:
             if not waiting_for_user:
                 raise ValueError("pause_worker requires waiting_for_user")
             body["pause_worker"] = pause_worker
+        if web_search:
+            body["web_search"] = web_search
         return self._request("POST", f"/api/worker/tasks/{quote(task_id, safe='')}/fail", body)
 
     def schedule_tick(self) -> dict[str, Any]:

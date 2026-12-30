@@ -19,12 +19,19 @@ export type WebSearchSkip = "no_roles" | "no_locations";
 /** checked: seen by the worker and recorded; unconfirmed: only recorded; untried: neither. */
 export type WebSearchPairState = "checked" | "blocked" | "unconfirmed" | "untried";
 
-/** What the worker saw the assistant do, as hashes; keys are `<attempt>:<number>`. */
+/** What the worker saw the assistant do, as hashes and counts. */
 export type WebSearchEvidence = {
-  searches: Record<string, string>;
+  /** Finished live searches, by `<attempt>:<number>`: a hash of the words and the plan they ran under. */
+  searches: Record<string, { words: string; plan: number; failed?: boolean }>;
   pages: string[];
-  /** Web calls that ended without a result, by attempt. */
+  /** Web calls that ended without a result and without saying what they were for, by attempt. */
   failed: Record<string, number>;
+  /** Those of them that a record since replaced accounted for: a search tried again does not give its use back. */
+  spent: Record<string, number>;
+  /** Live searches the worker counted, by attempt, also when it could not say in time what they were. */
+  total: Record<string, number>;
+  /** Pages opened since the attempt's first live search. */
+  opened: Record<string, number>;
   /** The worker's assistant program does not say what it searched for. */
   unreadable?: boolean;
 };
@@ -122,13 +129,14 @@ const SKIP_LABELS: Record<SkipReason, string> = {
   other: "Other reasons",
 };
 
-/** One line for each result. New matches always shows; other lines only when they count something. */
-export function webSearchOutcomes(report: WebSearchReport): Array<{ label: string; count: number }> {
+/** One line for each result, then why the skipped ones were. New matches always shows; other lines only when they count something. */
+export function webSearchOutcomes(report: WebSearchReport): Array<{ label: string; count: number; reason?: true }> {
   const { vacancies } = report;
+  const reasons = SKIP_REASONS.flatMap((reason) => vacancies.skipped[reason] ? [{ label: SKIP_LABELS[reason], count: vacancies.skipped[reason], reason: true as const }] : []);
   return [
     { label: "New matches", count: vacancies.new },
     ...(vacancies.known ? [{ label: "Already known", count: vacancies.known }] : []),
-    ...SKIP_REASONS.flatMap((reason) => vacancies.skipped[reason] ? [{ label: SKIP_LABELS[reason], count: vacancies.skipped[reason] }] : []),
+    ...(reasons.length ? [{ label: "Skipped", count: reasons.reduce((sum, { count }) => sum + count, 0) }, ...reasons] : []),
   ];
 }
 
@@ -137,9 +145,10 @@ export type WebSearchGroup = { heading: string; pairs: WebSearchReportPair[]; no
 /**
  * The report's lists: what was checked (gaps from the search before first),
  * what was blocked and what is left. `missedWhen` says when that search was,
- * for example "yesterday".
+ * for example "yesterday". Only the `latest` report says what comes first next
+ * time: after another search, that has happened.
  */
-export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string): WebSearchGroup[] {
+export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, latest = true): WebSearchGroup[] {
   const by = (state: WebSearchPairState) => report.pairs.filter((pair) => pair.state === state);
   const checked = by("checked");
   const caughtUp = checked.filter((pair) => pair.missed);
@@ -148,14 +157,15 @@ export function webSearchGroups(report: WebSearchReport, missedWhen: string, ass
   const untried = by("untried");
   // The worker saw more searches than the ones recorded, so a pair without a record may have been searched.
   const loose = report.searches > checked.length + blocked.length;
+  const next = latest ? " · first next time" : "";
   const groups: WebSearchGroup[] = [
     { heading: `Checked first · missed ${missedWhen}`, pairs: caughtUp },
     { heading: caughtUp.length ? "Checked next" : "Checked", pairs: rest },
-    { heading: `${loose ? "Not finished" : "Not tried"} · first next time`, pairs: untried },
-    { heading: "Not confirmed · first next time", pairs: by("unconfirmed") },
+    { heading: `${loose ? "Not finished" : "Not tried"}${next}`, pairs: untried },
+    { heading: `Not confirmed${next}`, pairs: by("unconfirmed") },
     {
       heading: "Blocked", pairs: blocked,
-      note: `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.`,
+      note: latest ? `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.` : undefined,
     },
   ];
   return groups.filter((group) => group.pairs.length > 0);

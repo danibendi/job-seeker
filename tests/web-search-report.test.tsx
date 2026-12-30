@@ -50,18 +50,21 @@ describe("a search row with a web search report", () => {
     const skipped = report([], { skipped: "no_roles" });
     expect(row(skipped)).toEqual(["skipped", "Web search skipped", "No target roles set"]);
     expect(row(skipped, { result: { watchlist_coverage: { due: 1 } } })).toEqual(["done", "Done", "Web search skipped: no target roles set"]);
+    // With no site due, a Watchlist role left from an earlier check was still decided.
+    expect(row(skipped, { result: { watchlist_coverage: { due: 0, saved: 0, not_fit: 2 } } })).toEqual(["done", "Done", "Web search skipped: no target roles set"]);
+    expect(row(skipped, { result: { watchlist_coverage: { due: 0, saved: 0, not_fit: 0 } } })[0]).toBe("skipped");
     // A queued retry has not ended, whatever its earlier attempt reported.
     expect(row(report(half), { status: "queued", result: null })).toEqual(["waiting", "Waiting"]);
   });
 });
 
 describe("the report", () => {
-  const text = (web: WebSearchReport, when = "yesterday") => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  const text = (web: WebSearchReport, when = "yesterday", latest = true) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" latest={latest} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
     expect(html).toContain("|Checked|Design Ops Lead|London · Hybrid|Service Designer|London · Hybrid|Not tried · first next time|Design Ops Lead|London · Remote|");
-    expect(html).toContain("|9 distinct vacancies · 7 opened|New matches|1|Already known|3|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
+    expect(html).toContain("|9 distinct vacancies · 7 opened|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
   });
 
   it("shows zero new matches but no other empty line, and what went first after a gap", () => {
@@ -69,7 +72,7 @@ describe("the report", () => {
     web.pairs[2].missed = true;
     const html = text(web);
     expect(html).toContain("|Checked first · missed yesterday|Design Ops Lead|London · Remote|Checked next|");
-    expect(html).toContain("|1 distinct vacancy · 0 opened|New matches|0|Different kind of role|1|Orbit");
+    expect(html).toContain("|1 distinct vacancy · 0 opened|New matches|0|Skipped|1|Different kind of role|1|Orbit");
   });
 
   it("says how many live searches ran when that is not one for each pair", () => {
@@ -79,6 +82,12 @@ describe("the report", () => {
     expect(over).toContain("|14 live searches ran, over the limit of 12.|");
     // Some of them may have been for the pairs without a record.
     expect(over).toContain("|Not finished · first next time|");
+  });
+
+  it("promises what comes first next time only until another search has run", () => {
+    const html = text(report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 }), "yesterday", false);
+    expect(html).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");
+    expect(html).not.toContain("next time");
   });
 
   it("puts a blocked search next in line, and admits when nothing is known", () => {

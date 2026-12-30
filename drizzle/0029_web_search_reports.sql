@@ -8,7 +8,6 @@ CREATE TABLE IF NOT EXISTS "web_search_pairs" (
 	"task_id" uuid NOT NULL,
 	"pair_index" integer NOT NULL,
 	"run_order" integer NOT NULL,
-	"planned" boolean NOT NULL,
 	"missed" boolean DEFAULT false NOT NULL,
 	"role" text NOT NULL,
 	"city" text NOT NULL,
@@ -18,6 +17,7 @@ CREATE TABLE IF NOT EXISTS "web_search_pairs" (
 	"radius_km" integer,
 	"outcome" varchar(20),
 	"query_hash" varchar(64),
+	"attempt" integer,
 	"recorded_at" timestamp with time zone,
 	"state" varchar(20)
 );
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS "web_search_pairs" (
 CREATE TABLE IF NOT EXISTS "web_search_runs" (
 	"task_id" uuid PRIMARY KEY NOT NULL,
 	"policy_hash" varchar(64) NOT NULL,
+	"plan" integer DEFAULT 1 NOT NULL,
+	"attempt" integer NOT NULL,
 	"skipped" varchar(20),
 	"search_limit" integer NOT NULL,
 	"posting_limit" integer,
@@ -43,7 +45,7 @@ CREATE TABLE IF NOT EXISTS "web_search_vacancies" (
 	"pair_id" uuid NOT NULL,
 	"position" integer NOT NULL,
 	"link_hash" varchar(64) NOT NULL,
-	"identity_hash" varchar(64) NOT NULL,
+	"identity_hash" varchar(64),
 	"opened_hash" varchar(64),
 	"known" boolean NOT NULL,
 	"verified" boolean DEFAULT false NOT NULL,
@@ -68,6 +70,5 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "web_search_pairs_task_pair_unique" ON "web_search_pairs" USING btree ("task_id","pair_index");--> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "web_search_pairs_task_query_unique" ON "web_search_pairs" USING btree ("task_id","query_hash");--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "web_search_runs_finished_idx" ON "web_search_runs" USING btree ("finished_at");--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "web_search_vacancies_pair_position_unique" ON "web_search_vacancies" USING btree ("pair_id","position");

@@ -50,7 +50,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
     if (params.operation === "complete") {
       if (!input.result) throw new WorkerHttpError("result is required", 400);
-      const result = await completeAgentTask(id, grant, input.result);
+      const result = await completeAgentTask(id, grant, input.result, undefined, undefined, input.web_search);
       scheduleNotificationDispatch();
       return Response.json({ task: publicAgentTask(result.task), replayed: result.replayed });
     }
@@ -58,8 +58,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (!input.error) throw new WorkerHttpError("error is required", 400);
       if (input.pause_worker && !input.waiting_for_user) throw new WorkerHttpError("pause_worker requires waiting_for_user", 400);
       const task = input.waiting_for_user
-        ? await waitAgentTaskForUser(id, grant, { ...input.checkpoint, message: input.error }, undefined, undefined, { pauseWorker: input.pause_worker })
-        : await failAgentTask(id, grant, input.error, { retryable: input.retryable ?? false, checkpoint: input.checkpoint });
+        ? await waitAgentTaskForUser(id, grant, { ...input.checkpoint, message: input.error }, undefined, undefined, { pauseWorker: input.pause_worker, webSearch: input.web_search })
+        : await failAgentTask(id, grant, input.error, { retryable: input.retryable ?? false, checkpoint: input.checkpoint, webSearch: input.web_search });
       scheduleNotificationDispatch();
       return Response.json({ task: publicAgentTask(task) });
     }

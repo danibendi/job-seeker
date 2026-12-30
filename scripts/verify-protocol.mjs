@@ -308,7 +308,8 @@ try {
  check(unseen.outcome==='recorded'&&unseen.confirmed===false&&Boolean(unseen.note),'a recorded search the worker has not seen is not confirmed');
  const proof={event:'progress',searches:[{n:1,query:'synthetic conductor jobs, London'}]};
  check((await report(webGrant,proof)).data.searches_left===11&&(await report(webGrant,proof)).data.searches_left===11,'a repeated worker report counts a live search once');
- check((await webMcp('record_web_search',{search_id:pairB.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).error,'one live search cannot stand for two pairs');
+ check((await webMcp('record_web_search',{search_id:pairA.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).confirmed===true,'the same record is confirmed once the worker has reported the search');
+ check((await webMcp('record_web_search',{search_id:pairB.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).confirmed===false,'one live search cannot stand for two pairs');
  check((await webMcp('record_web_search',{search_id:pairB.search_id,query:'Synthetic archivist jobs London',outcome:'results',vacancies:[{link:`https://example.com/jobs/${marker}-web`,company:'Synthetic Example Studio',title:'Synthetic archivist',decision:'saved',job_id:job.job_id}]},webGrant)).error,'a saved vacancy cannot borrow a job this search did not save');
  // The worker is lost: the next attempt keeps what is proven and has only the rest to do.
  await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${webTask.id}`;
@@ -317,13 +318,17 @@ try {
  const resumedPlan=await report(webRetry,limits);
  const retryPlan=(await webMcp('get_task_context',{},webRetry)).web_search;
  check(resumedPlan.data.searches_left===11&&retryPlan?.searches?.length===1&&retryPlan.searches[0].search_id===pairB.search_id,'a retry shares the searches already used and repeats no proven pair');
+ const spent=await report(webRetry,{...limits,time_limit_seconds:59});
+ const spentPlan=(await webMcp('get_task_context',{},webRetry)).web_search;
+ check(spent.data.stop==='time_limit'&&spentPlan.stop==='time_limit'&&spentPlan.searches.length===0&&spentPlan.waiting_for_the_next_search===1,'no search is handed out once a limit is used up');
  check((await report(webRetry,{event:'stop',stopped:'time_limit'})).status===200,'the worker records the limit that ended the web part');
- check((await operation(webTask.id,'complete',webRetry.claim_token,{result:{summary:'Synthetic web search.',web_search_coverage:{complete:true}}})).status===200,'the web search completes');
+ const terminal={result:{summary:'Synthetic web search.',web_search_coverage:{complete:true}},web_search:{event:'stop',total_searches:1}};
+ check((await operation(webTask.id,'complete',webRetry.claim_token,terminal)).status===200&&(await operation(webTask.id,'complete',webRetry.claim_token,terminal)).status===200,'the web search completes, and its completion can be repeated');
  const [{result:webResult}]=await db`select result from agent_tasks where id=${webTask.id}`;
  const webCoverage=webResult.web_search_coverage;
- check(webCoverage?.planned===2&&webCoverage.checked===1&&webCoverage.live_searches===1&&webCoverage.complete===false&&webCoverage.reason==='time_limit','the app derives the web search coverage and ignores the worker\'s own');
+ check(webCoverage?.planned===2&&webCoverage.checked===1&&webCoverage.live_searches===2&&webCoverage.complete===false&&webCoverage.reason==='time_limit','the app derives the web search coverage and ignores the worker\'s own');
  const [keptReport]=await db`select r.report,r::text run,(select string_agg(p::text,' ') from web_search_pairs p where p.task_id=r.task_id) pairs from web_search_runs r where r.task_id=${webTask.id}`;
- check(keptReport.report.pairs.map(pair=>pair.state).sort().join()==='checked,untried'&&!/jobs,? london/i.test(keptReport.run+keptReport.pairs),'the finished report is kept without the words that were searched');
+ check(keptReport.report.pairs.map(pair=>pair.state).sort().join()==='checked,unconfirmed'&&!/jobs,? london/i.test(keptReport.run+keptReport.pairs),'the finished report is kept without the words that were searched');
  // LinkedIn: a search with no other source is cancelled at its claim while LinkedIn cannot be read. No worker
  // receives it, and the task keeps why and which sources it asked for, so Activity can say so and a retry starts from them.
  await db`update agent_execution_settings set search_sources='{linkedin}'`;
