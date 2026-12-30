@@ -8,13 +8,14 @@ import type { AgentTaskGrant } from "@/lib/agent-task-contract";
 import { makeDedupeKey } from "@/lib/format";
 import { loadEffectiveSearchPolicy, lockEffectiveSearchPolicy, type EffectiveSearchPolicySnapshot } from "@/lib/search-settings-store";
 import { activeGrant, requireLiveLease, searchJobIds } from "@/lib/watchlist-checks";
+import { comparableTitle } from "@/lib/watchlist-sources";
 import {
-  NO_WEB_SEARCH_EVIDENCE, WEB_SEARCH_RESERVE_SECONDS, countWebVacancies, failedWebCalls, keepBlockedUse, orderWebSearchPairs, pageLinkHash, sameVacancy, searchWordsHash,
-  settleWebSearch, vacancyIdentityHash, webSearchGapReason, webSearchTargets, type SavedVacancy, type WebSearchPairHistory,
+  NO_WEB_SEARCH_EVIDENCE, WEB_SEARCH_RESERVE_SECONDS, countWebVacancies, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash,
+  settleWebSearch, vacancyIdentityHash, webSearchGapReason, webSearchTargets, withoutSearches, type SavedVacancy, type WebSearchPairHistory,
 } from "@/lib/web-search-plan";
 import {
   SKIP_REASONS, VACANCIES_PER_SEARCH, WEB_SEARCH_LIMIT, checkedPairs, webSearchComplete, webSearchSkipLabel,
-  type WebSearchEvidence, type WebSearchGapReason, type WebSearchReport, type WebSearchSkip,
+  type WebSearchEvidence, type WebSearchGapReason, type WebSearchPairState, type WebSearchReport, type WebSearchSkip,
 } from "@/lib/web-search-report";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
@@ -38,15 +39,18 @@ export const webSearchUpdateSchema = z.object({
   time_limit_seconds: z.number().int().min(0).max(86_400).optional(),
   max_searches: z.number().int().min(0).max(1_000).optional(),
   max_postings: z.number().int().min(0).max(10_000).optional(),
-  /** Finished live searches, numbered within this attempt, so a repeated report changes nothing. */
-  searches: z.array(z.object({ n: z.number().int().min(1).max(10_000), query: z.string().max(4_000), failed: z.boolean().optional() })).max(200).default([]),
+  /**
+   * Finished live searches, and calls that failed without saying what for (no
+   * query), numbered within this attempt, so a repeated report changes nothing.
+   * Each names the preferences the assistant was working from when it began.
+   */
+  searches: z.array(z.object({ n: z.number().int().min(1).max(10_000), query: z.string().max(4_000), failed: z.boolean().optional(), policy_hash: z.string().length(64) })).max(200).default([]),
   /** Finished live searches in this attempt, counted from its start: it stands even when one of them never arrives. */
   total_searches: z.number().int().min(0).max(10_000).default(0),
+  /** Pages opened since this attempt's first live search. */
   pages: z.array(z.string().min(1).max(4_000)).max(200).default([]),
-  /** Pages opened in this attempt since its first live search, counted from its start. */
+  /** How many of them there are in this attempt, counted from its start. */
   opened_postings: z.number().int().min(0).max(10_000).default(0),
-  /** Web calls in this attempt that ended without a result or the words searched for, counted from its start. */
-  failed_calls: z.number().int().min(0).max(10_000).default(0),
   /** The assistant program used the web without saying what for. */
   unreadable: z.boolean().optional(),
   stopped: z.enum(["time_limit", "search_limit", "posting_limit"]).optional(),
@@ -99,9 +103,8 @@ async function loadHistory(tx: Tx, taskId: string, policyHash: string): Promise<
 async function writePlan(tx: Tx, run: RunRow, policy: EffectiveSearchPolicySnapshot, now: Date) {
   const { targets, skipped } = webSearchTargets(policy.effectivePolicy);
   const history = await loadHistory(tx, run.taskId, policy.policyHash);
-  const evidence = keepBlockedUse(run.evidence, settleWebSearch(await loadPairs(tx, run.taskId), run.evidence, run.plan).silent);
   await tx.delete(webSearchPairs).where(eq(webSearchPairs.taskId, run.taskId));
-  const [planned] = await tx.update(webSearchRuns).set({ policyHash: policy.policyHash, plan: run.plan + 1, skipped, evidence, previousRunAt: history.previousRunAt, stopReason: null, updatedAt: now }).where(eq(webSearchRuns.taskId, run.taskId)).returning();
+  const [planned] = await tx.update(webSearchRuns).set({ policyHash: policy.policyHash, plan: run.plan + 1, skipped, previousRunAt: history.previousRunAt, stopReason: null, updatedAt: now }).where(eq(webSearchRuns.taskId, run.taskId)).returning();
   if (targets.length) {
     await tx.insert(webSearchPairs).values(orderWebSearchPairs(targets.length, history.pairs).map(({ pairIndex, missed, runOrder }) => ({ taskId: run.taskId, pairIndex, missed, runOrder, ...targets[pairIndex] })));
   }
@@ -110,55 +113,58 @@ async function writePlan(tx: Tx, run: RunRow, policy: EffectiveSearchPolicySnaps
 
 async function startWebSearch(tx: Tx, task: TaskRow, input: WebSearchUpdate, now: Date) {
   const policy = await loadEffectiveSearchPolicy(tx);
-  const previous = await loadRun(tx, task.id);
-  const used = previous ? settleWebSearch(await loadPairs(tx, task.id), previous.evidence, previous.plan).used : 0;
-  const values = {
-    attempt: task.attemptCount,
-    // The limit is for the whole search with its retries; the operator's page limit is for each attempt.
-    searchLimit: Math.min(WEB_SEARCH_LIMIT, used + (input.max_searches ?? WEB_SEARCH_LIMIT)),
-    postingLimit: input.max_postings ?? null,
-    deadlineAt: new Date(now.getTime() + (input.time_limit_seconds ?? 0) * 1_000),
-    // A search tried again opens its report again; what it already covered stays.
-    stopReason: null, report: null, finishedAt: null, updatedAt: now,
-  };
-  let [run] = await tx.insert(webSearchRuns).values({ taskId: task.id, policyHash: policy.policyHash, plan: 0, evidence: NO_WEB_SEARCH_EVIDENCE, ...values })
-    .onConflictDoUpdate({ target: webSearchRuns.taskId, set: values }).returning();
-  if (!previous || previous.policyHash !== policy.policyHash) run = await writePlan(tx, run, policy, now);
+  let run = await loadRun(tx, task.id);
+  // An attempt that asks again did not get the answer: its limits and its deadline stand.
+  if (!run || !followsPlan(run, task)) {
+    const used = run ? settleWebSearch(await loadPairs(tx, task.id), run.evidence).used : 0;
+    const values = {
+      attempt: task.attemptCount,
+      // The limit is for the whole search with its retries; the operator's page limit is for each attempt.
+      searchLimit: Math.min(WEB_SEARCH_LIMIT, used + (input.max_searches ?? WEB_SEARCH_LIMIT)),
+      postingLimit: input.max_postings ?? null,
+      deadlineAt: new Date(now.getTime() + (input.time_limit_seconds ?? 0) * 1_000),
+      // A search tried again opens its report again; what it already covered stays.
+      stopReason: null, report: null, finishedAt: null, updatedAt: now,
+    };
+    [run] = await tx.insert(webSearchRuns).values({ taskId: task.id, policyHash: policy.policyHash, plan: 0, evidence: NO_WEB_SEARCH_EVIDENCE, ...values })
+      .onConflictDoUpdate({ target: webSearchRuns.taskId, set: values }).returning();
+  }
+  if (run.plan === 0 || run.policyHash !== policy.policyHash) run = await writePlan(tx, run, policy, now);
   const skipped = run.skipped as WebSearchSkip | null;
   if (skipped) return { state: "skipped" as const, reason: skipped, message: `Web search skipped: ${webSearchSkipLabel(skipped).toLowerCase()}.` };
   const pairs = await loadPairs(tx, task.id);
   const step = await webSearchStep(tx, task, run, pairs, policy.settings.schedule.maxJobs, now);
   if (step.stop) await tx.update(webSearchRuns).set({ stopReason: step.stop }).where(eq(webSearchRuns.taskId, task.id));
   return {
-    state: "planned" as const, searches: pairs.length, searches_left: step.searchesLeft,
+    state: "planned" as const, policy_hash: run.policyHash, searches: pairs.length, searches_left: step.searchesLeft,
     ...(step.postingsLeft === null ? {} : { postings_left: step.postingsLeft }),
-    // A limit already used up: there is nothing to start an assistant for unless another source needs one.
-    ...(step.stop ? { stop: step.stop } : {}),
+    // A limit already used up, or every pair checked by an earlier attempt: there is nothing to start an assistant for unless another source needs one.
+    ...webSearchStop(step),
   };
 }
 
-function mergeEvidence(current: WebSearchEvidence, input: WebSearchUpdate, attempt: number, plan: number): WebSearchEvidence {
-  const searches = { ...current.searches };
-  for (const { n, query, failed } of input.searches) {
-    // The first report of a search stands: a repeated or conflicting one changes nothing.
-    searches[`${attempt}:${n}`] ??= { words: searchWordsHash(query) ?? "", plan, ...(failed ? { failed } : {}) };
+function mergeEvidence(run: RunRow, input: WebSearchUpdate, attempt: number): WebSearchEvidence {
+  const { evidence } = run;
+  const calls = { ...evidence.calls };
+  for (const { n, query, failed, policy_hash } of input.searches) {
+    // The first report of a call stands: a repeated or conflicting one changes nothing. One made for other preferences is counted but proves nothing now, however late it arrives.
+    calls[`${attempt}:${n}`] ??= { words: searchWordsHash(query) ?? "", plan: policy_hash === run.policyHash ? run.plan : 0, ...(failed ? { failed } : {}) };
   }
   const most = (counts: Record<string, number>, count: number) => ({ ...counts, [attempt]: Math.max(counts[attempt] ?? 0, count) });
   return {
-    searches,
-    pages: [...new Set([...current.pages, ...input.pages.map(pageLinkHash)])].slice(0, MAX_PAGES),
-    failed: most(current.failed, input.failed_calls),
-    spent: current.spent,
-    total: most(current.total, input.total_searches),
-    opened: most(current.opened, input.opened_postings),
-    ...(input.unreadable || current.unreadable ? { unreadable: true } : {}),
+    ...evidence, calls,
+    pages: [...new Set([...evidence.pages, ...input.pages.map(pageLinkHash)])].slice(0, MAX_PAGES),
+    total: most(evidence.total, input.total_searches),
+    opened: most(evidence.opened, input.opened_postings),
+    ...(input.unreadable ? { unreadable: attempt } : {}),
   };
 }
 
 async function reportWebSearch(tx: Tx, task: Pick<TaskRow, "id" | "attemptCount">, run: RunRow, input: WebSearchUpdate, now: Date) {
-  const evidence = mergeEvidence(run.evidence, input, task.attemptCount, run.plan);
+  const pairs = await loadPairs(tx, task.id);
+  const evidence = matchWebCalls(pairs, mergeEvidence(run, input, task.attemptCount), run.plan);
   await tx.update(webSearchRuns).set({ evidence, ...(input.stopped ? { stopReason: input.stopped } : {}), updatedAt: now }).where(eq(webSearchRuns.taskId, task.id));
-  return evidence;
+  return settleWebSearch(pairs, evidence);
 }
 
 /** The worker's last word on its web use, sent with the write that ends an attempt, so none of it depends on an earlier report arriving. */
@@ -187,9 +193,9 @@ export async function updateWebSearch(taskId: string, grant: AgentTaskGrant, inp
     }
     const run = await loadRun(tx, task.id);
     if (!run || !followsPlan(run, task)) throw new WorkerHttpError("This search has no web search plan to report on", 409);
-    const evidence = await reportWebSearch(tx, task, run, input, now);
+    const { used } = await reportWebSearch(tx, task, run, input, now);
     await requireLiveLease(tx, task.id);
-    return { state: run.skipped ? "skipped" as const : "planned" as const, searches_left: Math.max(0, run.searchLimit - settleWebSearch(await loadPairs(tx, task.id), evidence, run.plan).used) };
+    return { state: run.skipped ? "skipped" as const : "planned" as const, searches_left: Math.max(0, run.searchLimit - used) };
   });
 }
 
@@ -221,7 +227,7 @@ async function reachedSaveLimit(tx: Tx, task: Pick<TaskRow, "id" | "payload">, m
  * worker's report of it arrives is counted too, so none is offered in its place.
  */
 async function webSearchStep(tx: Tx, task: TaskRow, run: RunRow, pairs: readonly PairRow[], maxJobs: number, now: Date) {
-  const { states, used } = settleWebSearch(pairs, run.evidence, run.plan);
+  const { states, used } = settleWebSearch(pairs, run.evidence);
   const mine = pairs.filter((pair) => pair.outcome !== null && pair.attempt === task.attemptCount);
   const left = pairs.filter((pair) => states.get(pair.id) !== "checked" && !mine.includes(pair));
   const claimed = mine.filter((pair) => states.get(pair.id) === "unconfirmed").length;
@@ -231,6 +237,11 @@ async function webSearchStep(tx: Tx, task: TaskRow, run: RunRow, pairs: readonly
   const stop: WebSearchGapReason | null = !left.length ? null
     : secondsLeft === 0 ? "time_limit" : await reachedSaveLimit(tx, task, maxJobs) ? "vacancy_limit" : postingsLeft === 0 ? "posting_limit" : searchesLeft === 0 ? "search_limit" : null;
   return { next: stop ? [] : left.slice(0, searchesLeft), left: left.length, stop, searchesLeft, secondsLeft, postingsLeft };
+}
+
+/** Why nothing is handed out, when nothing is. */
+function webSearchStop(step: Awaited<ReturnType<typeof webSearchStep>>) {
+  return step.stop ? { stop: step.stop } : step.left ? {} : { stop: "plan_finished" as const };
 }
 
 function pairForAssistant(pair: PairRow) {
@@ -258,7 +269,7 @@ export async function webSearchTaskContext(task: TaskRow, policy: EffectiveSearc
   const step = await webSearchStep(tx, task, run, await loadPairs(tx, task.id), policy.settings.schedule.maxJobs, new Date());
   return {
     searches: step.next.map(pairForAssistant),
-    ...(step.stop ? { stop: step.stop } : {}),
+    ...webSearchStop(step),
     searches_left: step.searchesLeft,
     vacancies_per_search: VACANCIES_PER_SEARCH,
     // Fixed for the attempt, so reading the context in parts never sees it move.
@@ -284,24 +295,32 @@ export const webSearchRecordSchema = z.object({
 });
 
 /** Checks what the assistant says about each vacancy against what the app knows. */
-async function vacancyRows(tx: Tx, task: TaskRow, vacancies: z.infer<typeof webSearchRecordSchema>["vacancies"]) {
+async function vacancyRows(tx: Tx, task: TaskRow, vacancies: z.infer<typeof webSearchRecordSchema>["vacancies"], pairs: readonly PairRow[]) {
   if (!vacancies.length) return [];
+  // One job in two of the plan's cities is two vacancies, however alike they read.
+  const cities = [...new Set(pairs.map((pair) => comparableTitle(pair.city)).filter(Boolean))];
+  const citiesIn = (place: string | null | undefined) => cities.filter((city) => ` ${comparableTitle(place ?? "")} `.includes(` ${city} `));
+  const elsewhere = (place: string | null, other: string | undefined) => {
+    const [here, there] = [citiesIn(place), citiesIn(other)];
+    return here.length > 0 && there.length > 0 && !here.some((city) => there.includes(city));
+  };
   const returned = new Set(searchJobIds(task));
   const links = vacancies.flatMap((vacancy) => [vacancy.link, vacancy.opened_link ?? ""]).filter(Boolean);
   const keys = vacancies.map((vacancy) => makeDedupeKey(vacancy.company, vacancy.title, vacancy.place));
   const named = vacancies.flatMap((vacancy) => vacancy.job_id ? [vacancy.job_id] : []);
-  const inJobs = await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, dedupeKey: jobs.dedupeKey, company: companies.name }).from(jobs).innerJoin(companies, eq(companies.id, jobs.companyId))
+  const inJobs = await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, location: jobs.location, dedupeKey: jobs.dedupeKey, company: companies.name }).from(jobs).innerJoin(companies, eq(companies.id, jobs.companyId))
     .where(or(inArray(jobs.url, links), inArray(jobs.dedupeKey, keys), ...(named.length ? [inArray(jobs.id, named)] : [])));
   return vacancies.map((vacancy, index) => {
     const label = `Vacancy ${index + 1}`;
     const pages = [vacancy.link, ...(vacancy.opened_link ? [vacancy.opened_link] : [])].map(pageLinkHash);
     const samePage = (job: (typeof inJobs)[number]) => job.url !== null && pages.includes(pageLinkHash(job.url));
+    const sameNames = (job: (typeof inJobs)[number]) => sameVacancy({ company: job.company, title: job.title }, vacancy) && !elsewhere(job.location, vacancy.place);
     const job = vacancy.job_id
       ? inJobs.find(({ id }) => id === vacancy.job_id)
-      : inJobs.find(samePage) ?? inJobs.find((entry) => entry.dedupeKey === keys[index] && sameVacancy({ company: entry.company, title: entry.title }, vacancy));
+      : inJobs.find(samePage) ?? inJobs.find((entry) => entry.dedupeKey === keys[index] && sameNames(entry));
     if (vacancy.job_id && !returned.has(vacancy.job_id)) throw new WorkerHttpError(`${label}: job_id must be one that save_job returned to this search`, 400);
-    if (vacancy.job_id && !(job && (samePage(job) || sameVacancy({ company: job.company, title: job.title }, vacancy)))) {
-      throw new WorkerHttpError(`${label}: job_id belongs to another vacancy. Use the company and title you saved, or give the page you saved it from as opened_link`, 400);
+    if (vacancy.job_id && !(job && (samePage(job) || sameNames(job)))) {
+      throw new WorkerHttpError(`${label}: job_id belongs to another vacancy. Use the company, title and place you saved, or give the page you saved it from as opened_link`, 400);
     }
     if (vacancy.decision !== "skipped" && !job) throw new WorkerHttpError(`${label}: ${vacancy.decision} needs the job_id that save_job returned`, 400);
     if (vacancy.decision === "skipped" && !vacancy.reason) throw new WorkerHttpError(`${label}: skipped needs a reason`, 400);
@@ -334,35 +353,46 @@ export async function recordWebSearch(task: TaskRow, input: z.infer<typeof webSe
   const queryHash = searchWordsHash(input.query);
   if (!queryHash) throw new WorkerHttpError("query must hold the words you searched for", 400);
   const now = new Date();
-  const before = settleWebSearch(pairs, run.evidence, run.plan);
-  const state = before.states.get(pair.id);
-  const silent = before.silent.some(({ id }) => id === pair.id);
-  // What is confirmed stays as it was first recorded. A search recorded as blocked in this attempt stays so until it has been run.
-  const keep = state === "checked" || (state === "blocked" && pair.attempt === task.attemptCount && input.outcome === "blocked");
-  // A blocked search is used up even when it is tried again; the same record sent twice is one search.
-  const usedAgain = silent && (!keep || (pair.queryHash !== queryHash && before.failuresLeft(task.attemptCount) > 0));
-  if (usedAgain) [run] = await tx.update(webSearchRuns).set({ evidence: keepBlockedUse(run.evidence, [pair]), updatedAt: now }).where(eq(webSearchRuns.taskId, task.id)).returning();
+  const state = settleWebSearch(pairs, run.evidence).states.get(pair.id);
+  const repeated = pair.outcome === input.outcome && pair.queryHash === queryHash && pair.attempt === task.attemptCount;
+  // What is confirmed stays as it was first recorded, and so does a blocked search sent twice.
+  const keep = state === "checked" || (state === "blocked" && repeated);
   if (!keep) {
-    const rows = await vacancyRows(tx, task, input.vacancies);
-    await tx.update(webSearchPairs).set({ outcome: input.outcome, queryHash, attempt: task.attemptCount, recordedAt: now }).where(eq(webSearchPairs.id, pair.id));
+    const rows = await vacancyRows(tx, task, input.vacancies, pairs);
+    // A record sent again keeps its turn: when two pairs name the same words, the first one gets the search.
+    await tx.update(webSearchPairs).set({ outcome: input.outcome, queryHash, attempt: task.attemptCount, recordedAt: repeated ? pair.recordedAt : now }).where(eq(webSearchPairs.id, pair.id));
     await tx.delete(webSearchVacancies).where(eq(webSearchVacancies.pairId, pair.id));
     if (rows.length) await tx.insert(webSearchVacancies).values(rows.map((row) => ({ pairId: pair.id, ...row })));
     pairs = await loadPairs(tx, task.id);
+    const evidence = matchWebCalls(pairs, releaseWebCall(run.evidence, pair.id), run.plan);
+    [run] = await tx.update(webSearchRuns).set({ evidence, updatedAt: now }).where(eq(webSearchRuns.taskId, task.id)).returning();
   }
   const step = await webSearchStep(tx, task, run, pairs, policy.settings.schedule.maxJobs, now);
   // Remembered as soon as it applies, so the report can say what cut the plan short.
   if (step.stop) await tx.update(webSearchRuns).set({ stopReason: step.stop, updatedAt: now }).where(eq(webSearchRuns.taskId, task.id));
   await requireLiveLease(tx, task.id);
-  const confirmed = settleWebSearch(pairs, run.evidence, run.plan).states.get(pair.id) !== "unconfirmed";
+  const confirmed = settleWebSearch(pairs, run.evidence).states.get(pair.id) !== "unconfirmed";
   return {
     outcome: keep ? "already_recorded" : "recorded",
     confirmed,
     ...(confirmed || input.outcome === "blocked" ? {} : { note: "The worker has not reported a live search with these words for this role and place so far. If you searched with these exact words, go on and do not search again. If you used other words, record this search again with them. One live search counts for one role and place only; without its own it stays unfinished." }),
     next_search: step.next.length ? pairForAssistant(step.next[0]) : null,
-    stop: step.left ? step.stop : "plan_finished",
+    stop: null, ...webSearchStop(step),
     searches_left: step.searchesLeft, seconds_left: step.secondsLeft,
     ...(step.postingsLeft === null ? {} : { postings_left: step.postingsLeft }),
   };
+}
+
+/**
+ * Takes the words this search looked for and links out of what is written about
+ * it, as its report holds targets and counts only. A search that planned
+ * nothing keeps its text as it is.
+ */
+export async function webSearchAnswer(tx: Tx, task: Pick<TaskRow, "id">): Promise<(text: string) => string> {
+  const run = await readRun(tx, task.id);
+  if (!run) return (text) => text;
+  const hashes = [...Object.values(run.evidence.calls).map((call) => call.words), ...(await loadPairs(tx, task.id)).map((pair) => pair.queryHash ?? "")].filter(Boolean);
+  return (text) => withoutSearches(text, hashes) || "The search ended.";
 }
 
 export type WebSearchCoverage = {
@@ -388,7 +418,7 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
   const run = await loadRun(tx, task.id);
   if (!run) return null;
   const pairs = await loadPairs(tx, task.id);
-  const { states, used } = settleWebSearch(pairs, run.evidence, run.plan);
+  const { states, used } = settleWebSearch(pairs, run.evidence);
   for (const state of ["checked", "blocked", "unconfirmed", "untried"] as const) {
     const ids = pairs.filter((pair) => states.get(pair.id) === state).map((pair) => pair.id);
     if (ids.length) await tx.update(webSearchPairs).set({ state }).where(inArray(webSearchPairs.id, ids));
@@ -397,13 +427,16 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
     await tx.update(webSearchRuns).set({ report: null, finishedAt: now, updatedAt: now }).where(eq(webSearchRuns.taskId, task.id));
     return null;
   }
-  const checked = pairs.filter((pair) => states.get(pair.id) === "checked").map((pair) => pair.id);
+  const inState = (state: WebSearchPairState) => pairs.filter((pair) => states.get(pair.id) === state);
+  const checked = inState("checked").map((pair) => pair.id);
   const vacancies = checked.length
     ? await tx.select({ vacancy: webSearchVacancies }).from(webSearchVacancies).innerJoin(webSearchPairs, eq(webSearchPairs.id, webSearchVacancies.pairId))
       .where(inArray(webSearchVacancies.pairId, checked)).orderBy(asc(webSearchPairs.runOrder), asc(webSearchVacancies.position))
     : [];
   const skipped = run.skipped as WebSearchSkip | null;
-  const claimed = pairs.filter((pair) => states.get(pair.id) === "unconfirmed" && pair.attempt === run.attempt).length;
+  const claimed = inState("unconfirmed").filter((pair) => pair.attempt === run.attempt).length;
+  const settled = checked.length + inState("blocked").length;
+  const counted = countWebVacancies(vacancies.map((row) => row.vacancy), { saved: skipped ? [] : await savedVacancies(tx, task), pages: new Set(run.evidence.pages), unfinished: settled < pairs.length && used > settled });
   const report: WebSearchReport = {
     version: 1,
     skipped,
@@ -412,11 +445,11 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
     searches: used,
     reason: skipped ? null : webSearchGapReason({
       states: [...states.values()], used: used + claimed, limit: run.searchLimit,
-      stopReason: run.stopReason as WebSearchGapReason | null, unreadable: run.evidence.unreadable === true && Object.keys(run.evidence.searches).length === 0,
+      stopReason: run.stopReason as WebSearchGapReason | null, unreadable: run.evidence.unreadable === run.attempt,
     }),
-    known: skipped !== null || used > 0 || run.evidence.pages.length > 0 || failedWebCalls(run.evidence) > 0 || pairs.some((pair) => pair.outcome !== null),
+    known: skipped !== null || used > 0 || counted.distinct > 0 || Object.keys(run.evidence.calls).length > 0 || pairs.some((pair) => pair.outcome !== null),
     previousRunAt: run.previousRunAt?.toISOString() ?? null,
-    vacancies: countWebVacancies(vacancies.map((row) => row.vacancy), { saved: skipped ? [] : await savedVacancies(tx, task), pages: new Set(run.evidence.pages) }),
+    vacancies: counted,
   };
   await tx.update(webSearchRuns).set({ report, finishedAt: now, updatedAt: now }).where(eq(webSearchRuns.taskId, task.id));
   if (skipped) return { skipped_reason: skipped };

@@ -36,7 +36,9 @@ def emit(event):
 
 
 def web_call(action):
-    emit({"type": "item.completed", "item": {"id": f"item_{time.monotonic_ns()}", "type": "web_search", "query": action.get("query", ""), "action": action}})
+    call = {"id": f"item_{time.monotonic_ns()}", "type": "web_search", "query": action.get("query", ""), "action": action}
+    emit({"type": "item.started", "item": {**call, "action": {"type": "other"}}})
+    emit({"type": "item.completed", "item": call})
 
 
 def tool(name, **arguments):
@@ -52,7 +54,7 @@ def tool(name, **arguments):
     reply = envelope.get("result") or {}
     text = "".join(part.get("text", "") for part in reply.get("content", []))
     refused = "error" in envelope or reply.get("isError")
-    emit({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": name, "status": "failed" if refused else "completed"}})
+    emit({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": name, "result": {"content": [{"type": "text", "text": text}], "structured_content": None}, "status": "failed" if refused else "completed"}})
     return (None, text or str(envelope.get("error"))) if refused else (json.loads(text), None)
 
 

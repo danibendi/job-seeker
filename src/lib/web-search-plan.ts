@@ -61,10 +61,60 @@ function sha256(value: string) {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-/** A search's words without case, spacing or punctuation: both reports of one search give the same hash. */
+/**
+ * A search's words without case, spacing or punctuation, as their number and a
+ * hash: both reports of one search give the same, and the number says how many
+ * words of a text to compare with it.
+ */
 export function searchWordsHash(query: string) {
   const words = comparableTitle(query);
-  return words ? sha256(`query:${words}`) : null;
+  return words ? `${words.split(" ").length}-${sha256(`query:${words}`).slice(0, 56)}` : null;
+}
+
+/** Longer than any answer a worker sends for a planned search. */
+const MAX_ANSWER_CHARS = 20_000;
+const QUOTES = "\"'`“”„‘’‚«»";
+const ADDRESS_END = "[^\\s.,;:!?)\\]\"'”’»>]";
+const LINKS: ReadonlyArray<readonly [RegExp, string]> = [
+  // Search operators, such as site:careers.northstar-loom.example.
+  [/[-(]*\b(?:site|(?:all)?in(?:url|title|text|anchor)|filetype):(?:"[^"]*"|\S+)/giu, "…"],
+  // A Markdown link keeps its text.
+  [/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu, "$1"],
+  [new RegExp(`<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu"), ""],
+  // An address written without https://, told from a plain name by its path. "Node.js/React" is no address.
+  [new RegExp(`(?<![\\p{L}\\p{N}.-])(?:[\\p{L}\\p{N}-]+\\.)+(?!js\\b)\\p{L}{2,}(?::\\d+)?[/?#](?:\\S*${ADDRESS_END})?`, "giu"), ""],
+];
+
+/**
+ * What an assistant wrote about its search, without the words it searched for
+ * (known only by their hashes), search operators or links. One or two words are
+ * taken out only between quotation marks: anywhere else they are ordinary text.
+ */
+export function withoutSearches(text: string, hashes: Iterable<string>) {
+  const known = new Set(hashes);
+  const sizes = [...new Set([...known].map((hash) => Number(hash.split("-")[0])))].sort((left, right) => right - left);
+  let rest = text.slice(0, MAX_ANSWER_CHARS);
+  const words = [...rest.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
+  const quoted = (start: number, end: number) => start > 0 && end < rest.length && QUOTES.includes(rest[start - 1]) && QUOTES.includes(rest[end]);
+  const cuts: Array<{ start: number; end: number }> = [];
+  for (const size of sizes) {
+    for (let from = 0; from + size <= words.length; from += 1) {
+      const [start, end] = [words[from].start, words[from + size - 1].end];
+      if (size < 3 && !quoted(start, end)) continue;
+      if (known.has(searchWordsHash(words.slice(from, from + size).map(({ word }) => word).join(" "))!)) cuts.push({ start, end });
+    }
+  }
+  // From the end, so earlier positions stay right. Overlapping ones go together.
+  let open: { start: number; end: number } | null = null;
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const cut of cuts.sort((left, right) => left.start - right.start)) {
+    if (open && cut.start < open.end) open.end = Math.max(open.end, cut.end);
+    else merged.push(open = { ...cut });
+  }
+  for (const { start, end } of merged.reverse()) rest = `${rest.slice(0, start)}…${rest.slice(end)}`;
+  for (const [pattern, replacement] of LINKS) rest = rest.replace(pattern, replacement);
+  rest = rest.replace(new RegExp(`[${QUOTES}]*…(?:[\\s${QUOTES}]*…)*[${QUOTES}]*`, "gu"), "…").replace(/\(\s*\)/gu, "").replace(/[ \t]+([.,;:!?])/gu, "$1").replace(/,(?:\s*,)+/gu, ",").replace(/[ \t]{2,}/gu, " ").trim();
+  return /[\p{L}\p{N}]/u.test(rest) ? rest : "";
 }
 
 /** A page's address without tracking parts, so the two reports of one page give the same hash. */
@@ -88,63 +138,59 @@ export function vacancyIdentityHash(company: string, title: string, place?: stri
   return parts[0] && parts[1] ? sha256(`vacancy:${parts.join("::")}`) : null;
 }
 
-export const NO_WEB_SEARCH_EVIDENCE: WebSearchEvidence = { searches: {}, pages: [], failed: {}, spent: {}, total: {}, opened: {} };
-
-const sum = (counts: Record<string, number>) => Object.values(counts).reduce((total, count) => total + count, 0);
-
-export function failedWebCalls(evidence: WebSearchEvidence) {
-  return sum(evidence.failed);
-}
+export const NO_WEB_SEARCH_EVIDENCE: WebSearchEvidence = { calls: {}, pages: [], total: {}, opened: {} };
 
 export type RecordedPair = { id: string; runOrder: number; outcome: string | null; queryHash: string | null; attempt: number | null; recordedAt: Date | null };
 
 /**
- * What can be said about each pair, and how many live searches were used.
- *
- * A pair is checked only when the assistant recorded it and the worker saw
- * those words searched in the same attempt, under the same plan. Each live
- * search vouches for one pair, the one recorded first. A blocked search may
- * leave no words behind, so it also counts when the worker saw a web call fail
- * in that attempt that nothing else accounts for.
+ * Gives each recorded pair the web call that vouches for it, when the worker
+ * saw one: those words searched in the same attempt, under the same plan. Each
+ * call vouches for one pair, the one recorded first. A blocked search may leave
+ * no words behind, so a call that failed without any also vouches for it. What
+ * is once given is stored and stays, whatever is reported or recorded later.
  */
-export function settleWebSearch(pairs: readonly RecordedPair[], evidence: WebSearchEvidence, plan: number) {
-  const seen = Object.entries(evidence.searches).map(([key, search]) => ({ ...search, attempt: Number(key.split(":")[0]), taken: false }));
-  const failuresLeft = new Map(Object.entries(evidence.failed).map(([attempt, count]) => [Number(attempt), count - (evidence.spent[attempt] ?? 0)]));
-  const states = new Map<string, WebSearchPairState>();
-  /** Pairs whose blocked search is known only from a failed call. */
-  const silent: RecordedPair[] = [];
-  for (const pair of [...pairs].sort((left, right) => (left.recordedAt?.getTime() ?? 0) - (right.recordedAt?.getTime() ?? 0) || left.runOrder - right.runOrder)) {
-    if (pair.outcome === null || pair.attempt === null) { states.set(pair.id, "untried"); continue; }
-    const blocked = pair.outcome === "blocked";
-    const proof = seen.find((search) => !search.taken && search.plan === plan && search.attempt === pair.attempt && search.words !== "" && search.words === pair.queryHash && (blocked || !search.failed));
-    const failures = failuresLeft.get(pair.attempt) ?? 0;
-    if (proof) {
-      proof.taken = true;
-      states.set(pair.id, blocked ? "blocked" : "checked");
-    } else if (blocked && failures > 0) {
-      failuresLeft.set(pair.attempt, failures - 1);
-      silent.push(pair);
-      states.set(pair.id, "blocked");
-    } else states.set(pair.id, "unconfirmed");
+export function matchWebCalls(pairs: readonly RecordedPair[], evidence: WebSearchEvidence, plan: number): WebSearchEvidence {
+  const calls = { ...evidence.calls };
+  const backed = new Set(Object.values(calls).map((call) => call.pair));
+  const waiting = pairs.filter((pair) => pair.outcome !== null && !backed.has(pair.id))
+    .sort((left, right) => (left.recordedAt?.getTime() ?? 0) - (right.recordedAt?.getTime() ?? 0) || left.runOrder - right.runOrder);
+  for (const pair of waiting) {
+    const free = Object.entries(calls).filter(([key, call]) => call.pair === undefined && call.plan === plan && Number(key.split(":")[0]) === pair.attempt);
+    const named = free.filter(([, call]) => call.words !== "" && call.words === pair.queryHash);
+    const match = pair.outcome === "blocked"
+      ? named.find(([, call]) => call.failed) ?? free.find(([, call]) => call.words === "" && call.failed) ?? named[0]
+      : named.find(([, call]) => !call.failed);
+    if (match) calls[match[0]] = { ...match[1], pair: pair.id };
   }
-  const counted: Record<string, number> = {};
-  for (const { attempt } of seen) counted[attempt] = (counted[attempt] ?? 0) + 1;
-  for (const [attempt, total] of Object.entries(evidence.total)) counted[attempt] = Math.max(counted[attempt] ?? 0, total);
+  return { ...evidence, calls };
+}
+
+/** The evidence once a pair's record is replaced. A search known by its words counts either way and may vouch again; a blocked one without words stays used. */
+export function releaseWebCall(evidence: WebSearchEvidence, pairId: string): WebSearchEvidence {
+  const calls = Object.entries(evidence.calls).map(([key, call]) => [key, call.pair === pairId ? { ...call, pair: call.words ? undefined : "" } : call]);
+  return { ...evidence, calls: Object.fromEntries(calls) };
+}
+
+/** What can be said about each pair, and how many live searches were used, from calls already matched. */
+export function settleWebSearch(pairs: readonly RecordedPair[], evidence: WebSearchEvidence) {
+  const calls = Object.entries(evidence.calls);
+  const backed = new Set(calls.map(([, call]) => call.pair));
+  const states = new Map<string, WebSearchPairState>(pairs.map((pair) => [
+    pair.id, pair.outcome === null ? "untried" : !backed.has(pair.id) ? "unconfirmed" : pair.outcome === "blocked" ? "blocked" : "checked",
+  ]));
+  const searched: Record<string, number> = {};
+  let blocked = 0;
+  for (const [key, call] of calls) {
+    const attempt = key.split(":")[0];
+    if (call.words || !call.failed) searched[attempt] = (searched[attempt] ?? 0) + 1;
+    else if (call.pair !== undefined) blocked += 1;
+  }
+  for (const [attempt, total] of Object.entries(evidence.total)) searched[attempt] = Math.max(searched[attempt] ?? 0, total);
   return {
     states,
     /** Live searches used so far in every attempt, blocked ones that left no words included. */
-    used: sum(counted) + sum(evidence.spent) + silent.length,
-    /** Failed calls of an attempt that no pair accounts for. */
-    failuresLeft: (attempt: number) => failuresLeft.get(attempt) ?? 0,
-    silent,
+    used: Object.values(searched).reduce((total, count) => total + count, blocked),
   };
-}
-
-/** The evidence once these pairs' records go: a blocked search that was used stays used. */
-export function keepBlockedUse(evidence: WebSearchEvidence, gone: ReadonlyArray<Pick<RecordedPair, "attempt">>): WebSearchEvidence {
-  const spent = { ...evidence.spent };
-  for (const { attempt } of gone) if (attempt !== null) spent[attempt] = (spent[attempt] ?? 0) + 1;
-  return { ...evidence, spent };
 }
 
 export type RecordedVacancy = {
@@ -165,9 +211,10 @@ export type SavedVacancy = { jobId: string; linkHash: string | null; identityHas
  * saved it, already known when it was in Jobs or a Watchlist site brought it,
  * otherwise skipped with the first reason given. What was saved decides, so a
  * job saved after its vacancy was recorded as skipped is new, and one that no
- * record mentions still counts.
+ * record mentions still counts. `unfinished` says that a search ran whose
+ * vacancies are not among the records, so other pages it opened are named too.
  */
-export function countWebVacancies(records: readonly RecordedVacancy[], context: { saved: readonly SavedVacancy[]; pages: ReadonlySet<string> }): WebSearchReport["vacancies"] {
+export function countWebVacancies(records: readonly RecordedVacancy[], context: { saved: readonly SavedVacancy[]; pages: ReadonlySet<string>; unfinished?: boolean }): WebSearchReport["vacancies"] {
   const nodes = [
     ...records.map((record) => ({ ...record, record: true })),
     ...context.saved.map((job) => ({ jobId: job.jobId, linkHash: job.linkHash, identityHash: job.identityHash, openedHash: null, known: true, verified: true, reason: null, record: false })),
@@ -183,6 +230,13 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
       else parent[Math.max(root(first), root(index))] = Math.min(root(first), root(index));
     }
   });
+  // The page opened to judge a copy is another record's or a saved job's own page. One opened for several vacancies is a list of them.
+  const openers = new Map<string, Set<number>>();
+  nodes.forEach((node, index) => { if (node.openedHash) openers.set(node.openedHash, (openers.get(node.openedHash) ?? new Set<number>()).add(root(index))); });
+  for (const [hash, [opener, ...others]] of openers) {
+    const own = owner.get(`l:${hash}`);
+    if (own !== undefined && !others.length) parent[Math.max(root(own), root(opener))] = Math.min(root(own), root(opener));
+  }
   const groups = new Map<number, typeof nodes>();
   nodes.forEach((node, index) => groups.set(root(index), [...(groups.get(root(index)) ?? []), node]));
 
@@ -208,6 +262,11 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
       const reason = (found[0].reason ?? "other") as SkipReason;
       counts.skipped[reason] = (counts.skipped[reason] ?? 0) + 1;
     }
+  }
+  if (context.unfinished) {
+    const accounted = new Set(nodes.flatMap((node) => [node.linkHash, node.openedHash]));
+    const undecided = [...context.pages].filter((page) => !accounted.has(page)).length;
+    if (undecided) counts.undecided = undecided;
   }
   return counts;
 }

@@ -19,7 +19,7 @@ _LEASE_SAFETY_SECONDS = 5.0
 _MAX_CONFIRMED_LEASE_SECONDS = 120.0
 WORKER_PAUSE_REASONS = frozenset({"usage_limit", "login_required"})
 # Counts and reasons from the web search reports; words and links stay out of the terminal write.
-_WEB_USE_KEYS = ("total_searches", "opened_postings", "failed_calls", "unreadable", "stopped")
+_WEB_USE_KEYS = ("total_searches", "opened_postings", "unreadable", "stopped")
 
 
 @dataclass

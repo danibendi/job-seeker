@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, keepBlockedUse, orderWebSearchPairs, pageLinkHash, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
-  webSearchGapReason, webSearchTargets, type RecordedPair, type RecordedVacancy, type WebSearchPairHistory,
+  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
+  webSearchGapReason, webSearchTargets, withoutSearches, type RecordedPair, type RecordedVacancy, type WebSearchPairHistory,
 } from "../src/lib/web-search-plan";
 import type { WebSearchEvidence } from "../src/lib/web-search-report";
 
@@ -50,9 +50,15 @@ describe("the plan", () => {
 });
 
 describe("proof that a search happened", () => {
-  const evidence = (queries: string[], changes: Partial<WebSearchEvidence> = {}): WebSearchEvidence => ({ ...NO_WEB_SEARCH_EVIDENCE, searches: Object.fromEntries(queries.map((query, index) => [`1:${index + 1}`, { words: searchWordsHash(query)!, plan: 1 }])), ...changes });
+  type Call = WebSearchEvidence["calls"][string];
+  /** The first attempt's calls: words searched for, or null for one that failed without any. */
+  const evidence = (calls: Array<string | null | Partial<Call>>, changes: Partial<WebSearchEvidence> = {}): WebSearchEvidence => ({
+    ...NO_WEB_SEARCH_EVIDENCE,
+    calls: Object.fromEntries(calls.map((call, index) => [`1:${index + 1}`, { words: typeof call === "string" ? searchWordsHash(call)! : "", plan: 1, ...(call === null ? { failed: true as const } : typeof call === "object" ? call : {}) }])),
+    ...changes,
+  });
   const pair = (id: string, outcome: string | null, query: string | null = null, attempt = 1): RecordedPair => ({ id, runOrder: Number(id), outcome, queryHash: query && searchWordsHash(query), attempt: outcome === null ? null : attempt, recordedAt: outcome ? new Date(Number(id)) : null });
-  const settled = (pairs: RecordedPair[], seen: WebSearchEvidence, plan = 1) => { const { states, used } = settleWebSearch(pairs, seen, plan); return [pairs.map(({ id }) => states.get(id)), used]; };
+  const settled = (pairs: RecordedPair[], seen: WebSearchEvidence, plan = 1) => { const { states, used } = settleWebSearch(pairs, matchWebCalls(pairs, seen, plan)); return [pairs.map(({ id }) => states.get(id)), used]; };
 
   it("matches the same words however they are written, and nothing else", () => {
     expect(searchWordsHash("“Design Ops Lead”  hybrid, London")).toBe(searchWordsHash("design ops lead hybrid london"));
@@ -80,22 +86,65 @@ describe("proof that a search happened", () => {
 
   it("accepts a blocked search only for a web call that failed, one each, and counts it as used", () => {
     const pairs = [pair("1", "blocked", "a"), pair("2", "blocked", "b"), pair("3", "blocked", "seen")];
-    expect(settled(pairs, evidence(["seen"], { failed: { 1: 1 } }))).toEqual([["blocked", "unconfirmed", "blocked"], 2]);
+    expect(settled(pairs, evidence(["seen", null]))).toEqual([["blocked", "unconfirmed", "blocked"], 2]);
     // A search that failed says so with its words: it was used, and it checked nothing.
-    const failed = evidence([], { searches: { "1:1": { words: searchWordsHash("refused")!, plan: 1, failed: true } } });
+    const failed = evidence([{ words: searchWordsHash("refused")!, failed: true }]);
     expect(settled([pair("1", "blocked", "refused")], failed)).toEqual([["blocked"], 1]);
     expect(settled([pair("1", "no_results", "refused")], failed)).toEqual([["unconfirmed"], 1]);
+    // A failed page is no search until a blocked one claims it, and one before the plan changed cannot be claimed.
+    expect(settled([pair("1", null)], evidence([null]))).toEqual([["untried"], 0]);
+    expect(settled([pair("1", "blocked", "a")], evidence([{ failed: true, plan: 0 }]))).toEqual([["unconfirmed"], 0]);
   });
 
-  it("does not give a blocked search back when it is tried again", () => {
-    const first = pair("1", "blocked", "a");
-    const seen = keepBlockedUse(evidence(["b"], { failed: { 1: 1 } }), [first]);
-    expect(settled([pair("1", "results", "b")], seen)).toEqual([["checked"], 2]);
-    expect(settled([pair("1", "blocked", "c")], seen)).toEqual([["unconfirmed"], 2]);
+  it("keeps a blocked search used when it is tried again, with the same words or others", () => {
+    const first = pair("1", "blocked", "same words");
+    for (const again of ["same words", "other words"]) {
+      const seen = releaseWebCall(matchWebCalls([first], evidence([null, again]), 1), first.id);
+      expect(settled([pair("1", "results", again)], seen)).toEqual([["checked"], 2]);
+      // The one failure is spent: it cannot stand for another blocked search.
+      expect(settled([pair("1", "blocked", "third words")], seen)).toEqual([["unconfirmed"], 2]);
+    }
+  });
+
+  it("lets a search known by its words vouch for the record that corrects a blocked one", () => {
+    const seen = releaseWebCall(matchWebCalls([pair("1", "blocked", "ran after all")], evidence(["ran after all"]), 1), "1");
+    expect(settled([pair("1", "results", "ran after all")], seen)).toEqual([["checked"], 1]);
+  });
+
+  it("keeps what is proven, whatever is recorded or reported later", () => {
+    const seen = matchWebCalls([pair("2", "results", "same words")], evidence(["same words"]), 1);
+    // A pair with an earlier turn, recorded with the same words, comes too late.
+    expect(settled([pair("1", "results", "same words"), pair("2", "results", "same words")], seen)).toEqual([["unconfirmed", "checked"], 1]);
   });
 
   it("counts searches the worker could not say in time", () => {
     expect(settled([pair("1", "results", "a")], evidence(["a"], { total: { 1: 14, 2: 1 } }))).toEqual([["checked"], 15]);
+  });
+});
+
+describe("the assistant's answer", () => {
+  const clean = (text: string, ...queries: string[]) => withoutSearches(text, queries.map((query) => searchWordsHash(query)!));
+  it("repeats no search, however it is written, and keeps the rest", () => {
+    const query = 'site:careers.northstar-loom.example "Design Lead" OR "UX Lead" hybrid London';
+    expect(clean(`Saved one role. I searched “${query.toUpperCase()}”, twice.`, query)).toBe("Saved one role. I searched …, twice.");
+    expect(clean("I tried design-lead or ux lead / hybrid (London) and saved nothing.", "design lead OR ux lead hybrid London")).toBe("I tried …) and saved nothing.");
+    const long = Array.from({ length: 60 }, (_, index) => `word${index}`).join(" ");
+    expect(clean(`Queries: ${long}; ${long} more.`, long)).toBe("Queries: …; … more.");
+    // One inside another, and two that overlap.
+    expect(clean("Ran a b c d e today.", "b c d", "a b c d", "c d e")).toBe("Ran … today.");
+  });
+
+  it("leaves ordinary words that are also a short search, unless they are quoted", () => {
+    expect(clean("Northstar Loom has one opening. Searched “Northstar Loom”.", "Northstar Loom")).toBe("Northstar Loom has one opening. Searched ….");
+    expect(clean("Nothing new fits today. Two C++ roles were closed (see Settings → Search).", "C# roles London")).toBe("Nothing new fits today. Two C++ roles were closed (see Settings → Search).");
+  });
+
+  it("keeps no search operator and no address in any form", () => {
+    expect(clean('I looked with site:careers.acme.example and -inurl:"job board" today.')).toBe("I looked with … and … today.");
+    expect(clean("See [it](https://a.example/b_(c)/passed-over).")).toBe("See it.");
+    expect(clean("Passed over [this one](https://a.example/2), HTTPS://A.EXAMPLE/3, <http://a.example/4>, www.a.example and careers.acme.example/jobs/17?x=1.")).toBe("Passed over this one, and.");
+    expect(clean("Saved a Node.js/React role at Booking.example, and/or one more.")).toBe("Saved a Node.js/React role at Booking.example, and/or one more.");
+    expect(clean("https://a.example/1")).toBe("");
   });
 });
 
@@ -134,6 +183,20 @@ describe("counting vacancies", () => {
     for (const mark of [{ linkHash: "page-new" }, { identityHash: "identity-new" }]) {
       expect(countWebVacancies([vacancy("a", { reason: "unverified", ...mark })], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
     }
+  });
+
+  it("knows a vacancy by the page opened to judge it, unless that page is a list", () => {
+    const opened = vacancy("copy", { identityHash: null, openedHash: "page-new", reason: "unverified" });
+    expect(countWebVacancies([opened], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
+    expect(countWebVacancies([opened, vacancy("other", { openedHash: "page-new" })], context)).toMatchObject({ distinct: 3, new: 1, skipped: { unverified: 1, location: 1 } });
+    // Two copies judged on the same page may be two vacancies.
+    expect(countWebVacancies([vacancy("a", { openedHash: "list" }), vacancy("b", { openedHash: "list" })], { saved: [], pages: new Set() }).distinct).toBe(2);
+  });
+
+  it("names the other pages of a search that was not finished", () => {
+    const pages = new Set(["a", "copy", "page-new", "left over", "one more"]);
+    expect(countWebVacancies([vacancy("a"), vacancy("b", { openedHash: "copy" })], { ...context, pages, unfinished: true }).undecided).toBe(2);
+    expect(countWebVacancies([vacancy("a")], { ...context, pages })).not.toHaveProperty("undecided");
   });
 
   it("keeps two saved jobs apart, however alike their vacancies look", () => {

@@ -84,6 +84,13 @@ describe("the report", () => {
     expect(over).toContain("|Not finished · first next time|");
   });
 
+  it("says when a search that was cut short opened more pages", () => {
+    const cut = (undecided: number) => text(report(half, { searches: 3, vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: {}, undecided } }));
+    expect(cut(2)).toContain("|2 more pages were opened in a search that was not finished.|");
+    expect(cut(1)).toContain("|1 more page was opened in a search that was not finished.|");
+    expect(text(report(half))).not.toContain("more page");
+  });
+
   it("promises what comes first next time only until another search has run", () => {
     const html = text(report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 }), "yesterday", false);
     expect(html).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");

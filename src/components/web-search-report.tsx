@@ -1,4 +1,4 @@
-import { VACANCIES_PER_SEARCH, webSearchGroups, webSearchLiveCount, webSearchOutcomes, webSearchPlace, type WebSearchReport } from "@/lib/web-search-report";
+import { VACANCIES_PER_SEARCH, webSearchGroups, webSearchLiveCount, webSearchOutcomes, webSearchPlace, webSearchUndecided, type WebSearchReport } from "@/lib/web-search-report";
 
 function vacancies(count: number) {
   return `${count} distinct ${count === 1 ? "vacancy" : "vacancies"}`;
@@ -8,6 +8,7 @@ function vacancies(count: number) {
 export function WebSearchReportBody({ report, missedWhen, assistantLabel, latest }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; latest: boolean }) {
   if (!report.known) return <div className="ck web-report"><p>No report was saved. We can’t tell which searches ran or how many vacancies {assistantLabel} considered.</p></div>;
   const live = webSearchLiveCount(report);
+  const undecided = webSearchUndecided(report);
   return <div className="ck web-report">
     {webSearchGroups(report, missedWhen, assistantLabel, latest).map((group) => <div key={group.heading}>
       <div className="ck-h">{group.heading}</div>
@@ -21,6 +22,7 @@ export function WebSearchReportBody({ report, missedWhen, assistantLabel, latest
       <div className="ck-h">{vacancies(report.vacancies.distinct)} · {report.vacancies.opened} opened</div>
       <dl className="outcomes">{webSearchOutcomes(report).map(({ label, count, reason }) => <div className={reason && "why"} key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>
     </div>
+    {undecided && <p className="note">{undecided}</p>}
     {live && <p className="note">{live}</p>}
     <p className="note">{assistantLabel} checks the first {VACANCIES_PER_SEARCH} distinct vacancies each search returns. It can still miss openings.</p>
   </div>;

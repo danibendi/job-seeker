@@ -21,19 +21,22 @@ export type WebSearchPairState = "checked" | "blocked" | "unconfirmed" | "untrie
 
 /** What the worker saw the assistant do, as hashes and counts. */
 export type WebSearchEvidence = {
-  /** Finished live searches, by `<attempt>:<number>`: a hash of the words and the plan they ran under. */
-  searches: Record<string, { words: string; plan: number; failed?: boolean }>;
+  /**
+   * Finished web calls by `<attempt>:<number>`: each live search with a hash of
+   * its words, and each call that failed without saying what for (no words).
+   * `plan` is the plan they ran under. `pair` is the role and place a call
+   * vouches for; empty when that record has been replaced, so a search tried
+   * again does not give its use back.
+   */
+  calls: Record<string, { words: string; plan: number; failed?: true; pair?: string }>;
+  /** Pages opened since an attempt's first live search. */
   pages: string[];
-  /** Web calls that ended without a result and without saying what they were for, by attempt. */
-  failed: Record<string, number>;
-  /** Those of them that a record since replaced accounted for: a search tried again does not give its use back. */
-  spent: Record<string, number>;
   /** Live searches the worker counted, by attempt, also when it could not say in time what they were. */
   total: Record<string, number>;
-  /** Pages opened since the attempt's first live search. */
+  /** Pages the worker counted, by attempt. */
   opened: Record<string, number>;
-  /** The worker's assistant program does not say what it searched for. */
-  unreadable?: boolean;
+  /** The last attempt whose assistant program did not say what it searched for. */
+  unreadable?: number;
 };
 
 export type WebSearchReportPair = {
@@ -59,7 +62,15 @@ export type WebSearchReport = {
   /** False when neither the worker nor the assistant left any trace of progress. */
   known: boolean;
   previousRunAt: string | null;
-  vacancies: { distinct: number; opened: number; new: number; known: number; skipped: Partial<Record<SkipReason, number>> };
+  vacancies: {
+    distinct: number;
+    opened: number;
+    new: number;
+    known: number;
+    skipped: Partial<Record<SkipReason, number>>;
+    /** Pages opened in a search that was not finished, which belong to none of these vacancies. */
+    undecided?: number;
+  };
 };
 
 export function checkedPairs(report: WebSearchReport) {
@@ -179,4 +190,10 @@ export function webSearchLiveCount(report: WebSearchReport) {
   const accounted = report.pairs.filter((pair) => pair.state === "checked" || pair.state === "blocked").length;
   if (report.searches === accounted) return null;
   return `${plural(report.searches, "live search", "live searches")} ran${report.searches > report.limit ? `, over the limit of ${report.limit}` : ""}.`;
+}
+
+/** Pages a search opened before it was cut short, so what it decided about them is not known. */
+export function webSearchUndecided(report: WebSearchReport) {
+  const count = report.vacancies.undecided ?? 0;
+  return count ? `${plural(count, "more page was", "more pages were")} opened in a search that was not finished.` : null;
 }

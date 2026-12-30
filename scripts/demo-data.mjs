@@ -362,7 +362,7 @@ async function insertWebSearches(tx, anchor) {
       (${id}, 'search', 'codex', 'succeeded', ${`demo:${id}`}, ${tx.json({ candidateId: "demo-alex-morgan", demo: true, synthetic: true, sources: ["public"] })}, ${tx.json({ message: "Synthetic public-demo history." })}, ${tx.json({ summary, demo: true, web_search_coverage: coverage })}, 1, 3, ${started}, ${started}, ${started}, ${completed}, ${completed})`;
     // No real preferences stand behind this plan, so the first real search starts a fresh one.
     await tx`insert into web_search_runs (task_id, policy_hash, attempt, search_limit, posting_limit, deadline_at, previous_run_at, evidence, stop_reason, report, finished_at, created_at, updated_at) values
-      (${id}, ${createHash("sha256").update("demo").digest("hex")}, 1, ${report.limit}, 60, ${completed}, ${report.previousRunAt}, ${tx.json({ searches: {}, pages: [], failed: {}, spent: {}, total: {}, opened: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
+      (${id}, ${createHash("sha256").update("demo").digest("hex")}, 1, ${report.limit}, 60, ${completed}, ${report.previousRunAt}, ${tx.json({ calls: {}, pages: [], total: {}, opened: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
   }
 }
 

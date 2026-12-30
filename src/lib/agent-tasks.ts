@@ -64,7 +64,7 @@ import {
 } from "@/lib/notifications";
 import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
-import { closeWebSearchReport, finishWebSearchForTask, type WebSearchUpdate } from "@/lib/web-search-store";
+import { closeWebSearchReport, finishWebSearchForTask, webSearchAnswer, type WebSearchUpdate } from "@/lib/web-search-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -907,12 +907,25 @@ function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint 
   return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
+const RESPONSE_KEYS = ["responseMd", "summaryMd", "response", "summary"] as const;
+
 /** What a finished task answered, in the text its request shows as the answer. */
 export function requestResponse(result: AgentTaskResult) {
-  for (const key of ["responseMd", "summaryMd", "response", "summary"] as const) {
+  for (const key of RESPONSE_KEYS) {
     if (typeof result[key] === "string" && result[key].trim()) return result[key];
   }
   return null;
+}
+
+/** A finished search's result as it is kept: its reading in reduced form, its answer without the web searches it made, and no word on what those covered, which the app decides itself. */
+async function storedSearchResult(store: AgentTaskTransaction, task: Pick<typeof agentTasks.$inferSelect, "id" | "attemptCount">, sent: AgentTaskResult): Promise<AgentTaskResult> {
+  const answer = await webSearchAnswer(store, task);
+  const result: AgentTaskResult = { ...withStoredPace(sent, task.attemptCount) };
+  delete result.web_search_coverage;
+  for (const key of RESPONSE_KEYS) if (typeof result[key] === "string") result[key] = answer(result[key]);
+  const publicWeb = jsonRecord(result.public_web);
+  if (typeof publicWeb.summary === "string") result.public_web = { ...publicWeb, summary: answer(publicWeb.summary) };
+  return result;
 }
 
 export function isPartialSearchResult(result: AgentTaskResult | null | undefined) {
@@ -940,7 +953,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       const replayResult = existing.kind === "search"
         ? {
             // Stored in its reduced form, so the same reduction is compared.
-            ...withStoredPace(result, existing.attemptCount),
+            ...await storedSearchResult(store, existing, result),
             evaluation_pending: existing.result?.evaluation_pending ?? 0,
             evaluation_failed: existing.result?.evaluation_failed ?? 0,
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
@@ -955,7 +968,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
 
     // A reading's record is kept only in its reduced form, stamped with this
     // attempt: nothing else a worker wrote into it reaches the task record.
-    if (current.kind === "search") result = withStoredPace(result, current.attemptCount);
+    if (current.kind === "search") result = await storedSearchResult(store, current, result);
 
     if (current.kind === "linkedin_evaluate") {
       if (!current.snapshotId) throw new Error("LinkedIn evaluation task has no snapshot");
@@ -1213,6 +1226,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       error = reviewWorkerText(error);
       options = { ...options, checkpoint: {} };
     }
+    if (current.kind === "search") error = (await webSearchAnswer(store, current))(error);
     let retry = options.retryable !== false && current.attemptCount < current.maxAttempts;
     // A reading's record is kept only in its reduced form, stamped with this attempt.
     const sent = current.kind === "search" ? withStoredPace(options.checkpoint ?? {}, current.attemptCount) : options.checkpoint ?? {};
@@ -1290,7 +1304,10 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     const now = nowOverride ?? new Date();
     if (!current.leaseExpiresAt || current.leaseExpiresAt <= now) throw new Error("Task claim is invalid or expired");
     // A reading's record is kept only in its reduced form, stamped with this attempt.
-    if (current.kind === "search") checkpoint = withStoredPace(checkpoint, current.attemptCount);
+    if (current.kind === "search") {
+      checkpoint = withStoredPace(checkpoint, current.attemptCount);
+      if (typeof checkpoint.message === "string") checkpoint = { ...checkpoint, message: (await webSearchAnswer(store, current))(checkpoint.message) };
+    }
     const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({
       status: "waiting_for_user",
@@ -1318,6 +1335,8 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       const { message } = mergedCheckpoint as Record<string, unknown>;
       if (!(await outcomeSaved(store, updated.requestId))) await queueWaitingTaskNotification(store, updated, typeof message === "string" ? message : "", hasAuthenticationStop(mergedCheckpoint));
     }
+    // As for a completion: an attempt whose lease ran out while this waited on a lock settles nothing.
+    if (current.kind === "search") await assertLeaseStillLive(store, current);
     return publicTask(updated);
   });
 }
