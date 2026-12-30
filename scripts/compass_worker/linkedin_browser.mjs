@@ -1505,7 +1505,12 @@ async function openMenuForDiagnosis() {
   const press = async () => {
     const control = await target();
     if (!pressable(control)) return false;
-    return await clickAt(targetPoint(rng, control), async at => (await target(at))?.hit === true);
+    // Once the pointer is there, the control is judged whole again: still the
+    // one control, still no link anywhere in or around it, and under the pointer.
+    return await clickAt(targetPoint(rng, control), async at => {
+      const current = await target(at);
+      return pressable(current) && current.hit === true;
+    });
   };
   try {
     const control = await target();

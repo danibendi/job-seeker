@@ -1658,9 +1658,13 @@ if (wanted('account')) {
       }
     });
   }
-  // The same for the sign-in diagnostic's own press on "Me"; and a "Me"
-  // that is a link (or holds or sits in one) it does not press at all.
-  for (const click of ['opening', 'closing', 'link']) {
+  // The same for the sign-in diagnostic's own press on "Me"; a "Me" that is
+  // a link (or holds or sits in one) it does not press at all, and one that
+  // gains a link once the pointer is on it (on hover, say) it does not press
+  // at that click, the opening or the closing one (30 December 2026 review).
+  for (const click of ['opening', 'closing', 'link', 'link_on_opening', 'link_on_closing']) {
+    const gainsLink = click.startsWith('link_on_');
+    const atPress = click === 'closing' || click === 'link_on_closing' ? 1 : 0;
     let pressed = 0, released = 0, pressedOff = 0, aimed = false, off = false;
     await withReader({ env: VIRTUAL, expected: null, before(message, browser) {
       if (message.method === 'Input.dispatchMouseEvent') {
@@ -1675,16 +1679,18 @@ if (wanted('account')) {
       const expression = message.params.expression;
       const structure = expression.includes('return seen.diagnose(');
       // The look just before the press, once the control was found under the pointer.
-      if (click !== 'link' && !off && aimed && !structure && pageLook(message) && !expression.includes('needsAccountMenu') &&
-          pressed === (click === 'closing' ? 1 : 0)) {
+      if ((click === 'opening' || click === 'closing') && !off && aimed && !structure && pageLook(message) &&
+          !expression.includes('needsAccountMenu') && pressed === atPress) {
         off = true;
         browser.addressChanged(elsewhere);
       }
       let value;
       if (structure) {
         aimed = !expression.includes('return seen.diagnose(null)');
+        // With the pointer on it (a point is given), the control now holds a link outside that point.
+        const linked = click === 'link' || (gainsLink && aimed && pressed === atPress);
         value = { page: { linkedin: !off, check: false, restricted: false, signInForm: false, path: 'jobs' },
-          candidate: { count: 1, ...ME_BUTTON, navigable: click === 'link', hit: true, expanded: pressed % 2 ? 'true' : 'false' },
+          candidate: { count: 1, ...ME_BUTTON, navigable: linked, hit: true, expanded: pressed % 2 ? 'true' : 'false' },
           accountMenu: { found: pressed % 2, menus: [] } };
       } else if (expression.includes('needsAccountMenu')) {
         value = { authenticated: false, challenge: false, identities: [], pathname: '/jobs/', linkedin: !off,
@@ -1695,9 +1701,11 @@ if (wanted('account')) {
       return value === undefined ? undefined : { result: { result: { value } } };
     } }, async ({ command }) => {
       const checked = await command({ op: 'desktop' });
-      const wanted = click === 'closing' ? 1 : 0;
+      const wanted = atPress;
       const menu = checked.structure?.menu;
       if (click === 'link' ? pressed !== 0 || released !== 0 || menu?.navigable !== true || menu?.tried !== false
+        : gainsLink ? pressed !== wanted || released !== wanted || menu?.tried !== true ||
+          (click === 'link_on_opening' ? menu?.hit !== false : menu?.closed !== false)
         : !off || pressed !== wanted || released !== wanted || pressedOff !== 0 || menu?.withheld !== true) {
         fail(`diagnostic_pressed_after_the_page_left_linkedin:${click}`, { pressed, released, pressedOff, menu: checked.structure?.menu });
       }
