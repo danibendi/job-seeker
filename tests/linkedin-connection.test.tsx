@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/actions", () => ({ controlAgentTask: vi.fn(), resumeWorker: vi.fn(), connectLinkedin: vi.fn(), cancelLinkedinConnect: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+// Whether the card keeps checking, shown in the markup.
+vi.mock("@/components/task-refresh", () => ({ TaskRefresh: ({ active }: { active: boolean }) => React.createElement("i", { "data-refresh": String(active) }) }));
 vi.mock("@/components/save-form", () => ({ SaveForm: ({ label }: { label?: string }) => React.createElement("button", null, label ?? "Save") }));
 import { AgentTaskList } from "@/components/agent-task-list";
 import { LinkedinCardView } from "@/components/settings/linkedin-card";
@@ -16,7 +18,10 @@ import {
   linkedinCatchUpLookbackSeconds,
   linkedinLookbackDays,
   linkedinSearchAdmission,
+  linkedinSigninMode,
   linkedinSigninWindowSeconds,
+  signinAccountUnconfirmed,
+  signinPageNotShown,
   staleSigninOutcome,
   visibleSigninLink,
   type LinkedinConnectionRow,
@@ -74,10 +79,65 @@ describe("LinkedIn card state", () => {
     expect(state(null)).toEqual({ kind: "not_connected", attemptFailed: false });
     expect(state(row({ signinTaskId: TASK, signinExpiresAt: minutes(30) }), { ...running, status: "queued", leaseExpiresAt: null })).toEqual({ kind: "opening", taskId: TASK });
     expect(state(row({ signinTaskId: TASK, signinLiveUrl: LINK, signinReadyAt: now, signinExpiresAt: minutes(30) }), running)).toMatchObject({ kind: "ready", liveUrl: LINK });
-    expect(state(row({ status: "connected", accountName: "Alex Morgan" }), null, minutes(-60))).toMatchObject({ kind: "connected", accountName: "Alex Morgan" });
+    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" }), null, minutes(-60))).toMatchObject({ kind: "connected", accountName: "Alex Morgan" });
     expect(state(row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60) }))).toMatchObject({ kind: "signed_out" });
+    // Connected by a sign-in from before readings were paced: nothing says which connection it used, so she is asked to sign in again.
+    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinConnection: null }))).toEqual({ kind: "signed_out", signedOutAt: null, attemptFailed: false });
+    expect(state(row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ kind: "signed_out" });
     expect(state(row({ signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) }))).toMatchObject({ kind: "window_closed" });
     expect(state(row({ signinTaskId: TASK, signinOutcome: "failed" }))).toEqual({ kind: "not_connected", attemptFailed: true });
+    // Failed after its link was shown: it was open, then stopped.
+    expect(state(row({ signinTaskId: TASK, signinOutcome: "failed", signinReadyAt: minutes(-23) })))
+      .toEqual({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+  });
+
+  it("points to the operator when LinkedIn did not show its sign-in page after a stop", () => {
+    // The worker's checkpoint when the page after removing the session was not LinkedIn's sign-in page.
+    expect(signinPageNotShown({ linkedin_signin_page: "sign_in_page_not_shown" })).toBe(true);
+    for (const checkpoint of [{}, null, { linkedin_signin_page: "signed_in_unconfirmed" }, { linkedin_signin_page: "something else" }]) {
+      expect(signinPageNotShown(checkpoint)).toBe(false);
+    }
+    const failed = { id: TASK, status: "failed", leaseExpiresAt: null, signInPageNotShown: true };
+    const signedOut = row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60), signinTaskId: TASK, signinOutcome: "failed" });
+    expect(state(signedOut, failed)).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true, signInPageNotShown: true });
+    // Only the connection's own last sign-in counts, and only when it failed.
+    expect(state(signedOut, { ...failed, id: "22222222-2222-4222-8222-222222222222" })).not.toHaveProperty("signInPageNotShown");
+    expect(state({ ...signedOut, signinOutcome: "expired" }, failed)).not.toHaveProperty("signInPageNotShown");
+    expect(state(signedOut, { ...failed, signInPageNotShown: false })).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true });
+  });
+
+  it("waits for the reason while the worker that failed the sign-in still holds its task", () => {
+    // The worker has said the sign-in failed; the task's end, with the reason, follows (30 December 2026 review).
+    const failedRow = row({ signinTaskId: TASK, signinOutcome: "failed" });
+    expect(state(failedRow, running)).toEqual({ kind: "not_connected", attemptFailed: true, settling: true });
+    const signedOut = row({ status: "signed_out", accountName: "Alex Morgan", signedOutAt: minutes(-60), signinTaskId: TASK, signinOutcome: "failed" });
+    expect(state(signedOut, running)).toEqual({ kind: "signed_out", signedOutAt: minutes(-60), attemptFailed: true, settling: true });
+    // Its lease ran out, its task ended without a reason, or it is another task: the plain note.
+    expect(state(failedRow, { ...running, leaseExpiresAt: minutes(-1) })).toEqual({ kind: "not_connected", attemptFailed: true });
+    expect(state(failedRow, { ...running, status: "failed", leaseExpiresAt: null })).toEqual({ kind: "not_connected", attemptFailed: true });
+    expect(state(failedRow, { ...running, id: "22222222-2222-4222-8222-222222222222" })).toEqual({ kind: "not_connected", attemptFailed: true });
+    // A reason already known is shown at once.
+    expect(state({ ...failedRow, signinReadyAt: minutes(-23) }, running)).toEqual({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+    expect(state(failedRow, { ...running, signInPageNotShown: true })).toEqual({ kind: "not_connected", attemptFailed: true, signInPageNotShown: true });
+    // Nothing failed: nothing to wait for.
+    expect(state(row({ signinTaskId: TASK, signinOutcome: "cancelled" }), running)).toEqual({ kind: "not_connected", attemptFailed: false });
+  });
+
+  it("asks her to close the LinkedIn page when the worker could not read the account", () => {
+    // The worker's checkpoint after every desktop check came back unread.
+    expect(signinAccountUnconfirmed({ linkedin_signin_page: "signed_in_unconfirmed" })).toBe(true);
+    for (const checkpoint of [{}, null, { linkedin_signin_page: "something else" }, { linkedin_signin: { cleanup: "unconfirmed" } }]) {
+      expect(signinAccountUnconfirmed(checkpoint)).toBe(false);
+    }
+    const unread = { ...running, accountUnconfirmed: true };
+    const open = row({ signinTaskId: TASK, signinLiveUrl: LINK, signinReadyAt: now, signinExpiresAt: minutes(30) });
+    expect(state(open, unread)).toMatchObject({ kind: "ready", accountUnconfirmed: true });
+    expect(state(open, running)).not.toHaveProperty("accountUnconfirmed");
+    // Another session's report never reaches this card.
+    expect(state(open, { ...unread, id: "another" })).not.toHaveProperty("accountUnconfirmed");
+    // The window then closed without the account: said so, not "before you finished signing in".
+    expect(state(row({ signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) }), { ...unread, status: "cancelled" }))
+      .toMatchObject({ kind: "window_closed", accountUnconfirmed: true });
   });
 
   it("shows a closed window, not opening, while the worker closes it", () => {
@@ -101,7 +161,7 @@ describe("LinkedIn card state", () => {
   });
 
   it("keeps a connected account when a switch attempt timed out", () => {
-    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) })).kind).toBe("connected");
+    expect(state(row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz", signinTaskId: TASK, signinOutcome: "expired", signinExpiresAt: minutes(-5) })).kind).toBe("connected");
   });
 
   it("ends a session whose task stopped or whose window passed", () => {
@@ -123,14 +183,30 @@ describe("LinkedIn card state", () => {
 });
 
 describe("searches and the LinkedIn connection", () => {
+  it("asks for a sign-in that is seen to happen whenever a connection existed and is not read now", () => {
+    // Connected and read: the owner wants another account.
+    expect(linkedinSigninMode(row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" }))).toBe("switch");
+    // LinkedIn signed her out or asked for a check: an account the browser still holds must not reconnect by itself.
+    expect(linkedinSigninMode(row({ status: "signed_out", accountName: "Alex Morgan", signinConnection: "zz" }))).toBe("fresh");
+    // A sign-in from before readings were paced.
+    expect(linkedinSigninMode(row({ status: "connected", accountName: "Alex Morgan", signinConnection: null }))).toBe("fresh");
+    // Never connected.
+    expect(linkedinSigninMode(row({ status: "not_connected" }))).toBe("connect");
+    expect(linkedinSigninMode(null)).toBe("connect");
+  });
+
   it("reads LinkedIn only while connected, and names the account to expect", () => {
-    expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan" })))
+    expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" })))
       .toEqual({ sources: ["linkedin", "public"], skipped: null, expectedName: "Alex Morgan", connectedAt: null });
     const connectedAt = new Date("2026-11-30T08:00:00Z");
-    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan", connectedAt }).connectedAt).toBe(connectedAt.toISOString());
+    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan", signinConnection: "zz", connectedAt }).connectedAt).toBe(connectedAt.toISOString());
     expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "signed_out", accountName: "Alex Morgan" })))
       .toEqual({ sources: ["public"], skipped: "signed_out", expectedName: null, connectedAt: null });
     expect(linkedinSearchAdmission(["linkedin", "public"], null)).toEqual({ sources: ["public"], skipped: "not_connected", expectedName: null, connectedAt: null });
+    // A sign-in from before readings were paced names no connection: it is treated as signed out, and its account is not read.
+    expect(linkedinSearchAdmission(["linkedin", "public"], row({ status: "connected", accountName: "Alex Morgan", signinConnection: null })))
+      .toEqual({ sources: ["public"], skipped: "signed_out", expectedName: null, connectedAt: null });
+    expect(linkedinSearchAdmission(["linkedin"], { status: "connected", accountName: "Alex Morgan" }).skipped).toBe("signed_out");
     expect(linkedinSearchAdmission(["linkedin"], row({ status: "signed_out" })).sources).toEqual([]);
     expect(linkedinSearchAdmission(["public"], null)).toEqual({ sources: ["public"], skipped: null, expectedName: null, connectedAt: null });
     // A retry starts again from the sources the search asked for.
@@ -147,7 +223,7 @@ describe("searches and the LinkedIn connection", () => {
       const kept = sourcelessSearchPayload(stored, admission.skipped!);
       expect(kept).toEqual({ purpose: "search_now", sources: ["linkedin"], execution: { sources: ["linkedin"], maxPages: 5 }, requestedSources: ["linkedin"], linkedinSkipped: skipped });
       // A retry starts from what it asked for: LinkedIn again once connected, cancelled again while it is not.
-      expect(linkedinSearchAdmission(requestedSearchSources(kept), row({ status: "connected", accountName: "Alex Morgan" }))).toMatchObject({ sources: ["linkedin"], skipped: null, expectedName: "Alex Morgan" });
+      expect(linkedinSearchAdmission(requestedSearchSources(kept), row({ status: "connected", accountName: "Alex Morgan", signinConnection: "zz" }))).toMatchObject({ sources: ["linkedin"], skipped: null, expectedName: "Alex Morgan" });
       expect(linkedinSearchAdmission(requestedSearchSources(kept), connection)).toMatchObject({ sources: [], skipped });
     }
     // An owner Retry drops the old reason and keeps what the search asked for and its spend so far.
@@ -193,12 +269,55 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(card({ kind: "not_connected", attemptFailed: false })).toContain("Searches skip LinkedIn until you connect.");
     expect(card({ kind: "opening", taskId: TASK })).toContain("Orbit is opening the sign-in");
     const ready = card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: minutes(30) });
-    expect(ready).toContain("Sign in before 12:30");
+    // Time left, not a clock time in the installation's timezone, which is not the phone's while she travels.
+    expect(ready).toContain("30 minutes left to sign in");
+    expect(ready).not.toContain("12:30");
+    expect(card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: new Date(now.getTime() + 40_000) })).toContain("Less than a minute left");
+    const unread = card({ kind: "ready", taskId: TASK, liveUrl: LINK, expiresAt: minutes(12), accountUnconfirmed: true });
+    expect(unread).toContain("Close the LinkedIn sign-in to finish");
+    expect(unread).toContain("12 minutes left");
+    expect(unread).toContain("Cancel");
+    expect(unread).toContain('target="_blank"');
+    expect(unread).not.toContain("Waiting for you to sign in");
+    const unreadClosed = card({ kind: "window_closed", closedAt: minutes(-1), accountUnconfirmed: true });
+    expect(unreadClosed).toContain("before Orbit could see which account");
+    expect(unreadClosed).toContain("Try again");
     expect(ready).toContain('target="_blank"');
     expect(ready).toContain("Don’t share the link");
+    // The live view has no address bar, so the card says where the page opens before she taps.
+    expect(ready).toContain("opens LinkedIn’s own sign-in page in a browser Orbit runs for you, at live.browser-use.com, with no address bar");
     expect(card({ kind: "connected", accountName: "Alex Morgan", lastReadAt: minutes(-176) })).toContain("Last searched today 09:04");
     expect(card({ kind: "signed_out", signedOutAt: new Date("2026-11-26T10:00:00Z"), attemptFailed: false })).toContain("Signed out on 26 Nov");
-    expect(card({ kind: "window_closed", closedAt: minutes(-1) })).toContain("The link closed at 11:59");
+    expect(card({ kind: "not_connected", attemptFailed: true })).toContain("Orbit couldn’t open the sign-in.");
+    // Trying again would meet the same page, so she is pointed to the operator, not told to try again.
+    const pageNotShown = card({ kind: "signed_out", signedOutAt: null, attemptFailed: true, signInPageNotShown: true });
+    expect(pageNotShown).toContain("LinkedIn showed another page instead of its sign-in page, so nothing was saved.");
+    expect(pageNotShown).toContain("Ask the person who set up Orbit to reset its LinkedIn browser first.");
+    expect(pageNotShown).not.toContain("couldn’t open the sign-in");
+    expect(pageNotShown).not.toContain("Try again.");
+    // The note leads: the button that would meet the same page is not the card's main action.
+    const startButton = (html: string) => html.match(/<button[^>]*class="([^"]*)"[^>]*>[^<]*(?:<[^>]+>[^<]*)*?(?:Sign in again|Connect LinkedIn)/)?.[1];
+    expect(startButton(pageNotShown)).toContain("btn-ghost");
+    expect(startButton(pageNotShown)).not.toContain("btn-primary");
+    expect(startButton(card({ kind: "not_connected", attemptFailed: true, signInPageNotShown: true }))).toContain("btn-ghost");
+    expect(startButton(card({ kind: "signed_out", signedOutAt: null, attemptFailed: true }))).toContain("btn-primary");
+    expect(startButton(card({ kind: "not_connected", attemptFailed: true }))).toContain("btn-primary");
+    const stopped = card({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
+    expect(stopped).toContain("The sign-in stopped before Orbit could see your account.");
+    expect(stopped).not.toContain("couldn’t open the sign-in");
+    expect(card({ kind: "window_closed", closedAt: minutes(-1) })).toContain("The link closed before you finished signing in.");
+    expect(card({ kind: "window_closed", closedAt: minutes(-1) })).not.toContain("11:59");
+    // A failed sign-in whose worker is still writing why: no advice and no button yet, and the card keeps checking.
+    for (const finishing of [card({ kind: "not_connected", attemptFailed: true, settling: true }),
+      card({ kind: "signed_out", signedOutAt: null, attemptFailed: true, settling: true })]) {
+      expect(finishing).toContain("The last sign-in didn’t connect. Orbit is finishing it, and this updates in a few seconds.");
+      expect(finishing).not.toContain("Try again");
+      expect(finishing).not.toContain("couldn’t open the sign-in");
+      expect(finishing).not.toContain("<button");
+      expect(finishing).toContain('data-refresh="true"');
+    }
+    expect(card({ kind: "not_connected", attemptFailed: true })).toContain('data-refresh="false"');
+    expect(card({ kind: "signed_out", signedOutAt: null, attemptFailed: true, signInPageNotShown: true })).toContain('data-refresh="false"');
     // While the worker is still closing the browser, a sign-in made in time may yet arrive.
     const settling = card({ kind: "window_closed", closedAt: minutes(-1), settling: true });
     expect(settling).toContain("checking whether you finished signing in");

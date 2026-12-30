@@ -118,6 +118,15 @@ class CodexTaskProfileTest(unittest.TestCase):
         self.assertEqual(run["tool_calls"], {"compass.get_task_context": 1, "web_search": 1})
         self.assertNotIn("private query text", json.dumps(result.result))
 
+    def test_public_retry_recognizes_only_the_collection_retained_by_the_app(self) -> None:
+        adapter = self._adapter(self._executable(_RECORDING_CODEX))
+        retry = _claim("search", {"sources": ["public"], "linkedinCompletedAttempt": 1})
+        retry.task.update(attemptCount=2, checkpoint={"linkedin_collection": {"attempt": 1, "collected": True}})
+        self.assertIn("report only the rest of this search", adapter._prompt(retry))
+        self.assertFalse(adapter._uses_browser(retry.task))
+        del retry.task["payload"]["linkedinCompletedAttempt"]
+        self.assertNotIn("report only the rest of this search", adapter._prompt(retry))
+
     def test_public_search_gets_live_web_and_evaluation_uses_its_own_profile(self) -> None:
         executable = self._executable(_RECORDING_CODEX.replace("RECORD_PATH", repr(str(self.record))))
         adapter = self._adapter(

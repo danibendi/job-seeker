@@ -8,11 +8,19 @@ import { AssistantStatusRow } from '@/components/assistant-status-row';
 import { QaList } from '@/components/qa-list';
 import { stableJsonHash } from '@/lib/agent-task-contract';
 import type { AgentTaskRecord } from '@/lib/agent-tasks';
-import { computeAssistantStatus } from '@/lib/assistant-status';
+import { computeAssistantStatus, homeAssistantStatus } from '@/lib/assistant-status';
 import type { LinkedinCardState } from '@/lib/linkedin-connection-state';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 describe('partial task UI temporary browser fixture', () => {
+  it.each([[1, 'Past day'], [6, 'Past 6 days']] as const)('names the same %i-day daily window in the label and partial coverage', (days, header) => {
+    const date = new Date('2026-09-14T10:00:00Z');
+    const task = { id: '22222222-2222-4222-8222-222222222222', kind: 'search', executor: 'hermes', status: 'succeeded', attemptCount: 1, maxAttempts: 1, checkpoint: {}, result: { status: 'partial', summary: 'Durable gaps retained.', linkedin_coverage: { complete: false, phase: 'daily_1d', fresh: { scan_started_at: date.toISOString(), lookback_seconds_at_start: days * 86_400, lanes: [{ touched_in_run: true }, { touched_in_run: false }], pending_detail_count: 2 } } }, createdAt: date, updatedAt: date, availableAt: date, startedAt: date, completedAt: date, requestId: null, snapshotId: null, parentTaskId: null, resultHash: null, claimedBy: 'hermes-vps', leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null, dedupeKey: 'fixture', payload: {} } as AgentTaskRecord;
+    const html = renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" />);
+    expect(html).toContain(days === 1 ? 'LinkedIn daily search: past day.' : 'LinkedIn search: past 6 days, since 8 Sept.');
+    expect(html).toContain(`${header}: 1/2 lanes touched`);
+  });
+
   it('renders v2 compact coverage counts', () => {
     const date = new Date('2026-09-14T10:00:00Z');
     const task = { id: '22222222-2222-4222-8222-222222222222', kind: 'search', executor: 'hermes', status: 'succeeded', attemptCount: 1, maxAttempts: 1, checkpoint: {}, result: { status: 'partial', summary: 'Durable gaps retained.', linkedin_coverage: { complete: false, fresh: { lanes: [{ touched_in_run: true }, { touched_in_run: false }], pending_detail_count: 2, backlog_pending_detail_count: 7 }, backfill: { lanes: [{ touched_in_run: false }], pending_detail_count: 5, backlog_pending_detail_count: 0 } } }, createdAt: date, updatedAt: date, availableAt: date, startedAt: date, completedAt: date, requestId: null, snapshotId: null, parentTaskId: null, resultHash: null, claimedBy: 'hermes-vps', leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null, dedupeKey: 'fixture', payload: {} } as AgentTaskRecord;
@@ -21,6 +29,29 @@ describe('partial task UI temporary browser fixture', () => {
     expect(html).toContain('LinkedIn coverage is incomplete.');
     expect(html).toContain('Fresh: 1/2 lanes touched · 1 untouched · 2 details pending · 7 earlier pending');
     expect(html).toContain('Backfill: 0/1 lanes touched · 1 untouched · 5 details pending');
+  });
+
+  it('shows each LinkedIn reading of a search, and names the first pass by its real length', () => {
+    const date = new Date('2026-12-20T10:00:00Z');
+    const id = '33333333-3333-4333-8333-333333333333';
+    const track = { lanes: [{ touched_in_run: true }, { touched_in_run: false }], pending_detail_count: 3, backlog_pending_detail_count: 0 };
+    const task = { id, kind: 'search', executor: 'codex', status: 'succeeded', attemptCount: 2, maxAttempts: 3, checkpoint: {}, result: { status: 'partial', summary: 'Synthetic result.', linkedin_coverage: { complete: false, phase: 'bootstrap_30d', backfill: { ...track, lookback_seconds_at_start: 14 * 86_400 }, fresh: { ...track, pending_detail_count: 1 } } }, createdAt: date, updatedAt: date, availableAt: date, startedAt: date, completedAt: date, requestId: null, snapshotId: null, parentTaskId: null, resultHash: null, claimedBy: 'synthetic-worker', leaseExpiresAt: null, scheduledFor: null, externalRef: null, lastError: null, dedupeKey: 'fixture-readings', payload: {} } as AgentTaskRecord;
+    const readings = { [id]: [
+      { attempt: 1, resultPages: 1, jobPages: 0, seconds: 42, trafficMb: 1.2, costUsd: 0.02 },
+      { attempt: 2, resultPages: null, jobPages: null, seconds: null, trafficMb: null, costUsd: null },
+    ] };
+    const html = renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" linkedinReadings={readings} />);
+    // A task that was taken up again keeps the reading of its earlier attempt on show.
+    expect(html).toContain('LinkedIn reading (attempt 1): 1 result page, 0 job pages, under 1 min, 1.2 MB, $0.02.');
+    expect(html).toContain('LinkedIn reading (attempt 2): no report from the worker; counted as its whole allowance.');
+    // The first pass is named by the days it covers, and its early look for new roles is listed beside it.
+    expect(html).toContain('Initial search, past 14 days: 1/2 lanes touched · 1 untouched · 3 details pending');
+    expect(html).toContain('New roles: 1/2 lanes touched · 1 untouched · 1 details pending');
+    expect(html).not.toContain('Initial 30 days');
+    // One reading needs no attempt number; a search with none shows no line.
+    const one = renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" linkedinReadings={{ [id]: readings[id].slice(0, 1) }} />);
+    expect(one).toContain('LinkedIn reading: 1 result page, 0 job pages, under 1 min, 1.2 MB, $0.02.');
+    expect(renderToStaticMarkup(<AgentTaskList tasks={[task]} timeZone="UTC" />)).not.toContain('LinkedIn reading');
   });
 
   it('offers no retry for a search review task once its review is closed', () => {
@@ -186,6 +217,9 @@ describe('partial task UI temporary browser fixture', () => {
       hasElapsedScheduleOccurrence: false,
     });
     expect(renderToStaticMarkup(<AssistantStatusRow status={noneStatus} href="/activity" variant="home" />)).toBe('');
+    const signingIn = renderToStaticMarkup(<AssistantStatusRow {...homeAssistantStatus({ ...noneStatus, state: 'paused' }, 'ready')} variant="home" />);
+    expect(signingIn).toContain('is waiting for your LinkedIn sign-in');
+    expect(signingIn).toContain('href="/settings?tab=search#linkedin"');
     const activityNone = renderToStaticMarkup(<AssistantStatusRow status={noneStatus} variant="activity" />);
     expect(activityNone).toContain('No assistant connected');
     expect(activityNone).toContain('2 requests waiting');

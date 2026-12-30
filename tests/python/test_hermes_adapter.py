@@ -846,6 +846,15 @@ class HermesAdapterTest(unittest.TestCase):
         self.assertIn("finish at most the currently started verify-to-save pair", body)
         self.assertIn("do not chase the maximum job count", body)
 
+    def test_app_retained_collection_limits_the_retry_to_public_web(self) -> None:
+        scripted = ScriptedHermes()
+        retry = claim(attempt=2)
+        retry.task["payload"] = {"sources": ["public"], "linkedinCompletedAttempt": 1}
+        retry.task["checkpoint"] = {"linkedin_collection": {"attempt": 1, "collected": True}}
+        self.assertEqual(self.adapter(scripted).run(retry, FakeControl()).status, "succeeded")
+        create = next(argv for argv, _ in scripted.calls if "--idempotency-key" in argv)
+        self.assertIn("Do not browse, search, fetch or ingest LinkedIn again", create[create.index("--body") + 1])
+
     def test_stale_collection_checkpoint_does_not_limit_current_attempt(self) -> None:
         task_claim = claim(attempt=3)
         task_claim.task["checkpoint"] = {

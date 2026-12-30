@@ -33,14 +33,16 @@ describe("LinkedIn browser attempt accounting", () => {
       const task = example();
       expect(() => retainLinkedinBrowserAttempts({ ...task, checkpoint: { linkedin_collection_result: { browser_usage: usage } } })).toThrow("Confirm LinkedIn browser");
     }
-    expect(() => retainLinkedinBrowserAttempts({ ...example(), payload: { browserSpendUsd: 0.95 } })).toThrow("budget");
+    expect(() => retainLinkedinBrowserAttempts({ ...example(), payload: { browserSpendUsd: 1.95 } })).toThrow("budget");
+    // A search queued with the earlier ceiling keeps the figure stored with it.
+    expect(() => retainLinkedinBrowserAttempts({ ...example(), payload: { browserSpendUsd: 0.95, browserBudgetsUsd: { bootstrap_30d: 1 } } })).toThrow("budget");
     expect(() => retainLinkedinBrowserAttempts({ ...example(), payload: { browserSpendUsd: "unknown" }, checkpoint: {} })).toThrow("cumulative browser spend");
   });
   it("can retain a terminal stopped receipt while leaving default claim budget enforcement intact", () => {
-    const task = { ...example(), payload: { browserSpendUsd: 0.95 } };
+    const task = { ...example(), payload: { browserSpendUsd: 1.95 } };
     expect(() => retainLinkedinBrowserAttempts(task)).toThrow("budget");
     const terminal = retainLinkedinBrowserAttempts(task, { enforceBudget: false });
-    expect(terminal.payload.browserSpendUsd).toBe(1.040561);
+    expect(terminal.payload.browserSpendUsd).toBe(2.040561);
     expect((terminal.checkpoint._server as Record<string, unknown>).linkedinBrowserAttempts).toHaveLength(1);
   });
   it("leaves fresh tasks and failures before browser allocation alone", () => {

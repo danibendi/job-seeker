@@ -19,7 +19,7 @@ import { formatShortDate, formatTime, humanize, roleName } from "@/lib/format";
 import { plainStageNames } from "@/lib/job-workflow";
 import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
 import { cancelledByOwner } from "@/lib/owner-cancel";
-import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
+import { SEARCH_LIST_MAX, SEARCH_PAGE_SIZE, formatSearchWhen, ownerSearchInProgress, searchListLength, searchOutcome, usualSearchMinutes, type SearchOutcomeKind } from "@/lib/search-history";
 
 export const metadata: Metadata = { title: "Agent activity" };
 export const dynamic = "force-dynamic";
@@ -71,9 +71,10 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   // slowly.
   const waitingOnOwner = assistantStatus.state === "paused" || assistantStatus.state === "offline";
   const hasAssistant = assistantStatus.state !== "none";
-  const searchQueued = data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && (request.status === "open" || request.status === "in_progress"));
+  // A LinkedIn reading the app planned itself never hides Search now.
+  const searchQueued = data.requests.some(({ request }) => ownerSearchInProgress(request));
   // Running means a worker has it now: not paused with the assistant, and not left behind by a worker that stopped.
-  const searchRunning = !waitingOnOwner && data.requests.some(({ request }) => ["search_now", "scheduled_search"].includes(request.purpose) && request.status === "in_progress" && !interruptedRequests.has(request.id));
+  const searchRunning = !waitingOnOwner && data.requests.some(({ request }) => ownerSearchInProgress(request) && request.status === "in_progress" && !interruptedRequests.has(request.id));
   const requestLabel = (request: { id: string; status: string; errorMd: string | null }) => {
     if (cancelledByOwner(request)) return "Cancelled by you";
     if (request.status === "answered" || request.status === "failed" || request.status === "dismissed") return humanize(request.status);
@@ -106,7 +107,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
         const Icon = OUTCOME_ICONS[search.outcome.kind];
         const spin = search.outcome.kind === "running" || search.outcome.kind === "checking";
         // What the search read on LinkedIn, or why it left LinkedIn out, in the app's own words.
-        const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search)].filter((note): note is string => Boolean(note));
+        const linkedinNotes = [linkedinReadLabel(search.result, timeZone), linkedinSkippedNote(search, timeZone)].filter((note): note is string => Boolean(note));
         const answer = search.status === "succeeded" && search.result ? requestResponse(search.result) : null;
         return <div className="run-row srow" key={search.id} style={answer || search.failure ? { alignItems: "start" } : undefined} id={index === searchLimit - SEARCH_PAGE_SIZE && index > 0 ? "more-searches" : undefined}>
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>

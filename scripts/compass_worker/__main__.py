@@ -12,7 +12,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .browser import linkedin_browser_configured
+from .browser import linkedin_browser_configured, with_linkedin_signin
 from .client import CompassClient
 from .codex import CodexAdapter
 from .evaluation import ModelEffortProfile
@@ -84,10 +84,7 @@ def _with_signin(kinds: tuple[str, ...] | None) -> tuple[str, ...] | None:
     """
     if not linkedin_browser_configured():
         return kinds
-    base = kinds if kinds is not None else ALL_ASSISTANT_KINDS
-    if "search" not in base or "linkedin_signin" in base:
-        return base
-    return (*base, "linkedin_signin")
+    return with_linkedin_signin(kinds if kinds is not None else ALL_ASSISTANT_KINDS)
 
 
 def _codex_profiles() -> dict[str, ModelEffortProfile]:

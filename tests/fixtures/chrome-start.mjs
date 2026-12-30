@@ -1,0 +1,44 @@
+// How the real-Chrome checks wait for the local Chrome they started to open
+// its debugging port, and what they say when it does not.
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+// Lines every headless Chrome prints on a machine without a usable session
+// bus (CI runners). They fill the output and say nothing about a failure.
+const BUS_NOISE = /^\[[\d:/.]+:ERROR:dbus\/[\w./]+:\d+\] Failed to connect to the bus: /;
+
+// How long a check waits for Chrome to start. On a fresh CI runner the first
+// Chrome start of a run is slow: 0.5 to 9.5 seconds in ten healthy runs on 29
+// December 2026, and twice it passed the earlier 15 seconds. Every later start
+// took 0.1 to 0.2 seconds, and starts with the disk cache dropped about a
+// second; building the font cache took 8 ms. The wait is generous for that
+// first start only.
+export const CHROME_START_MS = 60_000;
+
+/** Chrome's own output without the bus noise: its last `limit` characters. */
+export function chromeLog(text, limit = 800) {
+  return text.split('\n').map(line => line.trimEnd()).filter(line => line && !BUS_NOISE.test(line))
+    .join('\n').slice(-limit);
+}
+
+/**
+ * Waits until Chrome names its debugging port in the profile, for at most
+ * `limitMs`. Returns the port and how long it took. Fails with what is known:
+ * how long it waited, whether Chrome exited (its code or signal), and Chrome's
+ * own output.
+ */
+export async function waitForDebuggingPort({ chrome, profile, diagnostics, limitMs = CHROME_START_MS }) {
+  const started = Date.now();
+  for (;;) {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) break;
+    try {
+      const port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+      if (port) return { port, waitedMs: Date.now() - started };
+    } catch {}
+    if (Date.now() - started >= limitMs) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const detail = { waitedMs: Date.now() - started, exited: chrome.exitCode ?? chrome.signalCode ?? null,
+    log: chromeLog(diagnostics()) };
+  throw new Error(`chrome_start_failed:${JSON.stringify(detail)}`);
+}
