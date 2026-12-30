@@ -11,7 +11,8 @@ import { SectionLink } from "@/components/section-link";
 import { SubmitButton } from "@/components/submit-button";
 import { TaskRefresh } from "@/components/task-refresh";
 import { getSearchSettings, getTodayData } from "@/lib/data";
-import { getLinkedinSignInNeeded } from "@/lib/linkedin-connection";
+import { homeAssistantStatus } from "@/lib/assistant-status";
+import { getHomeLinkedinPhase } from "@/lib/linkedin-connection";
 import { completeFollowUp, dismissRequest, dismissTailoring, retryRequest } from "@/lib/actions";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { formatTime, formatWeekday, humanize, initials, workModeLabel } from "@/lib/format";
@@ -31,8 +32,10 @@ const REVIEW_ROWS = 5;
 const FOLLOW_UPS_SHOWN = 3;
 
 export default async function HomePage() {
-  const [data, linkedinSignIn, settings] = await Promise.all([getTodayData(), getLinkedinSignInNeeded(), getSearchSettings()]);
+  const [data, phase, settings] = await Promise.all([getTodayData(), getHomeLinkedinPhase(), getSearchSettings()]);
   if (!data.workspace.onboardingCompletedAt) redirect("/onboarding");
+  const linkedinSignIn = phase === "signed_out";
+  const headline = homeAssistantStatus(data.assistantStatus, phase);
   const activeReview = hasDatabase() ? await getActiveSearchReview() : null;
   const searchReview = activeReview ? await getSearchReviewView(activeReview.id) : null;
   // Questions and a proposal wait here; while the assistant works, the status row names the review.
@@ -55,7 +58,7 @@ export default async function HomePage() {
     posting: postingRowWarning(job, now, data.timeZone),
   }));
 
-  const busy = data.assistantStatus.state === "working" || data.pendingRequests > 0 || reviewWaiting;
+  const busy = headline.status.state === "working" || data.pendingRequests > 0 || reviewWaiting;
   // Follow-ups can run to ten rows, which pushed Review next far down a phone: the first few show, the rest wait behind one row.
   const followUps = data.followUps.map(({ job, company }) => <div className="row" key={job.id}>
     <span className="menu-icon"><CalendarClock aria-hidden /></span>
@@ -65,7 +68,7 @@ export default async function HomePage() {
 
   return <>
     <RefreshWhenStale renderedAt={now.getTime()} />
-    <TaskRefresh active={busy || data.assistantStatus.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
+    <TaskRefresh active={busy || headline.status.state !== "none"} intervalMs={busy ? 15_000 : 60_000} />
     <header className="page-head">
       <div><div className="overline">{longDate}</div><h1>{greeting}, {data.workspace.ownerName}</h1></div>
       <Link href="/settings" className="icon-btn raised" aria-label="Settings"><SlidersHorizontal aria-hidden /></Link>
@@ -85,7 +88,7 @@ export default async function HomePage() {
       <MovedToClosed counts={data.stats.movedToClosed} />
     </section>
 
-    <AssistantStatusRow status={data.assistantStatus} href="/activity" variant="home" />
+    <AssistantStatusRow {...headline} variant="home" />
 
     <NeedsYou prompts={data.applyPrompts.map(({ job, company, openedAt }) => ({ jobId: job.id, title: job.title, company: company.name, openedAt: openedAt.toISOString() }))} otherCount={otherNeeds}>
       {reviewNeedsYou && <ReviewLinkRow view={reviewNeedsYou} assistantLabel={data.workspace.assistantLabel} timeZone={data.timeZone} context="home" />}

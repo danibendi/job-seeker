@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activityOffersResume,
+  homeAssistantStatus,
   computeAssistantStatus,
   getMostRecentElapsedDueOccurrence,
   getNextScheduledSearch,
@@ -43,6 +44,30 @@ function baseInput(overrides: Partial<AssistantStatusInput> = {}): AssistantStat
 }
 
 describe("assistant status derivation", () => {
+  it("shows every LinkedIn sign-in phase on Home through a pause and keeps Resume in Activity", () => {
+    const paused = computeAssistantStatus(baseInput({
+      workerPauses: [{ workerId: "codex-main", executor: "codex", reason: "usage_limit", pausedAt: new Date("2026-11-26T09:40:00Z") }],
+    }));
+    expect(paused).toMatchObject({ state: "paused", resumable: true });
+    for (const [phase, title] of [
+      ["opening", "Orbit is opening LinkedIn sign-in"], ["ready", "Orbit is waiting for your LinkedIn sign-in"], ["finishing", "Orbit is finishing LinkedIn sign-in"],
+    ] as const) {
+      expect(homeAssistantStatus(paused, phase)).toMatchObject({
+        status: { state: "working", title, meta: "Settings → Search" }, href: "/settings?tab=search#linkedin",
+      });
+      // Home says what the status says elsewhere while the same sign-in runs unpaused.
+      const signinCard = phase === "finishing" ? "window_closed" : phase;
+      const running = computeAssistantStatus(baseInput({ signinCard, runningTasks: [{
+        id: "t-signin", kind: "linkedin_signin", executor: "codex", status: "running", requestId: null, claimedBy: "codex-main",
+        leaseExpiresAt: new Date("2026-11-26T10:22:00Z"), startedAt: new Date("2026-11-26T10:18:00Z"),
+        updatedAt: new Date("2026-11-26T10:18:00Z"), createdAt: new Date("2026-11-26T10:18:00Z"),
+      }] }));
+      expect(running.title).toBe(title);
+    }
+    expect(homeAssistantStatus(paused, null)).toEqual({ status: paused, href: "/activity" });
+    expect(homeAssistantStatus(paused, "signed_out").status.state).toBe("paused");
+  });
+
   it("reports ready with last successful search and next scheduled search", () => {
     const status = computeAssistantStatus(baseInput());
     expect(status).toMatchObject({

@@ -3,6 +3,8 @@ import {
   buildTaskContextInstructions,
   buildLinkedinEvaluationContext,
   hermesMcpFormattedChars,
+  LINKEDIN_INACTIVE_INSTRUCTION,
+  modelPayloadView,
   presentTaskContext,
   readTaskContextSection,
   selectTaskContextStrategy,
@@ -39,7 +41,9 @@ describe("agent task context instructions", () => {
     const instructions = buildTaskContextInstructions({ kind: "search", payload: { sources: ["public"] } });
     const text = instructions.join("\n");
 
-    expect(text).not.toContain("LinkedIn");
+    // The only LinkedIn text is the instruction to leave LinkedIn alone.
+    expect(text).toContain(LINKEDIN_INACTIVE_INSTRUCTION);
+    expect(text.replace(LINKEDIN_INACTIVE_INSTRUCTION, "")).not.toContain("LinkedIn");
     expect(text).toContain("effectivePolicy and policyHash");
     expect(text).toContain("location/language/role eligibility");
     expect(text).toContain("excludedKeywords");
@@ -81,6 +85,43 @@ describe("agent task context instructions", () => {
     expect(mixed).toContain("get_linkedin_scan_state");
     expect(mixed).toContain("tool_describe");
     expect(mixed).toContain("save_job");
+    expect(linkedin).not.toContain(LINKEDIN_INACTIVE_INSTRUCTION);
+    expect(mixed).not.toContain(LINKEDIN_INACTIVE_INSTRUCTION);
+
+    const routed = buildTaskContextInstructions({ kind: "search", payload: { sources: ["linkedin", "public"] }, checkpoint: { linkedin_collection: { attempt: 2, collected: true } }, attemptCount: 2 }).join("\n");
+    expect(routed).not.toContain("get_linkedin_scan_state");
+    expect(routed).toContain("The LinkedIn stage has already run for this attempt.");
+    expect(routed).toContain(LINKEDIN_INACTIVE_INSTRUCTION);
+  });
+
+  it("leaves the LinkedIn instruction out of non-search tasks", () => {
+    for (const kind of ["question", "linkedin_evaluate", "cv_tailor"] as const) {
+      expect(buildTaskContextInstructions({ kind, payload: {} })).not.toContain(LINKEDIN_INACTIVE_INSTRUCTION);
+    }
+  });
+});
+
+describe("model view of a task payload", () => {
+  const stored = { candidateId: "c", sources: ["public"], requestedSources: ["linkedin", "public"], linkedinSkipped: "signed_out", execution: { executor: "codex", sources: ["public"] } };
+
+  it("names only the active sources and leaves the stored payload alone", () => {
+    const view = modelPayloadView({ kind: "search", payload: stored }, stored);
+    expect(view).toEqual({ candidateId: "c", sources: ["public"], execution: { executor: "codex", sources: ["public"] } });
+    expect(stored.requestedSources).toEqual(["linkedin", "public"]);
+    expect(stored.linkedinSkipped).toBe("signed_out");
+  });
+
+  it("gives a stored request the task's active sources", () => {
+    const task = { kind: "search" as const, payload: stored };
+    expect(modelPayloadView(task, { sources: ["linkedin", "public"], execution: { sources: ["linkedin", "public"] }, text: "x" }))
+      .toEqual({ sources: ["public"], execution: { sources: ["public"] }, text: "x" });
+    // A payload without sources gains none.
+    expect(modelPayloadView(task, { text: "x" })).toEqual({ text: "x" });
+  });
+
+  it("returns other kinds unchanged", () => {
+    const payload = { requestedSources: ["linkedin"], phase: "questions" };
+    expect(modelPayloadView({ kind: "search_review", payload }, payload)).toBe(payload);
   });
 
   it("retains broader source instructions for questions and keeps evaluation instructions compact", () => {

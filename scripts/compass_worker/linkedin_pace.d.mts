@@ -1,0 +1,20 @@
+// Types for linkedin_pace.mjs, so the TypeScript tests can import it.
+export type Rng = () => number;
+export type Point = { x: number; y: number };
+export type Rect = { x: number; y: number; width: number; height: number };
+export function createRng(seed: number): Rng;
+export function randomSeed(): number;
+export function between(rng: Rng, minimum: number, maximum: number): number;
+export function whole(rng: Rng, minimum: number, maximum: number): number;
+export function skewed(rng: Rng, median: number, spread: number, minimum: number, maximum: number): number;
+export function settleDelay(rng: Rng): number;
+export function thinkDelay(rng: Rng): number;
+export function clickHold(rng: Rng): number;
+export function targetPoint(rng: Rng, rect: Rect): Point;
+export function pointerPath(rng: Rng, from: Point, to: Point, viewport?: { width: number; height: number }): Array<Point & { waitMs: number }>;
+export function wheelBurst(rng: Rng, options?: { mayReverse?: boolean }): { notches: number; gaps: number[]; pauseMs: number };
+export function endOfListDelay(rng: Rng): number;
+export function readingPlan(rng: Rng, options?: { words?: number; maximumMs?: number }): { mode: "glance" | "skim" | "read"; totalMs: number };
+export function summarize(values: number[]): { count: number; totalMs: number; minMs: number; medianMs: number; p90Ms: number; maxMs: number };
+export const WAIT_GROUPS: number[];
+export function waitGroups(values: number[]): number[];

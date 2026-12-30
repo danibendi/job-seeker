@@ -37,6 +37,7 @@ async function scenario(
       const result = (() => {
         if (message.method === 'Target.createTarget') return { targetId: 'fixture-target' };
         if (message.method === 'Target.attachToTarget') return { sessionId };
+        if (message.method === 'Network.getCookies') return { cookies: [{ name: 'li_at', value: 'synthetic' }] };
         if (message.method === 'Runtime.evaluate') return { result: { value: {
           authenticated: false, challenge: true, identities: [], pathname: '/checkpoint/',
           title: 'Fixture challenge', needsAccountMenu: false,
@@ -78,8 +79,11 @@ async function scenario(
     throw new Error('transport_timeout');
   };
   try {
+    // The worker names the account it expects for every reading; without it
+    // the reader opens no job page at all.
     const connected = await command({
       op: 'connect', endpoint: `ws://127.0.0.1:${address.port}`, blockMedia: !runtimeError,
+      expectedAccount: 'Sam Fixture',
     });
     if (!connected.ok) throw new Error(`connect_${connected.error}`);
     const probe = await command(operation);

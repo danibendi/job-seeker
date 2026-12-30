@@ -11,7 +11,8 @@ import { isInterruptedTask } from "@/lib/assistant-status";
 import { assignableExecutors, selectableExecutors, supportedExecutor, type WorkerExecutor } from "@/lib/executor-options";
 import { formatShortDate, formatTime, humanize } from "@/lib/format";
 import { sourcelessSearchMessage } from "@/lib/linkedin-connection-state";
-import { linkedinReadLabel, linkedinSkippedNote } from "@/lib/linkedin-search-labels";
+import { linkedinContinuesLater } from "@/lib/linkedin-continuation";
+import { dailyCoverageName, firstPassCoverageName, linkedinReadLabel, linkedinReadingLine, linkedinSkippedNote, type LinkedinReadingSummary } from "@/lib/linkedin-search-labels";
 import { ownerCancelNote } from "@/lib/owner-cancel";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -36,8 +37,9 @@ function trackCoverage(label: string, value: unknown) {
 function coverageSummary(task: AgentTaskRecord) {
   const coverage = record(task.result?.linkedin_coverage);
   if (!coverage || coverage.complete !== false) return [];
-  if (coverage.phase === "bootstrap_30d") return [trackCoverage("Initial 30 days", coverage.backfill)].filter((line): line is string => Boolean(line));
-  if (coverage.phase === "daily_1d") return [trackCoverage("Past day", coverage.fresh)].filter((line): line is string => Boolean(line));
+  // An early look this task took for new roles is part of what it read, and of what it left.
+  if (coverage.phase === "bootstrap_30d") return [trackCoverage(firstPassCoverageName(coverage.backfill), coverage.backfill), trackCoverage("New roles", coverage.fresh)].filter((line): line is string => Boolean(line));
+  if (coverage.phase === "daily_1d") return [trackCoverage(dailyCoverageName(coverage.fresh), coverage.fresh)].filter((line): line is string => Boolean(line));
   return [trackCoverage("Fresh", coverage.fresh), trackCoverage("Backfill", coverage.backfill)].filter((line): line is string => Boolean(line));
 }
 
@@ -103,7 +105,7 @@ export function WorkerPauses({ pauses, timeZone, heldExecutors = [], registeredE
 
 const EXECUTOR_SHORT: Record<WorkerExecutor, string> = { codex: "Codex", hermes: "Hermes", api: "Direct API" };
 
-export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds, seenTaskIds = [], evaluatedRoles = {} }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[]; evaluatedRoles?: Readonly<Record<string, string>> }) {
+export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutors = [], offlineSiblingExecutors = [], registeredExecutors, dismissedRequestIds = [], closedReviewTaskIds = [], interruptedTaskIds, linkedinReadings = {}, seenTaskIds = [], evaluatedRoles = {} }: { tasks: AgentTaskRecord[]; timeZone: string; workerPauses?: AgentWorkerPauseRecord[]; heldExecutors?: string[]; offlineSiblingExecutors?: string[]; registeredExecutors?: string[]; dismissedRequestIds?: readonly string[]; closedReviewTaskIds?: readonly string[]; interruptedTaskIds?: readonly string[]; seenTaskIds?: readonly string[]; linkedinReadings?: Record<string, LinkedinReadingSummary[]>; evaluatedRoles?: Readonly<Record<string, string>> }) {
   const dismissed = new Set(dismissedRequestIds);
   const closedReviews = new Set(closedReviewTaskIds);
   const offered = selectableExecutors();
@@ -127,12 +129,17 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const message = typeof task.checkpoint.message === "string" ? task.checkpoint.message : null;
     const summary = typeof task.result?.summary === "string" ? task.result.summary : null;
     const children = evaluationsByParent.get(task.id) ?? [];
-    const continuing = record(task.result?.linkedin_continuation)?.resume === true;
+    const continuing = linkedinContinuesLater(task.result);
     const readLabel = linkedinReadLabel(task.result, timeZone);
+    // One line per finished reading of this task, from the readings' own record.
+    const readings = task.kind === "search" ? linkedinReadings[task.id] ?? [] : [];
+    const readingLines = readings.map((reading) => ({ attempt: reading.attempt, line: linkedinReadingLine(reading, readings.length > 1) }));
     // Not repeated when the error line below is the same reason (a search cancelled for having no other source).
     const skipped = task.payload.linkedinSkipped;
-    const cancelledForIt = (skipped === "signed_out" || skipped === "not_connected") && task.lastError === sourcelessSearchMessage(skipped);
-    const skippedLabel = task.kind === "search" && !cancelledForIt ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped }) : null;
+    const skippedNote = task.kind === "search" ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped, linkedinSkippedDetail: task.payload.linkedinSkippedDetail }, timeZone) : null;
+    const cancelledForIt = ((skipped === "signed_out" || skipped === "not_connected") && task.lastError === sourcelessSearchMessage(skipped))
+      || (skippedNote !== null && task.lastError === skippedNote);
+    const skippedLabel = cancelledForIt ? null : skippedNote;
     const partial = task.kind === "search" && task.status === "succeeded" && isPartialSearchResult(task.result);
     const coverage = coverageSummary(task);
     const runSummary = workerRunSummary(task);
@@ -145,6 +152,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
       {task.snapshotId && evaluatedRoles[task.snapshotId] && <p className="small">{evaluatedRoles[task.snapshotId]}</p>}
       {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
+      {readingLines.map(({ attempt, line }) => <p className="small" key={attempt}>{line}</p>)}
       {skippedLabel && <p className="small"><PlaceText text={skippedLabel} /></p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : seenTaskIds.includes(task.id) ? `The ${workerName(task.executor)} worker is connected but has not taken this task.` : `Waiting for the ${workerName(task.executor)} worker.`}</p>}

@@ -15,16 +15,117 @@ type TaskContextInput = {
   attemptCount?: number;
 };
 
+/** An attempt number: a whole number from 1. */
+function isAttempt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
 /**
  * The worker reads LinkedIn with fixed code before the model's public stage.
  * Once that stage has finished for this attempt, the model gets no LinkedIn
- * instructions (the worker also gives it no browser).
+ * instructions (the worker also gives it no browser). A stage that ended as
+ * partial counts (`stage_finished`); one with no real attempt number never does.
  */
 export function linkedinStageFinished(task: TaskContextInput) {
   const collection = task.checkpoint?.linkedin_collection;
   if (!collection || typeof collection !== "object" || Array.isArray(collection)) return false;
   const stage = collection as Record<string, unknown>;
-  return (stage.collected === true || stage.stage_finished === true) && stage.attempt === task.attemptCount;
+  return (stage.collected === true || stage.stage_finished === true) && isAttempt(task.attemptCount) && stage.attempt === task.attemptCount;
+}
+
+/**
+ * The sources a model works from in this run of a search: the ones the claim
+ * admitted (LinkedIn is left out when it is not connected), without LinkedIn
+ * once the worker's fixed code has read it for this attempt.
+ */
+export function modelSearchSources(task: TaskContextInput) {
+  const sources = searchSources(task);
+  return linkedinStageFinished(task) ? sources.filter((source) => source !== "linkedin") : sources;
+}
+
+/** Whether a model may collect LinkedIn itself in this run. */
+export function linkedinActiveForModel(task: TaskContextInput) {
+  return task.kind === "search" && modelSearchSources(task).includes("linkedin");
+}
+
+/**
+ * Told to a model whenever LinkedIn is not one of its sources. It points the
+ * model away from LinkedIn; it is not a technical block. A public web search
+ * could still reach an anonymous public LinkedIn page, but never the owner's
+ * LinkedIn session or account.
+ */
+export const LINKEDIN_INACTIVE_INSTRUCTION = "LinkedIn is not one of your sources for this task. Do not open LinkedIn pages, and do not search the web for LinkedIn or its job listings.";
+
+function plainRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/**
+ * A search payload as a model sees it. `sources` and `execution.sources` name
+ * only the active sources. What the search first asked for (`requestedSources`)
+ * is always left out, and so is every top-level key whose name starts with
+ * `linkedin` (why LinkedIn was skipped, the account, and any later LinkedIn
+ * field) unless the model reads LinkedIn: a model told that LinkedIn was wanted
+ * may go and look for it. The stored payload, which the worker claims and
+ * retries from, keeps every field. Other kinds are unchanged.
+ */
+export function modelPayloadView(task: TaskContextInput, payload: Record<string, unknown>) {
+  if (task.kind !== "search" || !plainRecord(payload)) return payload;
+  const active = modelSearchSources(task);
+  const keepLinkedin = linkedinActiveForModel(task);
+  const visible = Object.fromEntries(Object.entries(payload).filter(([key]) => key !== "requestedSources" && (keepLinkedin || !key.startsWith("linkedin"))));
+  if (Array.isArray(visible.sources)) visible.sources = [...active];
+  const execution = plainRecord(visible.execution);
+  if (execution && Array.isArray(execution.sources)) visible.execution = { ...execution, sources: [...active] };
+  return visible;
+}
+
+/** Left out with an earlier attempt's LinkedIn state: its budget split names LinkedIn's limit and use. */
+const EARLIER_LINKEDIN_BUDGET_KEY = "public_search_remaining_budget";
+
+/**
+ * A search checkpoint as a model sees it. It is shown whole when LinkedIn is
+ * active for the model, or when the worker's LinkedIn stage finished in this
+ * attempt (`linkedinStageFinished`): the public stage that follows needs its
+ * outcome and `public_search_remaining_budget`. Otherwise any LinkedIn state
+ * left by an earlier attempt is hidden: every top-level key whose name starts
+ * with `linkedin` (`linkedin_collection`, `linkedin_collection_result`,
+ * `linkedinBrowserReceiptRecoveries` and any later one),
+ * `public_search_remaining_budget`, and every key of the app's own `_server`
+ * state whose name starts with `linkedin` (an emptied `_server` is dropped).
+ * When anything was hidden, the earlier attempt's progress `message` goes too,
+ * since it may describe that LinkedIn work; an ordinary public search keeps it.
+ * The stored checkpoint keeps every key, and a checkpoint the model saves
+ * cannot erase them (`mergeWorkerCheckpoint`). Other kinds are unchanged.
+ */
+export function modelCheckpointView(task: TaskContextInput, checkpoint: Record<string, unknown>) {
+  if (task.kind !== "search" || !plainRecord(checkpoint) || linkedinActiveForModel(task) || linkedinStageFinished({ ...task, checkpoint })) return checkpoint;
+  const hidden = (key: string) => key.startsWith("linkedin") || key === EARLIER_LINKEDIN_BUDGET_KEY;
+  const server = plainRecord(checkpoint._server);
+  const serverLinkedin = server ? Object.keys(server).filter((key) => key.startsWith("linkedin")) : [];
+  if (!Object.keys(checkpoint).some(hidden) && serverLinkedin.length === 0) return checkpoint;
+  const view = Object.fromEntries(Object.entries(checkpoint).filter(([key]) => !hidden(key) && key !== "message"));
+  if (server && serverLinkedin.length > 0) {
+    const kept = Object.fromEntries(Object.entries(server).filter(([key]) => !key.startsWith("linkedin")));
+    if (Object.keys(kept).length > 0) view._server = kept;
+    else delete view._server;
+  }
+  return view;
+}
+
+/** The task as a model sees it: its payload and checkpoint through the model views. */
+export function modelTaskView<T extends TaskContextInput>(task: T): T {
+  const payload = modelPayloadView(task, task.payload);
+  const checkpoint = task.checkpoint ? modelCheckpointView(task, task.checkpoint) : task.checkpoint;
+  return payload === task.payload && checkpoint === task.checkpoint ? task : { ...task, payload, checkpoint };
+}
+
+/** The search's stored request as a model sees it: its payload names the same active sources as the task. */
+export function modelRequestView<R>(task: TaskContextInput, request: R): R {
+  const row = plainRecord(request);
+  const payload = row ? plainRecord(row.payload) : null;
+  if (!row || !payload || task.kind !== "search") return request;
+  return { ...row, payload: modelPayloadView(task, payload) } as R;
 }
 
 export function buildLinkedinEvaluationContext(input: {
@@ -302,9 +403,9 @@ const FINAL_INSTRUCTIONS = [
 ];
 
 function searchSources(task: TaskContextInput) {
-  return Array.isArray(task.payload.sources)
-    ? task.payload.sources.filter((source): source is string => typeof source === "string")
-    : [];
+  // A payload that is not an object names no sources.
+  const sources = plainRecord(task.payload)?.sources;
+  return Array.isArray(sources) ? sources.filter((source): source is string => typeof source === "string") : [];
 }
 
 export function selectTaskContextStrategy<T extends StrategySectionContext>(kind: AgentTaskKind, sections: readonly T[]) {
@@ -384,7 +485,7 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
   }
 
   const sources = searchSources(task);
-  const linkedinEnabled = sources.includes("linkedin") && !linkedinStageFinished(task);
+  const linkedinEnabled = linkedinActiveForModel(task);
   const publicEnabled = sources.includes("public");
   const watchlistEnabled = sources.includes("watchlist");
   const instructions = [
@@ -396,6 +497,7 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
 
   if (linkedinEnabled) instructions.push(...LINKEDIN_INSTRUCTIONS);
   else if (sources.includes("linkedin")) instructions.push("The LinkedIn stage has already run for this attempt. Do not browse, search, fetch or ingest LinkedIn. Its outcome, including a LinkedIn sign-in the owner must renew, is already recorded and shown to the owner by the app: it is not a reason to return waiting_for_user. Report only the rest of this search.");
+  if (!linkedinEnabled) instructions.push(LINKEDIN_INACTIVE_INSTRUCTION);
   if (watchlistEnabled) instructions.push(...WATCHLIST_INSTRUCTIONS);
   if (publicEnabled || watchlistEnabled) {
     instructions.push(
