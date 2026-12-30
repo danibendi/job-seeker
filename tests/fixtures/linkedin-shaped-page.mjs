@@ -21,6 +21,7 @@ export const RESULT_COUNT = 25;
 // Jobs in the result list that behave in a particular way when clicked.
 export const STALE_PANE_INDEXES = [12, 13]; // the address changes but the pane keeps the previous job
 export const TRACKED_STALE_PANE_INDEX = 12; // and the previous job's link then names this job in its tracking
+export const ELSEWHERE_BASE_INDEX = 11; // on that variant's page, the click on this job sends relative links to another site
 export const OWN_PAGE_INDEX = 15; // the click opens the job's own page
 export const CHECKPOINT_INDEX = 5; // the click lands on a security check
 export const REFUSED_JOB_ID = '4455999429'; // its own page answers "too many requests"
@@ -44,6 +45,7 @@ export const VARIANTS = {
   coveredMenu: 'covered-menu', // the account button cannot be pressed
   stuckList: 'stuck-list', // the wheel does not reach the result list
   decoyTitle: 'decoy-title', // one card's title leads to another job's page
+  elsewhereBase: 'elsewhere-base', // once one job is clicked, the page's relative links lead to another site
   checkMidScroll: 'check-mid-scroll', // a security check appears over the page while its list is scrolled
   lateNavigation: 'late-navigation', // the navigation is drawn a few seconds after the page loads
   // Chosen by the cookie `fixture_variant`, for pages without search words:
@@ -304,6 +306,14 @@ function pageScript(config) {
     const query = new URLSearchParams(location.search);
     query.set('currentJobId', id);
     history.pushState(null, '', '/jobs/search/?' + query);
+    if (variant === config.variants.elsewhereBase && index === config.elsewhereBaseIndex) {
+      // The pane keeps the job shown before. The page now names another site
+      // as the base of its relative links, and the header link names the
+      // clicked job by a relative address, so it leads to that other site.
+      document.head.prepend(element('base', { href: config.elsewhere + '/' }));
+      pane.querySelector('a[href*="/jobs/view/"]')?.setAttribute('href', '/jobs/view/' + id + '/');
+      return;
+    }
     if (index === config.trackedStalePaneIndex) {
       // The pane keeps the job shown before. Its header link still leads to
       // that job, and now names the clicked one in its tracking.
@@ -396,7 +406,7 @@ export function fixturePage() {
   const config = { firstJobId: FIRST_JOB_ID, resultCount: RESULT_COUNT, staleIndexes: STALE_PANE_INDEXES,
     ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME,
     coveredMoreIndex: COVERED_MORE_INDEX, unshownTailIndex: UNSHOWN_TAIL_INDEX, refusedPaneIndex: REFUSED_PANE_INDEX, decoyTitleIndex: DECOY_TITLE_INDEX,
-    sluggedPaneIndex: SLUGGED_PANE_INDEX, trackedStalePaneIndex: TRACKED_STALE_PANE_INDEX,
+    sluggedPaneIndex: SLUGGED_PANE_INDEX, trackedStalePaneIndex: TRACKED_STALE_PANE_INDEX, elsewhereBaseIndex: ELSEWHERE_BASE_INDEX,
     checkWhileReadingIndex: CHECK_WHILE_READING_INDEX, checkWords: CHECK_WORDS,
     otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS, lateFormMs: LATE_FORM_MS,
     lateNavigationMs: LATE_NAVIGATION_MS };

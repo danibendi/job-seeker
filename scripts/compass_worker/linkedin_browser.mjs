@@ -2000,8 +2000,9 @@ const paneLink = id => `(() => {
   const link = [...main.querySelectorAll('a[href*="/jobs/view/"]')].find(element => {
     if (!(element.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
     let address = null;
-    // window.location: the text this is put into has a location of its own.
-    try { address = new URL(element.getAttribute('href') || '', window.location.href); } catch { return false; }
+    // Where the link leads as the browser resolves it: a page may name
+    // another site as the base of its relative links.
+    try { address = new URL(element.href); } catch { return false; }
     return address.origin === 'https://www.linkedin.com' && own.test(address.pathname);
   });
   return link ? link.href : null;
@@ -2298,7 +2299,8 @@ const ownTitleLink = id => `(() => {
   const title = card.querySelector('a.job-card-list__title--link, a.job-card-container__link, a[href*="/jobs/view/"]');
   if (!title) return null;
   let address = null;
-  try { address = new URL(title.getAttribute('href') || '', location.href); } catch { return null; }
+  // As the browser resolves it, the way a click would follow it.
+  try { address = new URL(title.href); } catch { return null; }
   return address.origin === location.origin &&
     new RegExp('^/jobs/view/(?:[^/?#]*-)?${id}/?$').test(address.pathname) ? title : null;
 })()`;

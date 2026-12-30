@@ -18,7 +18,7 @@ import { waitForDebuggingPort } from './chrome-start.mjs';
 import { ACCOUNT_NAME, CHECKPOINT_INDEX, CHECK_WHILE_READING_INDEX, CHECK_WORDS, COVERED_MORE_INDEX, DECOY_TITLE_INDEX, ELSEWHERE_ORIGIN,
   FIRST_JOB_ID, OTHER_ACCOUNT_NAME,
   OWN_PAGE_INDEX, OWN_SUBDOMAIN_ORIGIN, REFUSED_JOB_ID, REFUSED_PANE_INDEX, RESULT_COUNT, STALE_PANE_INDEXES,
-  TRACKED_STALE_PANE_INDEX, LATE_FORM_MS, LATE_NAVIGATION_MS, TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
+  TRACKED_STALE_PANE_INDEX, ELSEWHERE_BASE_INDEX, LATE_FORM_MS, LATE_NAVIGATION_MS, TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
 
 const fail = (code, detail) => { throw new Error(detail === undefined ? code : `${code}:${JSON.stringify(detail)}`); };
 const idAt = index => String(FIRST_JOB_ID + index);
@@ -528,6 +528,30 @@ async function evidenceScenario(reader) {
       served.paths.some(path => path.includes(String(Number(idAt(DECOY_TITLE_INDEX)) + 5000)))) {
     fail('title_leading_elsewhere_clicked', { fromList: decoy.fromList, paths: served.paths.slice(-3), pace: decoy._pace });
   }
+  // The click on one job makes the page name another site as the base of its
+  // relative links. The pane still shows the job before it, and its header
+  // link names the clicked job but leads to that other site: the job comes
+  // back unread. Every card's title now leads there too, so the next job is
+  // opened by its own address and no title is pressed.
+  const basePage = await command({ op: 'search', url: searchFor(VARIANTS.elsewhereBase) });
+  if (!basePage.auth?.authenticated || basePage.items.length !== RESULT_COUNT) {
+    fail('base_page_not_read', { auth: basePage.auth, items: basePage.items.length });
+  }
+  const baseBefore = served.documents;
+  const elsewhere = await command({ op: 'details', jobId: idAt(ELSEWHERE_BASE_INDEX) });
+  if (elsewhere.fromList !== 'pane_not_ready' || elsewhere.unread !== true || 'description' in elsewhere ||
+      elsewhere._pace.clicks !== 1 || served.documents !== baseBefore) {
+    fail('pane_leading_elsewhere_accepted', { fromList: elsewhere.fromList, unread: elsewhere.unread, documents: served.documents - baseBefore });
+  }
+  const resolved = await reader.inPage(`document.querySelector('.scaffold-layout__detail a[href*="/jobs/view/"]').href`);
+  if (resolved !== `${ELSEWHERE_ORIGIN}/jobs/view/${idAt(ELSEWHERE_BASE_INDEX)}/`) fail('elsewhere_base_missing', resolved);
+  const clicksBefore = await titleClicks();
+  const next = await command({ op: 'details', jobId: idAt(16) });
+  if (next.fromList !== 'none' || await titleClicks() !== clicksBefore || served.documents !== baseBefore + 1 ||
+      served.paths.at(-1) !== `/jobs/view/${idAt(16)}/`) {
+    fail('title_leading_elsewhere_clicked', { fromList: next.fromList, paths: served.paths.slice(-2), pace: next._pace });
+  }
+  reader.expectJob(next, idAt(16), 'page');
 
   // The cookie changes: the name is not kept, and the browser is no longer in
   // the session the reading began in. The reading ends before another page is
