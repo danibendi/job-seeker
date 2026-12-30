@@ -62,16 +62,28 @@ def encode_json_body(body: dict[str, Any]) -> bytes:
 _READING_RECORD_HOLDERS = ("linkedin_collection", "linkedin_collection_result")
 
 
+def _whole_attempt(value: Any) -> bool:
+    """An attempt number: a whole number from 1 (``True`` and ``1.0`` are not)."""
+    return type(value) is int and value >= 1
+
+
 def linkedin_stage_finished(task: Mapping[str, Any], attempt: int) -> bool:
-    """Only this attempt or a collection the app retained for a public retry."""
+    """Only this attempt or a collection the app retained for a public retry.
+
+    Attempt numbers count only as whole numbers from 1, as in the model view's
+    rule (``model_view.linkedin_stage_finished``): a stored ``true`` or ``1.0``
+    is never attempt 1.
+    """
     checkpoint = task.get("checkpoint")
     stage = checkpoint.get("linkedin_collection") if isinstance(checkpoint, dict) else None
     if not isinstance(stage, dict) or not (stage.get("collected") is True or stage.get("stage_finished") is True):
         return False
+    recorded = stage.get("attempt")
+    if not (_whole_attempt(attempt) and _whole_attempt(recorded)):
+        return False
     payload = task.get("payload")
     prior = payload.get("linkedinCompletedAttempt") if isinstance(payload, dict) else None
-    return (stage.get("attempt") == attempt or
-            (type(prior) is int and type(attempt) is int and 0 < prior < attempt and stage.get("attempt") == prior))
+    return recorded == attempt or (_whole_attempt(prior) and prior < attempt and recorded == prior)
 
 
 def without_reading_record(checkpoint: Any) -> dict[str, Any]:

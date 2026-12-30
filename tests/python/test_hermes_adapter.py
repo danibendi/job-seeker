@@ -865,6 +865,24 @@ class HermesAdapterTest(unittest.TestCase):
             HermesKanbanAdapter._linkedin_collection_completed(task_claim.task, 3)
         )
 
+    def test_only_whole_attempt_numbers_count_for_the_linkedin_stage(self) -> None:
+        # The same rule as the model view: a stored true or 1.0 is not attempt 1.
+        for recorded, attempt, kept in ((True, 1, None), (1.0, 1, None), (1, True, None), (1, 1.0, None),
+                                        (0, 0, None), (1.0, 2, 1), (True, 2, True), (1, 2, True), (1, 2, 1.0)):
+            with self.subTest(recorded=recorded, attempt=attempt, kept=kept):
+                task = claim(attempt=1).task
+                task["checkpoint"] = {"linkedin_collection": {"attempt": recorded, "collected": True}}
+                if kept is not None:
+                    task["payload"] = {"sources": ["public"], "linkedinCompletedAttempt": kept}
+                self.assertFalse(HermesKanbanAdapter._linkedin_collection_completed(task, attempt))
+        for recorded, attempt, kept in ((1, 1, None), (1, 2, 1)):
+            with self.subTest(recorded=recorded, attempt=attempt, kept=kept):
+                task = claim(attempt=attempt).task
+                task["checkpoint"] = {"linkedin_collection": {"attempt": recorded, "collected": True}}
+                if kept is not None:
+                    task["payload"] = {"sources": ["public"], "linkedinCompletedAttempt": kept}
+                self.assertTrue(HermesKanbanAdapter._linkedin_collection_completed(task, attempt))
+
     def test_clean_blocked_linkedin_stage_limits_current_card_to_public_only(self) -> None:
         scripted = ScriptedHermes()
         task_claim = claim()
