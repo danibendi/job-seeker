@@ -839,8 +839,10 @@ async function clearToAct({ forPage = false } = {}) {
 
 /**
  * A sign-in session is the owner's page, and the reader presses one thing on
- * it: the account button. It does not press while the page shows a check or
- * does not answer.
+ * it: the account button. It sends no pointer event while the page shows a
+ * check, is not LinkedIn's own page (it may have gone elsewhere since the
+ * control was found) or does not answer. A release always follows a press
+ * already sent.
  */
 async function clearForSignIn() {
   if (!pageOpened) return;
@@ -850,7 +852,9 @@ async function clearForSignIn() {
   } catch (error) {
     if (!unanswered(error)) throw error;
   }
-  if (!page || typeof page.signInCheck !== 'boolean' || page.signInCheck) throw new Error('pointer_withheld');
+  if (!page || typeof page.signInCheck !== 'boolean' || page.signInCheck || page.linkedin !== true) {
+    throw new Error('pointer_withheld');
+  }
 }
 
 /**
@@ -1046,6 +1050,12 @@ const PAGE_CHECK = String.raw`(() => {
     .filter(element => shown(element) && (element.matches('.global-nav__me') || meLabel(element))) : [];
   const accountButtons = controls.filter(control => !controls.some(other => other !== control && other.contains(control)));
   const accountButton = accountButtons.length === 1 ? accountButtons[0] : null;
+  // A link, or a control holding or held by a link, could take the page
+  // elsewhere: such an account control is never pressed, and a point over a
+  // link is never taken for the control (as for the description's "more").
+  const navigable = element => Boolean(element.closest('a[href], area[href]') ||
+    element.querySelector('a[href], area[href]'));
+  const overLink = element => Boolean(element.closest('a[href], area[href]'));
   // The older layout shows the account's photo in that button, and the
   // photo's description is the account name. A photo nobody can see names
   // nobody.
@@ -1175,13 +1185,14 @@ const PAGE_CHECK = String.raw`(() => {
       const expanded = control.getAttribute('aria-expanded');
       const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
       candidate = {...candidate, tag: tagOf(control), byText: meLabel(control), byLabel: named(control),
-        legacy: control.matches('.global-nav__me'), reader: Boolean(accountButton) &&
+        legacy: control.matches('.global-nav__me'), navigable: navigable(control), reader: Boolean(accountButton) &&
           (accountButton === control || accountButton.contains(control) || control.contains(accountButton)),
         expanded: expanded === 'true' || expanded === 'false' ? expanded : 'absent',
         popup: control.hasAttribute('aria-haspopup'), controlsMenu: control.hasAttribute('aria-controls'),
         photos: images.length, describedPhotos: described(images),
         x: round(box.x), y: round(box.y), width: round(box.width), height: round(box.height),
-        ...(aim ? {hit: Boolean(under && control.contains(under)), underInArea: Boolean(under && inAreas(under))} : {})};
+        ...(aim ? {hit: Boolean(under && control.contains(under) && !overLink(under)),
+          underInArea: Boolean(under && inAreas(under))} : {})};
     }
     // The open account menu: one the reader itself recognises (a menu with
     // "Sign out" and a profile link), the one the account button names as
@@ -1237,31 +1248,33 @@ const PAGE_CHECK = String.raw`(() => {
     };
   };
   return {challenge, restricted, signInForm, path, linkedin, accountButton, accountMenus, identities, shell,
-    signedIn, needsMenu, diagnose};
+    signedIn, needsMenu, diagnose, navigable, overLink};
 })()`;
 
 // The look before every pointer or wheel event and every page the reader
 // opens itself: is this a sign-in page or a check, and does it still show
 // whose session it is (and, when a name is on the page, which).
 const LOOK = `(() => { const seen = ${PAGE_CHECK};
-  return {signInCheck: seen.challenge, restricted: seen.restricted, pathname: seen.path, shell: seen.shell, names: seen.identities}; })()`;
+  return {signInCheck: seen.challenge, restricted: seen.restricted, pathname: seen.path, shell: seen.shell, names: seen.identities,
+    linkedin: seen.linkedin}; })()`;
 
 // DOM interpretation here is structural extraction. Eligibility and relevance
 // are model decisions performed later against full evidence and current policy.
-const AUTH = `(() => {
-  const seen = ${PAGE_CHECK};
-  return {authenticated: seen.signedIn, challenge: seen.challenge, identities: seen.identities, pathname: seen.path,
+const AUTH_FIELDS = `{authenticated: seen.signedIn, challenge: seen.challenge, identities: seen.identities, pathname: seen.path,
           title: document.title, linkedin: seen.linkedin,
           ...(seen.signInForm ? {signInForm: true} : {}), ...(seen.restricted ? {restricted: true} : {}),
           needsAccountMenu: seen.needsMenu,
           // What the look before an event gives as well.
           signInCheck: seen.challenge, shell: seen.shell, names: seen.identities,
           // Which page this is: the same until the browser loads another one.
-          page: performance.timeOrigin};
+          page: performance.timeOrigin}`;
+const AUTH = `(() => {
+  const seen = ${PAGE_CHECK};
+  return ${AUTH_FIELDS};
 })()`;
 
 // What a page showed when a sign-in that has to be seen could not accept it
-// as LinkedIn's sign-in page (a `probe` with `pageFacts`, sign-in sessions
+// as LinkedIn's sign-in page (read within AUTH_WITH_PAGE, sign-in sessions
 // only): which kind of page, from a fixed list, and yes/no answers about its
 // sign-in form, its navigation and notices. Never a word from the page, an
 // address, a name or what a field holds.
@@ -1291,6 +1304,16 @@ const SIGN_IN_PAGE = String.raw`(() => {
     frame: any('iframe')};
 })()`;
 
+// The same look for a sign-in that has to be seen, with what the page showed
+// (SIGN_IN_PAGE) read in the same moment, so that the facts are those of the
+// page that was judged, and whether LinkedIn's navigation with its account
+// button is there whatever the address (`accountNavigation`): on the sign-in
+// address that navigation is a page of a signed-in account, not the form.
+const AUTH_WITH_PAGE = `(() => {
+  const seen = ${PAGE_CHECK};
+  return {...${AUTH_FIELDS}, accountNavigation: seen.linkedin && Boolean(seen.accountButton), signInPage: ${SIGN_IN_PAGE}};
+})()`;
+
 // The sign-in diagnostic: what each step of reading the account found on
 // this page (PAGE_CHECK's `diagnose`). With a point, also whether the
 // diagnostic's account button is what lies under it.
@@ -1300,6 +1323,24 @@ const STRUCTURE = (point = null) => `(() => { const seen = ${PAGE_CHECK};
 function shouldRetryMissingAuth(auth) {
   return auth.authenticated === false && auth.challenge === false &&
     /^\/jobs(?:\/?|\/search\/?|\/view\/\d{6,40}\/?)$/.test(auth.pathname || '');
+}
+
+// The looks of a reading that were not answered, one after another: since
+// when, and how many. Any answered look ends the run. A run that reaches
+// lookAgainMs or LOOK_TRIES looks ends the reading as a page the reader
+// cannot make out.
+let silentRun = null;
+function unansweredLook(answered, startedAt) {
+  if (answered) {
+    silentRun = null;
+    return;
+  }
+  silentRun ??= { since: startedAt, looks: 0 };
+  silentRun.looks += 1;
+  if (silentRun.looks >= LOOK_TRIES || now() >= silentRun.since + lookAgainMs) {
+    noteUnknownStop();
+    guard();
+  }
 }
 
 // LinkedIn draws its navigation some time after the page has loaded. A
@@ -1313,6 +1354,12 @@ function shouldRetryMissingAuth(auth) {
 // another account's name, or a session cookie that is gone or another one,
 // seen at any of them ends the reading at once, even if the page shows
 // something else a moment later. Only a missing navigation is waited for.
+//
+// A look that was not answered, the page's half or the cookie's, counts with
+// the looks of authenticateReading that follow (`unansweredLook`): a page
+// that does not answer ends the reading lookAgainMs (or LOOK_TRIES looks)
+// after its first unanswered look, however that time was split between this
+// wait and the look after it, and a look answered later changes nothing.
 const DESKTOP_DRAW_MS = 6_000;
 async function navigationDrawn(limitMs = DESKTOP_DRAW_MS) {
   const until = Math.min(now() + limitMs, operationDeadline - 1_000);
@@ -1322,8 +1369,11 @@ async function navigationDrawn(limitMs = DESKTOP_DRAW_MS) {
     if (left <= 0) return;
     let seen = null;
     if (reading) {
-      ({ page: seen } = await lookOnce(LOOK, left));
+      const startedAt = now();
+      const { page, cookie } = await lookOnce(LOOK, left);
       guard();
+      unansweredLook(Boolean(page) && cookie.answered, startedAt);
+      seen = page;
     } else {
       try {
         seen = await evaluate(LOOK, left);
@@ -1342,11 +1392,12 @@ async function navigationDrawn(limitMs = DESKTOP_DRAW_MS) {
 // The sign-in page's form, too, is drawn after the page has loaded. Opening
 // LinkedIn's sign-in page waits for the form, a notice, an account or another
 // page, for at most this long, only looking, so that a form drawn late is not
-// taken for a page without one. A notice, an account, the navigation of a
-// signed-in page or a check page seen while waiting is kept and returned with
-// that page's facts (SIGN_IN_PAGE): a clean form drawn after it does not undo
-// it. Null when the form came, the browser left the sign-in address for a
-// page that showed none of those, or the time ran out.
+// taken for a page without one. A notice, an account, LinkedIn's navigation
+// with its account button (on the sign-in address too) or a check page seen
+// while waiting is kept and returned with that page's facts (SIGN_IN_PAGE),
+// read in the same look: a clean form drawn after it does not undo it. Null
+// when the form came, the browser left the sign-in address for a page that
+// showed none of those, or the time ran out.
 const SIGN_IN_PATH = /^\/(?:uas\/)?login(?:\/en-us)?\/?$/;
 async function signInFormDrawn(limitMs = DESKTOP_DRAW_MS) {
   const until = Math.min(now() + limitMs, operationDeadline - 1_000);
@@ -1355,24 +1406,17 @@ async function signInFormDrawn(limitMs = DESKTOP_DRAW_MS) {
     if (left <= 0) return null;
     let seen = null;
     try {
-      seen = await evaluate(AUTH, left);
+      seen = await evaluate(AUTH_WITH_PAGE, left);
     } catch (error) {
       if (!unanswered(error)) throw error;
     }
     if (seen && typeof seen === 'object') {
       const onSignInPath = SIGN_IN_PATH.test(seen.pathname || '');
       if (seen.restricted || seen.authenticated || (Array.isArray(seen.identities) && seen.identities.length > 0) ||
-          seen.shell || (seen.challenge && !onSignInPath)) {
-        let signInPage = null;
-        try {
-          // Its facts are read at once, given what is left of the wait or a moment.
-          signInPage = await evaluate(SIGN_IN_PAGE, Math.max(1_500, until - now()));
-        } catch (error) {
-          if (!unanswered(error)) throw error;
-        }
+          seen.shell || seen.accountNavigation || (seen.challenge && !onSignInPath)) {
         const { title: _title, page: _page, ...kept } = seen;
         void _title; void _page;
-        return { ...kept, signInPage };
+        return { ...kept, signInPage: kept.signInPage ?? null };
       }
       if (seen.signInForm || !onSignInPath) return null;
     }
@@ -1387,12 +1431,12 @@ async function signInFormDrawn(limitMs = DESKTOP_DRAW_MS) {
 const meButton = (point = null) => `(() => {
   const seen = ${PAGE_CHECK};
   const look = {challenge: seen.challenge, restricted: seen.restricted, pathname: seen.path, names: seen.identities};
-  if (!seen.accountButton || seen.challenge) return {look, button: null};
+  if (!seen.accountButton || seen.challenge || !seen.linkedin || seen.navigable(seen.accountButton)) return {look, button: null};
   const box = seen.accountButton.getBoundingClientRect();
   const aim = ${point ? JSON.stringify({ x: point.x, y: point.y }) : 'null'};
   const under = aim ? document.elementFromPoint(aim.x, aim.y) : null;
   return {look, button: {x: box.x, y: box.y, width: box.width, height: box.height, menuOpen: seen.accountMenus.length === 1,
-    hit: Boolean(under && seen.accountButton.contains(under))}};
+    hit: Boolean(under && seen.accountButton.contains(under) && !seen.overLink(under))}};
 })()`;
 
 async function readButton(point) {
@@ -1446,7 +1490,8 @@ async function menuStructure() {
  * reader did not open it: a real click on the one control that says "Me" in
  * the page's header, a look at the menu, and a click to close it. A name in
  * that menu is never taken: only counts and yes/no answers are kept. Nothing
- * is pressed on a page that is not LinkedIn's own or shows a check.
+ * is pressed on a page that is not LinkedIn's own or shows a check, nor a
+ * control that is a link, holds one or sits in one.
  */
 async function openMenuForDiagnosis() {
   const trace = { by: 'diagnostic', tried: false, hit: NOT_REACHED, opened: NOT_REACHED, open: NOT_REACHED, closed: NOT_REACHED };
@@ -1455,15 +1500,21 @@ async function openMenuForDiagnosis() {
     const seen = await evaluate(STRUCTURE(point)).catch(() => null);
     return seen?.page?.linkedin === true && seen.page.check === false ? seen.candidate ?? null : null;
   };
+  // One control, of a size a person can press, and no link (nor holding or held by one).
+  const pressable = control => control?.count === 1 && control.navigable === false && control.width > 4 && control.height > 4;
   const press = async () => {
     const control = await target();
-    if (!(control?.count === 1 && control.width > 4 && control.height > 4)) return false;
+    if (!pressable(control)) return false;
     return await clickAt(targetPoint(rng, control), async at => (await target(at))?.hit === true);
   };
   try {
     const control = await target();
     trace.sized = Boolean(control?.count === 1 && control.width > 4 && control.height > 4);
     if (!trace.sized) return trace;
+    if (control.navigable !== false) {
+      trace.navigable = true;
+      return trace;
+    }
     trace.tried = true;
     trace.hit = await press();
     if (!trace.hit) return trace;
@@ -1567,9 +1618,11 @@ async function forgetSession() {
  * Whose account a page of a sign-in session shows. The owner drives that
  * page, so nothing here ends the session.
  */
-async function authenticateSignIn() {
+async function authenticateSignIn({ withPage = false } = {}) {
+  // With `withPage`, every look also reads what the page showed (AUTH_WITH_PAGE).
+  const AUTH_LOOK = withPage ? AUTH_WITH_PAGE : AUTH;
   const look = async settled => {
-    let auth = await evaluate(AUTH);
+    let auth = await evaluate(AUTH_LOOK);
     if (!auth.needsAccountMenu) {
       // Not a plain signed-in page: a check, no English navigation, a name on
       // the page itself or no single account button. A name held from an
@@ -1599,7 +1652,7 @@ async function authenticateSignIn() {
     }
     if (await pressAccountButton(true, trace)) {
       pace.accountMenus += 1;
-      const shown = await evaluate(AUTH);
+      const shown = await evaluate(AUTH_LOOK);
       // The cookie just after the name was read must be the one from just
       // before the menu was opened. If it changed meanwhile, nobody can say
       // which session the name belongs to: the name is not accepted, and the
@@ -1643,23 +1696,24 @@ async function authenticateSignIn() {
 async function authenticateReading() {
   // The page and the cookie, asked together. While either does not answer,
   // nothing is done and the reader looks again, as before any event.
+  // Unanswered looks are counted with those of the wait for the navigation
+  // just before (unansweredLook).
   const fullLook = async () => {
-    const until = now() + lookAgainMs;
-    for (let tries = 1; ; tries++) {
+    for (;;) {
       guard();
+      const startedAt = now();
       const { page, cookie } = await lookOnce(AUTH);
       guard();
-      if (page && cookie.answered) return { auth: page, mark: cookie.mark };
-      if (tries >= LOOK_TRIES || now() >= until) {
-        noteUnknownStop();
-        guard();
-      }
+      const answered = Boolean(page) && cookie.answered;
+      unansweredLook(answered, startedAt);
+      if (answered) return { auth: page, mark: cookie.mark };
       await sleep(lookPauseMs);
     }
   };
   const nobody = auth => ({ ...auth, authenticated: false, identities: [], needsAccountMenu: false });
   // Before deciding whose page this is, wait for LinkedIn to draw its
   // navigation (or a check, or another page), only looking.
+  silentRun = null;
   await navigationDrawn();
   const look = async () => {
     let { auth, mark } = await fullLook();
@@ -1700,7 +1754,7 @@ async function authenticateReading() {
   return evidence;
 }
 
-const authenticate = async () => (reading ? await authenticateReading() : await authenticateSignIn());
+const authenticate = async (options = {}) => (reading ? await authenticateReading() : await authenticateSignIn(options));
 
 async function search(url) {
   await navigate(url);
@@ -2589,11 +2643,15 @@ try {
         result = {loginPage: true, ...(earlier ? {earlier} : {})};
       }
       else if (command.op === 'probe') {
-        result = await authenticate();
-        // A sign-in that has to be seen asks what a page it could not accept showed.
-        if (!reading && command.pageFacts === true && !result.authenticated) {
-          result = { ...result, signInPage: await evaluate(SIGN_IN_PAGE).catch(() => null) };
-        }
+        // A sign-in that has to be seen asks what a page it could not accept
+        // showed: read in the look that judged it, and kept only for such a page.
+        const withPage = !reading && command.pageFacts === true;
+        result = await authenticate({ withPage });
+        if (withPage && result.authenticated) {
+          const { signInPage: _shown, accountNavigation: _navigation, ...rest } = result;
+          void _shown; void _navigation;
+          result = rest;
+        } else if (withPage) result = { ...result, signInPage: result.signInPage ?? null };
       }
       // Before a sign-in that has to be seen to happen. Never in a reading.
       else if (command.op === 'forget_session' && !reading) result = await forgetSession();

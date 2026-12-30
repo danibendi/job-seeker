@@ -100,6 +100,9 @@ const traces = value => {
  *                  once asked to (Chrome does).
  *     keepsCookie  the browser answers a request to remove the session cookie
  *                  and keeps it.
+ *     offsite      the page is no longer LinkedIn's own: it went to another site.
+ *     navBeforeForm the sign-in page first shows LinkedIn's navigation with its
+ *                  account button, and its form only from the second look on.
  * `expected` is the account name the worker gives the reader when it connects
  * (null for none, as in a sign-in session). With `connect: false` the check
  * sends the first command itself.
@@ -120,7 +123,8 @@ async function startBrowser({ before = () => {}, site = {} }) {
     modern: false, kind: 'signed-in', shown: 'signed-in', account: ACCOUNT, cookie: COOKIE_A, emptyResults: false,
     menu: false, menuOpens: 0, looks: 0, cookieReads: 0, cookieQuestions: new Set(), secrets: new Set(),
     targets: new Map(), made: 0, closes: 0, selected: null, paneTop: 0, pointer: { x: 0, y: 0 },
-    cardFound: true, announces: true, discovering: false, keepsCookie: false, removals: [],
+    cardFound: true, announces: true, discovering: false, keepsCookie: false, removals: [], offsite: false,
+    navBeforeForm: false,
     // A site that shows its sign-in page to a browser without a session cookie.
     needsCookie: false, ...site,
     /** What the reader asked for since `from`, by kind. */
@@ -162,7 +166,17 @@ async function startBrowser({ before = () => {}, site = {} }) {
     const shell = navigationShown();
     const named = shell && (!browser.modern || browser.shown === 'named' || browser.menu);
     return { signInCheck: check || signIn, pathname: check ? '/checkpoint/challenge/' : signIn ? '/login' : '/jobs/search/',
-      shell, names: named ? [browser.account] : [] };
+      shell, names: named ? [browser.account] : [], linkedin: !browser.offsite };
+  };
+  // The sign-in page that still shows a signed-in account's navigation, before its form.
+  const navFirst = () => browser.shown === 'sign-in' && browser.navBeforeForm && browser.looks < 1;
+  // What a page showed that a sign-in which has to be seen could not accept
+  // as LinkedIn's sign-in page: facts only.
+  const pageFacts = () => {
+    const form = browser.shown === 'sign-in' && !navFirst(), check = browser.shown === 'check';
+    return { kind: check ? 'checkpoint' : browser.shown === 'sign-in' ? 'login' : 'jobs', forms: form ? 1 : 0,
+      usernameField: form, emailField: false, passwordField: form, submitButton: form, markedButton: false,
+      navigation: navigationShown() || navFirst(), dialog: false, frame: false };
   };
   const inside = (box, point) => point.x >= box.x && point.x <= box.x + box.width &&
     point.y >= box.y && point.y <= box.y + box.height;
@@ -170,26 +184,24 @@ async function startBrowser({ before = () => {}, site = {} }) {
   const look = expression => {
     // The full look at a page: whose account it shows.
     if (expression.includes('needsAccountMenu')) {
+      // A look for a sign-in that has to be seen also says what the page showed, in the same moment.
+      const withPage = expression.includes('usernameField: inForm(');
+      const facts = withPage ? pageFacts() : null, early = navFirst();
       browser.looks += 1;
       browser.glances = (browser.glances ?? 0) + 1;
       const page = seen();
       return { authenticated: page.shell && page.names.length === 1, challenge: page.signInCheck, identities: page.names,
-        pathname: page.pathname, title: 'Jobs', linkedin: true,
-        ...(browser.shown === 'sign-in' ? { signInForm: true } : {}), needsAccountMenu: accountButtonShown() && !browser.menu,
-        signInCheck: page.signInCheck, shell: page.shell, names: page.names, page: browser.loads };
+        pathname: page.pathname, title: 'Jobs', linkedin: page.linkedin,
+        ...(browser.shown === 'sign-in' && !early ? { signInForm: true } : {}), needsAccountMenu: accountButtonShown() && !browser.menu,
+        signInCheck: page.signInCheck, shell: page.shell, names: page.names, page: browser.loads,
+        ...(withPage ? { accountNavigation: navigationShown() || early, signInPage: facts } : {}) };
     }
+    // The same facts asked for on their own: what the page shows now.
+    if (expression.includes('usernameField: inForm(')) return pageFacts();
     if (expression.includes('menuOpen: seen.accountMenus.length === 1')) {
       if (!accountButtonShown()) return { look: seen(), button: null };
       const aim = JSON.parse(/const aim = (\{[^}]*\}|null);/.exec(expression)?.[1] ?? 'null');
       return { look: seen(), button: { ...ME_BUTTON, menuOpen: browser.menu, hit: Boolean(aim) && onAccountButton(aim) } };
-    }
-    // What a page showed that a sign-in which has to be seen could not accept
-    // as LinkedIn's sign-in page (a probe with pageFacts): facts only.
-    if (expression.includes('usernameField: inForm(')) {
-      const signIn = browser.shown === 'sign-in', check = browser.shown === 'check';
-      return { kind: check ? 'checkpoint' : signIn ? 'login' : 'jobs', forms: signIn ? 1 : 0, usernameField: signIn,
-        emailField: false, passwordField: signIn, submitButton: signIn, markedButton: false,
-        navigation: navigationShown(), dialog: false, frame: false };
     }
     // The reader's look before each pointer or wheel event and each page it opens.
     if (expression.includes('signInCheck')) {
@@ -1598,6 +1610,99 @@ if (wanted('account')) {
       }
     });
   }
+  // A page that does not answer ends the reading about ten seconds after its
+  // first unanswered look, however that time falls between the wait for the
+  // navigation and the look after it, and an answer that comes later changes
+  // nothing (real time, 30 December 2026 review: the two periods added up to
+  // 18.5 seconds, and a page that answered at 17.5 seconds was read).
+  for (const [name, answersAfter] of Object.entries({ silent: null, answers_after_the_limit: 12_000 })) {
+    let firstLook = null;
+    await withReader({ env: { COMPASS_TEST_PACE_SCALE: '0' }, before(message, browser) {
+      if (!browser.loads || !pageLook(message)) return undefined;
+      firstLook ??= Date.now();
+      return answersAfter !== null && Date.now() - firstLook >= answersAfter ? undefined : 'silent';
+    } }, async ({ browser, attempt }) => {
+      const { reply } = await attempt({ op: 'search', url: SEARCH }, 30_000);
+      const stoppedAfter = Date.now() - firstLook;
+      const found = reply.result;
+      if (reply.ok !== true || found?.stopReason !== 'page_state_unknown' || found.items?.length !== 0 ||
+          browser.since().input !== 0 || stoppedAfter < 9_000 || stoppedAfter > 12_000) {
+        fail(`unanswered_limit_not_kept:${name}`, { ok: reply.ok, error: reply.error, stop: found?.stopReason,
+          items: found?.items?.length, input: browser.since().input, stoppedAfter });
+      }
+    });
+  }
+
+  // A sign-in session's page goes to another site after the account button
+  // was found under the pointer and before it is pressed: nothing is pressed
+  // there, at the click that opens the menu or at the one that closes it, and
+  // a press already sent keeps its release (30 December 2026 review).
+  const elsewhere = 'https://elsewhere.example.test/jobs/offsite/';
+  for (const click of ['opening', 'closing']) {
+    await withReader({ env: VIRTUAL, site: MODERN, expected: null, before(message, browser) {
+      const expression = message.method === 'Runtime.evaluate' ? message.params.expression : '';
+      if (!browser.offsite && expression.includes('menuOpen: seen.accountMenus.length === 1') &&
+          !expression.includes('const aim = null;') && browser.menu === (click === 'closing')) {
+        browser.offsite = true;
+        browser.addressChanged(elsewhere);
+      }
+      return undefined;
+    } }, async ({ browser, command }) => {
+      const shown = await command({ op: 'desktop' });
+      const presses = browser.requests.filter(item => item.type === 'mousePressed').length;
+      const releases = browser.requests.filter(item => item.type === 'mouseReleased').length;
+      const wanted = click === 'closing' ? 1 : 0;
+      if (!browser.offsite || presses !== wanted || releases !== wanted || browser.menuOpens !== wanted ||
+          (click === 'opening' && shown.authenticated !== false)) {
+        fail(`pressed_after_the_page_left_linkedin:${click}`, { presses, releases, opens: browser.menuOpens, shown });
+      }
+    });
+  }
+  // The same for the sign-in diagnostic's own press on "Me"; and a "Me"
+  // that is a link (or holds or sits in one) it does not press at all.
+  for (const click of ['opening', 'closing', 'link']) {
+    let pressed = 0, released = 0, pressedOff = 0, aimed = false, off = false;
+    await withReader({ env: VIRTUAL, expected: null, before(message, browser) {
+      if (message.method === 'Input.dispatchMouseEvent') {
+        if (message.params.type === 'mousePressed') {
+          pressed += 1;
+          if (off) pressedOff += 1;
+        }
+        if (message.params.type === 'mouseReleased') released += 1;
+        return undefined;
+      }
+      if (message.method !== 'Runtime.evaluate' || !browser.loads) return undefined;
+      const expression = message.params.expression;
+      const structure = expression.includes('return seen.diagnose(');
+      // The look just before the press, once the control was found under the pointer.
+      if (click !== 'link' && !off && aimed && !structure && pageLook(message) && !expression.includes('needsAccountMenu') &&
+          pressed === (click === 'closing' ? 1 : 0)) {
+        off = true;
+        browser.addressChanged(elsewhere);
+      }
+      let value;
+      if (structure) {
+        aimed = !expression.includes('return seen.diagnose(null)');
+        value = { page: { linkedin: !off, check: false, restricted: false, signInForm: false, path: 'jobs' },
+          candidate: { count: 1, ...ME_BUTTON, navigable: click === 'link', hit: true, expanded: pressed % 2 ? 'true' : 'false' },
+          accountMenu: { found: pressed % 2, menus: [] } };
+      } else if (expression.includes('needsAccountMenu')) {
+        value = { authenticated: false, challenge: false, identities: [], pathname: '/jobs/', linkedin: !off,
+          needsAccountMenu: false, signInCheck: false, shell: false, names: [], page: 1 };
+      } else if (pageLook(message)) {
+        value = { signInCheck: false, restricted: false, pathname: '/jobs/', shell: false, names: [], linkedin: !off };
+      }
+      return value === undefined ? undefined : { result: { result: { value } } };
+    } }, async ({ command }) => {
+      const checked = await command({ op: 'desktop' });
+      const wanted = click === 'closing' ? 1 : 0;
+      const menu = checked.structure?.menu;
+      if (click === 'link' ? pressed !== 0 || released !== 0 || menu?.navigable !== true || menu?.tried !== false
+        : !off || pressed !== wanted || released !== wanted || pressedOff !== 0 || menu?.withheld !== true) {
+        fail(`diagnostic_pressed_after_the_page_left_linkedin:${click}`, { pressed, released, pressedOff, menu: checked.structure?.menu });
+      }
+    });
+  }
 }
 
 // ---- Sign-in trouble during a reading: the reader stops and stays stopped. ---
@@ -2717,10 +2822,19 @@ if (wanted('fresh')) {
   // facts, even when the clean form is drawn a moment later (30 December 2026
   // review): the worker then decides on what was seen first. Without one,
   // the answer says only that the page opened.
+  // What each page showed, as the reader reads it in the same look: the
+  // facts that come back must be those, not the next page's.
+  const facts = (kind, more = {}) => ({ kind, forms: 0, usernameField: false, emailField: false, passwordField: false,
+    submitButton: false, markedButton: false, navigation: false, dialog: false, frame: false, ...more });
   const firstShown = {
-    a_notice: { restricted: true, challenge: true, signInCheck: true, pathname: '/login', signInForm: false },
-    an_account: { authenticated: true, identities: [OTHER_ACCOUNT], shell: true, names: [OTHER_ACCOUNT], pathname: '/feed/' },
-    a_check: { challenge: true, signInCheck: true, pathname: '/checkpoint/challenge/' },
+    a_notice: { restricted: true, challenge: true, signInCheck: true, pathname: '/login', signInForm: false,
+      signInPage: facts('login', { dialog: true }) },
+    an_account: { authenticated: true, identities: [OTHER_ACCOUNT], shell: true, names: [OTHER_ACCOUNT], pathname: '/feed/',
+      signInPage: facts('feed', { navigation: true }) },
+    an_account_navigation_on_the_sign_in_address: { challenge: true, signInCheck: true, pathname: '/login', accountNavigation: true,
+      signInPage: facts('login', { navigation: true }) },
+    a_check: { challenge: true, signInCheck: true, pathname: '/checkpoint/challenge/',
+      signInPage: facts('checkpoint', { frame: true }) },
     nothing: null,
   };
   for (const [name, page] of Object.entries(firstShown)) {
@@ -2742,8 +2856,9 @@ if (wanted('fresh')) {
         return;
       }
       const earlier = shown.earlier;
+      // Every fact, the page's own facts included, is the first page's; the form drawn after it is not described.
       if (!earlier || Object.entries(page).some(([key, value]) => JSON.stringify(earlier[key]) !== JSON.stringify(value)) ||
-          'title' in earlier || 'page' in earlier || earlier.signInPage?.kind !== 'login') {
+          'title' in earlier || 'page' in earlier) {
         fail(`first_sighting_not_kept:${name}`, shown);
       }
     });

@@ -1507,6 +1507,20 @@ class FreshSigninSessionTest(SigninSessionTest):
         # Nothing on the check page was touched.
         self.assertEqual(left["input"], 0)
 
+    def test_a_sign_in_address_that_first_shows_an_account_navigation_fails(self):
+        # LinkedIn's sign-in address first shows a signed-in account's navigation
+        # with its account button, and its form a moment later: the reader keeps
+        # what it saw first, and nothing is linked or saved (30 December 2026 review).
+        with ScriptedChrome(needsCookie=True, navBeforeForm=True) as chrome, test_reader(), self.hosted(chrome), \
+                AppStandIn(self.signin_task(mode="fresh")) as app:
+            _worker, code = self.work(app, self.hosted_reader())
+            left = chrome.state()
+        self.assertEqual(code, 0)
+        self.assert_nothing_saved(app, swept=True, page="login")
+        facts = app.last("fail")["arguments"]["checkpoint"]["linkedin_signin_structure"]
+        self.assertEqual((facts["accountNavigation"], facts["page"]["navigation"], facts["page"]["forms"]), (True, True, 0))
+        self.assertEqual((left["input"], left["removals"]), (0, 1))
+
     def test_a_cookie_removal_the_browser_did_not_confirm_fails_before_the_sign_in_page_is_opened(self):
         with ScriptedChrome(needsCookie=True, keepsCookie=True) as chrome, test_reader(), self.hosted(chrome), \
                 AppStandIn(self.signin_task(mode="fresh")) as app:

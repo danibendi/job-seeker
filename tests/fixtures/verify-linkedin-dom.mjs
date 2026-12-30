@@ -52,10 +52,12 @@ const template = (pattern, name) => {
   if (!match) throw new Error(`${name}_template_missing`);
   return match[1];
 };
-const authTemplate = template(
-  /\nconst AUTH = (`[\s\S]*?`);\n\nfunction shouldRetryMissingAuth/,
-  'auth',
-);
+// The full look's fields, shared by the full look and the look of a sign-in
+// that has to be seen, which also reads what the page showed (SIGN_IN_PAGE).
+shared.AUTH_FIELDS = vm.runInNewContext(template(/\nconst AUTH_FIELDS = (`[\s\S]*?`);\n/, 'auth_fields'));
+shared.SIGN_IN_PAGE = vm.runInNewContext(template(/\nconst SIGN_IN_PAGE = (String\.raw`[\s\S]*?`);\n/, 'sign_in_page'));
+const authTemplate = template(/\nconst AUTH = (`[\s\S]*?`);\n/, 'auth');
+const authWithPageTemplate = template(/\nconst AUTH_WITH_PAGE = (`[\s\S]*?`);\n/, 'auth_with_page');
 const retryFunctionMatch = source.match(
   /function shouldRetryMissingAuth\(auth\) \{[\s\S]*?\n\}/,
 );
@@ -103,6 +105,7 @@ const explicitZeroResult = vm.runInNewContext(`(${explicitZeroMatch[0]})`);
 const generate = (taggedTemplate, context = {}) =>
   vm.runInNewContext(taggedTemplate, { ...shared, ...context });
 const authExpression = generate(authTemplate);
+const authWithPageExpression = generate(authWithPageTemplate);
 // The look before every event and every page, where the account button is,
 // and the one place they and the full look take their answer from.
 const quickLookExpression = generate(template(/\nconst LOOK = (`[\s\S]*?`);\n/, 'quick-look'));
@@ -110,7 +113,8 @@ const accountButtonExpression = generate(
   template(/\nconst meButton = \(point = null\) => (`[\s\S]*?`);\n/, 'account-button'), { point: null });
 const structureTemplate = template(/\nconst STRUCTURE = \(point = null\) => (`[\s\S]*?`);\n/, 'structure');
 const structureExpression = point => generate(structureTemplate, { point });
-for (const expression of [authExpression, quickLookExpression, accountButtonExpression, structureExpression(null)]) {
+for (const expression of [authExpression, authWithPageExpression, quickLookExpression, accountButtonExpression,
+  structureExpression(null)]) {
   if (expression.split(PAGE_CHECK).length !== 2) throw new Error('page_check_not_shared');
 }
 // The fixture page is served from this machine over plain http. For the checks
@@ -122,6 +126,7 @@ const onOwnSite = expression => expression
   .replace(ownSiteTest, "location.protocol === 'http:' && location.hostname === '127.0.0.1'")
   .replaceAll('https://www.linkedin.com', 'https://own-site-fixture.test');
 const authOnOwnSite = onOwnSite(authExpression);
+const authWithPageOnOwnSite = onOwnSite(authWithPageExpression);
 const quickLookOnOwnSite = onOwnSite(quickLookExpression);
 const accountButtonOnOwnSite = onOwnSite(accountButtonExpression);
 const structureOnOwnSite = point => onOwnSite(structureExpression(point));
@@ -596,6 +601,33 @@ try {
     current({ labels: ['Accueil', 'Réseau', 'Emplois', 'Messagerie', 'Notifications'],
       me: markedMe().replace('>Me<', '>Vous<') }) + menu([profileLink('Avery Example')]),
     { ...noEvidence, button: false });
+  // A "Me" that is a link, holds one or sits in one could take the page
+  // elsewhere: it still marks LinkedIn's navigation, but the reader finds no
+  // account button to press there (30 December 2026 review).
+  const elsewhere = 'https://elsewhere-fixture.test/';
+  for (const [code, me] of [
+    ['current_marked_me_is_a_link', `<a role="button" href="${elsewhere}">Me</a>`],
+    ['current_marked_me_inside_a_link', `<a href="${elsewhere}">${markedMe()}</a>`],
+    ['current_marked_me_holding_a_link', markedMe().replace('>Me<', `><a href="${elsewhere}">Me</a><`)],
+  ]) await authCase(code, current({ me }), { ...signedOut, identities: '', needsAccountMenu: true, shell: true, button: false });
+  // On the sign-in address, a signed-in account's navigation with its "Me"
+  // is no sign-in form, and the look of a sign-in that has to be seen says
+  // it is there, with what the page showed in the same look (30 December
+  // 2026 review: such a header was drawn on the sign-in address and replaced
+  // by the form a moment later).
+  await evaluate("history.replaceState(null, '', '/login')");
+  for (const [code, html, navigation] of [['account_navigation_at_sign_in', current({ me: markedMe() }), true],
+    ['form_only_at_sign_in', '<form><input name="session_key"><input type="password"><button type="submit">Sign in</button></form>', false]]) {
+    await showNavigation(html);
+    const opening = await evaluate(authWithPageOnOwnSite);
+    if (opening.accountNavigation !== navigation || opening.shell !== false || opening.challenge !== true ||
+        (navigation && opening.signInForm === true) || opening.signInPage?.navigation !== navigation ||
+        opening.signInPage?.forms !== (navigation ? 0 : 1)) {
+      throw new Error(`opening_look_wrong:${code}:${JSON.stringify({ ...opening, identities: undefined, names: undefined })}`);
+    }
+  }
+  await evaluate("document.querySelectorAll('body > form').forEach(element => element.remove())");
+  await evaluate(`history.replaceState(null, '', '/jobs/view/${jobId}/')`);
   // The feed's own "Network" tab alone is not LinkedIn's navigation.
   await authCase('feed_tabs_only', '<header><nav><button>For you</button><button>Network</button></nav></header>',
     { ...noEvidence, identities: '', button: false });
@@ -666,7 +698,19 @@ try {
   await showNavigation(current());
   const box = (await evaluate(structureOnOwnSite(null))).candidate;
   const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  await structureCase('hit', current(), seen => seen.candidate.hit !== true || seen.candidate.underInArea !== true ? 'hit' : null, centre);
+  await structureCase('hit', current(), seen => seen.candidate.hit !== true || seen.candidate.underInArea !== true ? 'hit'
+    : seen.candidate.navigable !== false ? 'navigable' : null, centre);
+  // A "Me" that is a plain link, or a marked one, to another site: the
+  // diagnostic says so, and a point over it is no hit (it is never pressed).
+  for (const [code, me] of [['me_is_a_plain_link', `<a href="${elsewhere}">Me</a>`],
+    ['me_is_a_marked_link', `<a role="button" href="${elsewhere}">Me</a>`]]) {
+    await showNavigation(current({ me }));
+    const link = (await evaluate(structureOnOwnSite(null))).candidate;
+    await structureCase(code, current({ me }), seen =>
+      seen.candidate.count !== 1 || seen.candidate.tag !== 'a' || seen.candidate.navigable !== true ? 'candidate'
+        : seen.candidate.hit !== false || seen.candidate.underInArea !== true ? 'hit' : null,
+    { x: link.x + link.width / 2, y: link.y + link.height / 2 });
+  }
   await structureCase('miss', current(), seen => seen.candidate.hit !== false ? 'miss' : null, { x: 5, y: 600 });
   await showNavigation('<nav class="global-nav"></nav>');
 

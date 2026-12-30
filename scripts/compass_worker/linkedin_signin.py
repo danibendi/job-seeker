@@ -145,8 +145,10 @@ def page_facts(shown):
     if not isinstance(shown, dict):
         return "absent"
     facts = {}
-    if shown.get("kind") in SIGN_IN_PAGE_KINDS:
-        facts["kind"] = shown["kind"]
+    kind = shown.get("kind")
+    # A word first: anything else (a list, an object) is not looked up at all.
+    if isinstance(kind, str) and kind in SIGN_IN_PAGE_KINDS:
+        facts["kind"] = kind
     forms = shown.get("forms")
     if isinstance(forms, int) and not isinstance(forms, bool) and 0 <= forms <= 100:
         facts["forms"] = forms
@@ -176,6 +178,8 @@ def sign_in_page_facts(auth, looks: int, at_opening: bool = False):
         "check": page.get("challenge") is True,
         "restricted": page.get("restricted") is True,
         "signInForm": page.get("signInForm") is True,
+        # LinkedIn's navigation with its account button, at whatever address.
+        "accountNavigation": page.get("accountNavigation") is True,
         "names": len(identities) if isinstance(identities, list) else 0,
         "page": shown,
     })

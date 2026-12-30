@@ -359,14 +359,16 @@ class LinkedInSigninTest(unittest.TestCase):
                 super().__init__(*args, **kwargs)
                 self.failing = 4
                 self.tab_gone = False
+                self.replies = []
 
             def command(self, op, **arguments):
                 if op == "reopen":
                     self.commands.append(op)
-                    if self.failing == 0:
-                        self.tab_gone = False
-                        return {"reopened": True}
-                    return {"reopened": False}
+                    # A new tab only once the owner has closed LinkedIn's.
+                    reopened = self.tab_gone
+                    self.tab_gone = False
+                    self.replies.append(reopened)
+                    return {"reopened": reopened}
                 if op == "probe" and self.failing:
                     self.commands.append(op)
                     self.failing -= 1
@@ -380,7 +382,8 @@ class LinkedInSigninTest(unittest.TestCase):
         mcp = Mcp()
         browser = Flaky([LOGIN_PAGE, SIGNED_IN])
         result = adapter(browser, mcp, Clock()).run(signin_claim(), Control())
-        self.assertEqual(browser.commands.count("reopen"), 5)
+        # Four answers that the tab was still there, and then one new tab.
+        self.assertEqual(browser.replies, [False, False, False, False, True])
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
 
@@ -862,7 +865,7 @@ class FreshSigninTest(unittest.TestCase):
         self.assertEqual(result.checkpoint["linkedin_signin_structure"], {
             "looks": 1, "atOpening": False, "answered": True, "linkedin": True, "signedIn": False, "check": True,
             "restricted": False,
-            "signInForm": False, "names": 0,
+            "signInForm": False, "accountNavigation": False, "names": 0,
             "page": {"kind": "login", "forms": 1, "usernameField": False, "emailField": False, "passwordField": True,
                      "submitButton": True, "markedButton": False, "navigation": False, "dialog": False, "frame": False}})
         for text in ("Avery", "avery-example", "Welcome", "linkedin.com", "Example"):
@@ -877,20 +880,27 @@ class FreshSigninTest(unittest.TestCase):
                           ("nested count", {"forms": {"GreetingMarker": 1}}),
                           ("listed answer", {"passwordField": ["GreetingMarker"]}),
                           ("unknown kind", {"kind": "GreetingMarker"}),
+                          ("kind as an object", {"kind": {"GreetingMarker": True}}),
+                          ("kind as a list", {"kind": ["GreetingMarker"]}),
                           ("yes as a count", {"forms": True}), ("count too large", {"forms": 101}),
                           ("a word as an answer", {"dialog": "GreetingMarker"})):
-            with self.subTest(fact=name):
-                key = next(iter(odd))
-                page = {**LOGIN_PAGE, "signInForm": False, "pathname": "/login",
-                        "signInPage": {"kind": "login", "forms": 1, "usernameField": False, "emailField": False,
-                                       "passwordField": True, "submitButton": True, "markedButton": False,
-                                       "navigation": False, "dialog": False, "frame": False, **odd}}
-                result, mcp = self.run_fresh(Browser([page, SIGNED_IN]))
-                self.assertEqual(result.summary, PAGE_NOT_SHOWN)
-                shown = result.checkpoint["linkedin_signin_structure"]["page"]
-                self.assertNotIn(key, shown)
-                self.assertNotIn("GreetingMarker", repr(result.checkpoint))
-                self.assertEqual(len(shown), 9)
+            # Seen by the worker's own look, and by the reader while the sign-in page opened.
+            for seen_at in ("look", "opening"):
+                with self.subTest(fact=name, seen_at=seen_at):
+                    key = next(iter(odd))
+                    page = {**LOGIN_PAGE, "signInForm": False, "pathname": "/login",
+                            "signInPage": {"kind": "login", "forms": 1, "usernameField": False, "emailField": False,
+                                           "passwordField": True, "submitButton": True, "markedButton": False,
+                                           "navigation": False, "dialog": False, "frame": False, **odd}}
+                    browser = (Browser([page, SIGNED_IN]) if seen_at == "look" else
+                               Browser([LOGIN_PAGE, SIGNED_IN], opened={"loginPage": True, "earlier": page}))
+                    result, mcp = self.run_fresh(browser)
+                    self.assertEqual(result.summary, PAGE_NOT_SHOWN)
+                    self.assertEqual(mcp.calls[-1][1]["outcome"], "failed")
+                    shown = result.checkpoint["linkedin_signin_structure"]["page"]
+                    self.assertNotIn(key, shown)
+                    self.assertNotIn("GreetingMarker", repr(result.checkpoint))
+                    self.assertEqual(len(shown), 9)
 
     def test_what_the_page_showed_while_it_opened_decides(self):
         # While the reader waited for the sign-in form, LinkedIn showed a
