@@ -276,6 +276,13 @@ describe("LinkedIn card and Activity rendering", () => {
     expect(pageNotShown).toContain("Ask the person who set up Orbit to reset its LinkedIn browser first.");
     expect(pageNotShown).not.toContain("couldn’t open the sign-in");
     expect(pageNotShown).not.toContain("Try again.");
+    // The note leads: the button that would meet the same page is not the card's main action.
+    const startButton = (html: string) => html.match(/<button[^>]*class="([^"]*)"[^>]*>[^<]*(?:<[^>]+>[^<]*)*?(?:Sign in again|Connect LinkedIn)/)?.[1];
+    expect(startButton(pageNotShown)).toContain("btn-ghost");
+    expect(startButton(pageNotShown)).not.toContain("btn-primary");
+    expect(startButton(card({ kind: "not_connected", attemptFailed: true, signInPageNotShown: true }))).toContain("btn-ghost");
+    expect(startButton(card({ kind: "signed_out", signedOutAt: null, attemptFailed: true }))).toContain("btn-primary");
+    expect(startButton(card({ kind: "not_connected", attemptFailed: true }))).toContain("btn-primary");
     const stopped = card({ kind: "not_connected", attemptFailed: true, stoppedAfterOpening: true });
     expect(stopped).toContain("The sign-in stopped before Orbit could see your account.");
     expect(stopped).not.toContain("couldn’t open the sign-in");

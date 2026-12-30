@@ -49,6 +49,8 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
   // A button waits on "Starting…" or "Cancelling…" for the card to change (usePendingUntilCardChanges). When the change keeps the
   // same button in place (a sign-in that fails before "opening" is shown, another sign-in started elsewhere), a new key gives a fresh one.
   const startKey = `${state.kind}:${"attemptFailed" in state && state.attemptFailed ? "failed" : ""}`;
+  // When trying again would only meet the same page, the note to the operator leads and the button steps back.
+  const startClass = "signInPageNotShown" in state && state.signInPageNotShown ? "btn-ghost btn-sm" : "btn-primary";
   const view: View = (() => {
     switch (state.kind) {
       case "opening":
@@ -80,7 +82,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-ghost btn-sm" /> };
       case "signed_out":
         return { tone: "st-warn", icon: <LogIn aria-hidden />, title: state.signedOutAt ? `Signed out on ${formatShortDate(state.signedOutAt, timeZone)}` : "Signed out",
-          meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className="btn-primary" />,
+          meta: "Searches skip LinkedIn until you sign in again.", foot: <LinkedinStartButton key={startKey} label="Sign in again" className={startClass} />,
           note: failedNote(state, label) };
       case "window_closed":
         // The worker is still stopping the browser and may yet report a sign-in made in time.
@@ -99,7 +101,7 @@ export function LinkedinCardView({ card, timeZone, now = new Date() }: { card: L
           foot: <LinkedinStartButton key={startKey} label="Try again" className="btn-primary" /> };
       default:
         return { tone: "st-neutral", icon: <Unplug aria-hidden />, title: "Not connected", meta: "Searches skip LinkedIn until you connect.",
-          foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className="btn-primary" />,
+          foot: <LinkedinStartButton key={startKey} label="Connect LinkedIn" className={startClass} />,
           note: failedNote(state, label) };
     }
   })();
