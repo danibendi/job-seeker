@@ -59,7 +59,7 @@ function webSearchLines(task: AgentTaskRecord): string[] {
   const lines = [`Web searches: ${nonnegativeInteger(coverage.checked)}/${nonnegativeInteger(coverage.planned)} checked · ${live} live ${live === 1 ? "search" : "searches"} seen${reason ? ` · ${reason}` : ""}`];
   if (coverage.reason === "unreported") {
     const version = record(task.result?.worker_run)?.codex_cli_version;
-    lines.push(`Codex${typeof version === "string" ? ` ${version}` : ""} did not report what it searched for, so this is not a sign of a bad search. Use a Codex version the worker supports; docs/agents.md lists them.`);
+    lines.push(`Codex${typeof version === "string" ? ` ${version}` : ""} did not report any live web search, so none could be confirmed. Check that the worker supports this Codex version (docs/agents.md) before reading this as a bad search.`);
   }
   return lines;
 }

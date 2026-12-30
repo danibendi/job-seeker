@@ -304,8 +304,9 @@ class _EventLog:
 
     @property
     def web_unreadable(self) -> bool:
-        """The CLI used the web without once saying what it searched for or opened."""
-        return bool(self.unknown_web_calls and not self.searches and not self.pages)
+        """The CLI never said what it searched for, though it used the web or the assistant recorded a search."""
+        recorded = self.tool_calls["compass.record_web_search"] and not self.failed_web_calls
+        return bool(not self.searches and (self.unknown_web_calls or recorded))
 
 
 class _WebPlan:
@@ -894,8 +895,8 @@ class CodexAdapter:
     def _check_web_reporting(self, events: _EventLog) -> None:
         if events.web_unreadable:
             LOGGER.warning(
-                "Codex %s used the web without saying what it searched for, so the app cannot confirm any web search. "
-                "Use a Codex version this worker supports (docs/agents.md)",
+                "Codex %s did not report any live web search, so the app cannot confirm the ones the assistant recorded. "
+                "Check that this worker supports that Codex version (docs/agents.md)",
                 self.cli_version or "(unknown version)",
             )
 

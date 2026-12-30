@@ -56,6 +56,11 @@ async function loadRun(tx: Tx, taskId: string) {
   return run ?? null;
 }
 
+async function readRun(tx: Tx, taskId: string) {
+  const [run] = await tx.select().from(webSearchRuns).where(eq(webSearchRuns.taskId, taskId)).limit(1);
+  return run ?? null;
+}
+
 async function loadPairs(tx: Tx, taskId: string) {
   return tx.select().from(webSearchPairs).where(eq(webSearchPairs.taskId, taskId)).orderBy(asc(webSearchPairs.runOrder));
 }
@@ -185,11 +190,12 @@ function pairForAssistant(pair: PairRow) {
  */
 export async function webSearchTaskContext(task: TaskRow, policy: EffectiveSearchPolicySnapshot, tx: Tx) {
   if (!searchesTheWeb(task)) return null;
-  let run = await loadRun(tx, task.id);
+  let run = await readRun(tx, task.id);
   if (!run) return null;
   if (run.policyHash !== policy.policyHash) {
-    await writePlan(tx, task.id, policy, run, new Date());
     run = (await loadRun(tx, task.id))!;
+    if (run.policyHash !== policy.policyHash) await writePlan(tx, task.id, policy, run, new Date());
+    run = (await readRun(tx, task.id))!;
   }
   if (run.skipped) return { skipped: webSearchSkipLabel(run.skipped as WebSearchSkip) };
   const pairs = await loadPairs(tx, task.id);
@@ -294,7 +300,7 @@ export async function recordWebSearch(task: TaskRow, input: z.infer<typeof webSe
   return {
     outcome: keep ? "already_recorded" : "recorded",
     confirmed,
-    ...(confirmed || input.outcome === "blocked" ? {} : { note: "The worker has not seen a live search with these words. If you searched with other words, record this search again with exactly those words; otherwise it stays unfinished." }),
+    ...(confirmed || input.outcome === "blocked" ? {} : { note: "The worker has not reported a live search with these words so far. If you searched with these exact words, go on and do not search again. If you used other words, record this search again with them; otherwise it stays unfinished." }),
     next_search: step.stop || !step.left.length ? null : pairForAssistant(step.left[0]),
     stop: step.left.length ? step.stop : "plan_finished",
     searches_left: step.searchesLeft, seconds_left: step.secondsLeft,
