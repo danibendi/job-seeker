@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
+  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, knowsSearchWords, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
   webSearchGapReason, webSearchTargets, withoutSearches, type RecordedPair, type RecordedVacancy, type WebSearchPairHistory,
 } from "../src/lib/web-search-plan";
 import type { WebSearchEvidence } from "../src/lib/web-search-report";
@@ -91,15 +91,17 @@ describe("proof that a search happened", () => {
     const failed = evidence([{ words: searchWordsHash("refused")!, failed: true }]);
     expect(settled([pair("1", "blocked", "refused")], failed)).toEqual([["blocked"], 1]);
     expect(settled([pair("1", "no_results", "refused")], failed)).toEqual([["unconfirmed"], 1]);
-    // A failed page is no search until a blocked one claims it, and one before the plan changed cannot be claimed.
-    expect(settled([pair("1", null)], evidence([null]))).toEqual([["untried"], 0]);
-    expect(settled([pair("1", "blocked", "a")], evidence([{ failed: true, plan: 0 }]))).toEqual([["unconfirmed"], 0]);
+    // A failure nobody claimed was used as well, and one from another plan cannot be claimed.
+    expect(settled([pair("1", null)], evidence([null]))).toEqual([["untried"], 1]);
+    expect(settled([pair("1", "blocked", "a")], evidence([{ failed: true, plan: 2 }]))).toEqual([["unconfirmed"], 1]);
   });
 
-  it("keeps a blocked search used when it is tried again, with the same words or others", () => {
+  it("keeps a blocked search used when it is tried again, with the same words or others, whenever the worker's report arrives", () => {
     const first = pair("1", "blocked", "same words");
     for (const again of ["same words", "other words"]) {
-      const seen = releaseWebCall(matchWebCalls([first], evidence([null, again]), 1), first.id);
+      const late = evidence([null, again]);
+      expect(settled([pair("1", "results", again)], late)).toEqual([["checked"], 2]);
+      const seen = releaseWebCall(matchWebCalls([first], late, 1), first.id);
       expect(settled([pair("1", "results", again)], seen)).toEqual([["checked"], 2]);
       // The one failure is spent: it cannot stand for another blocked search.
       expect(settled([pair("1", "blocked", "third words")], seen)).toEqual([["unconfirmed"], 2]);
@@ -115,6 +117,15 @@ describe("proof that a search happened", () => {
     const seen = matchWebCalls([pair("2", "results", "same words")], evidence(["same words"]), 1);
     // A pair with an earlier turn, recorded with the same words, comes too late.
     expect(settled([pair("1", "results", "same words"), pair("2", "results", "same words")], seen)).toEqual([["unconfirmed", "checked"], 1]);
+  });
+
+  it("knows the words of a search from the worker, or for a blocked one from its record", () => {
+    const seen = evidence(["a", null]);
+    expect(knowsSearchWords(seen, 1)).toBe(false);
+    expect(knowsSearchWords(matchWebCalls([pair("1", "blocked", "refused")], seen, 1), 1)).toBe(true);
+    // One the worker only counted, and another attempt that searched for nothing.
+    expect(knowsSearchWords(evidence(["a"], { total: { 1: 2 } }), 1)).toBe(false);
+    expect(knowsSearchWords(seen, 2)).toBe(true);
   });
 
   it("counts searches the worker could not say in time", () => {
@@ -197,6 +208,9 @@ describe("counting vacancies", () => {
     const pages = new Set(["a", "copy", "page-new", "left over", "one more"]);
     expect(countWebVacancies([vacancy("a"), vacancy("b", { openedHash: "copy" })], { ...context, pages, unfinished: true }).undecided).toBe(2);
     expect(countWebVacancies([vacancy("a")], { ...context, pages })).not.toHaveProperty("undecided");
+    // Pages the worker could only count.
+    expect(countWebVacancies([vacancy("a")], { ...context, pages, unlisted: 3 }).undecided).toBe(3);
+    expect(countWebVacancies([vacancy("a")], { ...context, pages, unfinished: true, unlisted: 3 }).undecided).toBe(6);
   });
 
   it("keeps two saved jobs apart, however alike their vacancies look", () => {

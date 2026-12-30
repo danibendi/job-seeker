@@ -138,7 +138,7 @@ export function vacancyIdentityHash(company: string, title: string, place?: stri
   return parts[0] && parts[1] ? sha256(`vacancy:${parts.join("::")}`) : null;
 }
 
-export const NO_WEB_SEARCH_EVIDENCE: WebSearchEvidence = { calls: {}, pages: [], total: {}, opened: {} };
+export const NO_WEB_SEARCH_EVIDENCE: WebSearchEvidence = { calls: {}, pages: [], total: {}, opened: {}, listed: {} };
 
 export type RecordedPair = { id: string; runOrder: number; outcome: string | null; queryHash: string | null; attempt: number | null; recordedAt: Date | null };
 
@@ -146,8 +146,9 @@ export type RecordedPair = { id: string; runOrder: number; outcome: string | nul
  * Gives each recorded pair the web call that vouches for it, when the worker
  * saw one: those words searched in the same attempt, under the same plan. Each
  * call vouches for one pair, the one recorded first. A blocked search may leave
- * no words behind, so a call that failed without any also vouches for it. What
- * is once given is stored and stays, whatever is reported or recorded later.
+ * no words behind, so a call that failed without any also vouches for it, and
+ * takes the recorded words. What is once given is stored and stays, whatever is
+ * reported or recorded later.
  */
 export function matchWebCalls(pairs: readonly RecordedPair[], evidence: WebSearchEvidence, plan: number): WebSearchEvidence {
   const calls = { ...evidence.calls };
@@ -160,36 +161,41 @@ export function matchWebCalls(pairs: readonly RecordedPair[], evidence: WebSearc
     const match = pair.outcome === "blocked"
       ? named.find(([, call]) => call.failed) ?? free.find(([, call]) => call.words === "" && call.failed) ?? named[0]
       : named.find(([, call]) => !call.failed);
-    if (match) calls[match[0]] = { ...match[1], pair: pair.id };
+    if (match) calls[match[0]] = { ...match[1], words: match[1].words || pair.queryHash!, pair: pair.id };
   }
   return { ...evidence, calls };
 }
 
-/** The evidence once a pair's record is replaced. A search known by its words counts either way and may vouch again; a blocked one without words stays used. */
+/** The evidence once a pair's record is replaced: its search was used either way, and may vouch again for a record of the same words. */
 export function releaseWebCall(evidence: WebSearchEvidence, pairId: string): WebSearchEvidence {
-  const calls = Object.entries(evidence.calls).map(([key, call]) => [key, call.pair === pairId ? { ...call, pair: call.words ? undefined : "" } : call]);
+  const calls = Object.entries(evidence.calls).map(([key, call]) => [key, call.pair === pairId ? { ...call, pair: undefined } : call]);
   return { ...evidence, calls: Object.fromEntries(calls) };
+}
+
+/** How many live searches each attempt used: the calls it named, or the worker's own count when some were never told apart. */
+function searchesByAttempt(evidence: WebSearchEvidence) {
+  const used: Record<string, number> = {};
+  for (const key of Object.keys(evidence.calls)) used[key.split(":")[0]] = (used[key.split(":")[0]] ?? 0) + 1;
+  for (const [attempt, total] of Object.entries(evidence.total)) used[attempt] = Math.max(used[attempt] ?? 0, total);
+  return used;
+}
+
+/** Whether the words of every search an attempt made are known, so they can be found in what its assistant wrote. */
+export function knowsSearchWords(evidence: WebSearchEvidence, attempt: number) {
+  const named = Object.entries(evidence.calls).filter(([key, call]) => key.startsWith(`${attempt}:`) && call.words !== "").length;
+  return named >= (searchesByAttempt(evidence)[attempt] ?? 0);
 }
 
 /** What can be said about each pair, and how many live searches were used, from calls already matched. */
 export function settleWebSearch(pairs: readonly RecordedPair[], evidence: WebSearchEvidence) {
-  const calls = Object.entries(evidence.calls);
-  const backed = new Set(calls.map(([, call]) => call.pair));
+  const backed = new Set(Object.values(evidence.calls).map((call) => call.pair));
   const states = new Map<string, WebSearchPairState>(pairs.map((pair) => [
     pair.id, pair.outcome === null ? "untried" : !backed.has(pair.id) ? "unconfirmed" : pair.outcome === "blocked" ? "blocked" : "checked",
   ]));
-  const searched: Record<string, number> = {};
-  let blocked = 0;
-  for (const [key, call] of calls) {
-    const attempt = key.split(":")[0];
-    if (call.words || !call.failed) searched[attempt] = (searched[attempt] ?? 0) + 1;
-    else if (call.pair !== undefined) blocked += 1;
-  }
-  for (const [attempt, total] of Object.entries(evidence.total)) searched[attempt] = Math.max(searched[attempt] ?? 0, total);
   return {
     states,
-    /** Live searches used so far in every attempt, blocked ones that left no words included. */
-    used: Object.values(searched).reduce((total, count) => total + count, blocked),
+    /** Live searches used so far in every attempt, blocked ones included, in whatever order they were reported and recorded. */
+    used: Object.values(searchesByAttempt(evidence)).reduce((total, count) => total + count, 0),
   };
 }
 
@@ -213,8 +219,9 @@ export type SavedVacancy = { jobId: string; linkHash: string | null; identityHas
  * job saved after its vacancy was recorded as skipped is new, and one that no
  * record mentions still counts. `unfinished` says that a search ran whose
  * vacancies are not among the records, so other pages it opened are named too.
+ * `unlisted` pages are known only by their number.
  */
-export function countWebVacancies(records: readonly RecordedVacancy[], context: { saved: readonly SavedVacancy[]; pages: ReadonlySet<string>; unfinished?: boolean }): WebSearchReport["vacancies"] {
+export function countWebVacancies(records: readonly RecordedVacancy[], context: { saved: readonly SavedVacancy[]; pages: ReadonlySet<string>; unfinished?: boolean; unlisted?: number }): WebSearchReport["vacancies"] {
   const nodes = [
     ...records.map((record) => ({ ...record, record: true })),
     ...context.saved.map((job) => ({ jobId: job.jobId, linkHash: job.linkHash, identityHash: job.identityHash, openedHash: null, known: true, verified: true, reason: null, record: false })),
@@ -263,11 +270,9 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
       counts.skipped[reason] = (counts.skipped[reason] ?? 0) + 1;
     }
   }
-  if (context.unfinished) {
-    const accounted = new Set(nodes.flatMap((node) => [node.linkHash, node.openedHash]));
-    const undecided = [...context.pages].filter((page) => !accounted.has(page)).length;
-    if (undecided) counts.undecided = undecided;
-  }
+  const accounted = new Set(nodes.flatMap((node) => [node.linkHash, node.openedHash]));
+  const undecided = (context.unlisted ?? 0) + (context.unfinished ? [...context.pages].filter((page) => !accounted.has(page)).length : 0);
+  if (undecided) counts.undecided = undecided;
   return counts;
 }
 

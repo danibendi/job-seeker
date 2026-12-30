@@ -68,8 +68,8 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   });
 
   type Vacancy = { link: string; company: string; title: string; place?: string; decision: "saved" | "already_known" | "skipped"; job_id?: string; opened_link?: string; reason?: "location" | "closed" | "fit" | "unverified" };
-  /** A web call as the worker reports it. Without a policy it began under the preferences read last. */
-  type Call = { n: number; query: string; failed?: boolean; policy_hash?: string };
+  /** A web call as the worker reports it. Without a plan it began under the one read last. */
+  type Call = { n: number; query: string; failed?: boolean; plan?: number };
   type Update = Omit<Partial<Parameters<typeof web.updateWebSearch>[2]>, "searches"> & { searches?: Call[] };
 
   /** One claimed search, with the worker's and the assistant's sides of it. */
@@ -85,22 +85,22 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     let attempt = 1;
     let grant = await claim(attempt);
     const inTask = <T>(run: Parameters<typeof capabilities.withTask<T>>[2]) => capabilities.withTask({ task_id: id, attempt }, { token: grant.claimToken }, run);
-    let policy = "";
-    const update = (input: Update) => web.updateWebSearch(id, grant, web.webSearchUpdateSchema.parse({ event: "progress", ...input, searches: input.searches?.map((call) => ({ policy_hash: policy, ...call })) }));
+    let plan = 1;
+    const update = (input: Update) => web.updateWebSearch(id, grant, web.webSearchUpdateSchema.parse({ event: "progress", ...input, searches: input.searches?.map((call) => ({ plan, ...call })) }));
     return {
-      id, update, policy: () => policy,
+      id, update,
       start: async (input: Update = {}) => {
-        const { policy_hash, ...reply } = { policy_hash: policy, ...await update({ event: "start", time_limit_seconds: 1_200, ...input }) };
-        policy = policy_hash;
-        return reply;
+        const { watchlist_waits, ...reply } = { watchlist_waits: undefined, ...await update({ event: "start", time_limit_seconds: 1_200, ...input }) };
+        if ("plan" in reply) plan = reply.plan;
+        return watchlist_waits ? { ...reply, watchlist_waits } : reply;
       },
       again: async (executor?: string) => { attempt += 1; grant = await claim(attempt, executor); },
       expire: (when: string) => sql`update agent_tasks set lease_expires_at = clock_timestamp() + ${when}::interval where id = ${id}`,
       plan: async () => (await inTask(async (task, tx) => {
-        const current = await settings.loadEffectiveSearchPolicy(tx);
-        policy = current.policyHash;
-        return web.webSearchTaskContext(task, current, tx);
-      }) as { searches: Array<{ search_id: string; role: string; work: unknown; missed_last_time?: boolean }>; searches_left: number; waiting_for_the_next_search: number; skipped?: string; stop?: string }),
+        const current = await web.webSearchTaskContext(task, await settings.loadEffectiveSearchPolicy(tx), tx);
+        plan = current?.plan ?? plan;
+        return current;
+      }) as { plan: number; searches: Array<{ search_id: string; role: string; work: unknown; missed_last_time?: boolean }>; searches_left: number; waiting_for_the_next_search: number; skipped?: string; stop?: string }),
       record: (search_id: string, query: string, vacancies: Vacancy[] = [], outcome?: "blocked") => inTask((task, tx) => web.recordWebSearch(task, { search_id, query, outcome: outcome ?? (vacancies.length ? "results" : "no_results"), vacancies }, tx)),
       /** A job this search saved, as save_job leaves it behind. */
       save: async (company: string, title: string, location: string | null = null) => {
@@ -134,7 +134,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   it("counts a pair when both sides agree, each vacancy once, and says so in the result", async () => {
     await prefer(["Agreed Role A", "Agreed Role B"]);
     const run = await search();
-    expect(await run.start()).toEqual({ state: "planned", searches: 4, searches_left: 12 });
+    expect(await run.start()).toEqual({ state: "planned", plan: 1, searches: 4, searches_left: 12 });
     const { searches } = await run.plan();
     expect(searches.map(({ role, work }) => [role, work])).toEqual([["Agreed Role A", ["hybrid"]], ["Agreed Role B", ["hybrid"]], ["Agreed Role A", "remote"], ["Agreed Role B", "remote"]]);
     const job = await run.save("Northwind", "Agreed Role A");
@@ -346,6 +346,16 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
       await run.complete();
       expect(await run.report()).toMatchObject({ searches: 2, reason: "search_limit" });
     }
+    // Also when both reports arrive after the blocked record was replaced.
+    const late = await search();
+    await late.start({ max_searches: 2 });
+    const [retried] = (await late.plan()).searches;
+    await late.record(retried.search_id, "refused", [], "blocked");
+    await late.record(retried.search_id, "refused", [skip("later")]);
+    await late.update({ searches: [{ n: 1, query: "", failed: true }, { n: 2, query: "refused" }] });
+    expect(await late.record(retried.search_id, "refused", [skip("later")])).toMatchObject({ confirmed: true, searches_left: 0, stop: "search_limit", next_search: null });
+    await late.complete();
+    expect(await late.report()).toMatchObject({ searches: 2, reason: "search_limit" });
     // The next attempt pays for its own.
     const run = await search();
     await run.start();
@@ -392,19 +402,30 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await prefer(["Early Role"]);
     const run = await search();
     await run.start();
-    const old = run.policy();
     await prefer(["Late Role"]);
     const [first, second] = (await run.plan()).searches;
     await run.record(first.search_id, "late words", [skip("late")]);
     await run.record(second.search_id, "late block", [], "blocked");
-    await run.update({ searches: [{ n: 1, query: "late words", policy_hash: old }, { n: 2, query: "", failed: true, policy_hash: old }] });
+    await run.update({ searches: [{ n: 1, query: "late words", plan: 1 }, { n: 2, query: "", failed: true, plan: 1 }] });
     expect(await run.record(first.search_id, "late words", [skip("late")])).toMatchObject({ confirmed: false });
     // One that began after the change does.
     await run.update({ searches: [{ n: 3, query: "late words" }] });
-    expect(await run.record(first.search_id, "late words", [skip("late")])).toMatchObject({ confirmed: true, searches_left: 9 });
+    expect(await run.record(first.search_id, "late words", [skip("late")])).toMatchObject({ confirmed: true, searches_left: 8 });
     await run.complete();
     expect(states(await run.report())).toEqual(["checked", "unconfirmed"]);
-    expect(await run.report()).toMatchObject({ searches: 2 });
+    expect(await run.report()).toMatchObject({ searches: 3 });
+    // Preferences that were changed and changed back give a new plan too.
+    const back = await search();
+    await back.start();
+    await prefer(["Early Role"]);
+    await back.plan();
+    await prefer(["Late Role"]);
+    const again = await back.plan();
+    expect(again.plan).toBe(3);
+    await back.record(again.searches[0].search_id, "first round", [skip("round")]);
+    await back.update({ searches: [{ n: 1, query: "first round", plan: 1 }] });
+    await back.complete();
+    expect(states(await back.report())).toEqual(["unconfirmed", "untried"]);
   });
 
   it("settles nothing for an attempt whose lease ran out while it waited", async () => {
@@ -478,6 +499,17 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await run.report()).toMatchObject({ searches: 2, reason: null });
   });
 
+  it("tells York from New York", async () => {
+    await prefer(["Two Yorks Role"], { locations: [{ city: "York", country: "GB", radiusKm: 40 }, { city: "New York", country: "US", radiusKm: 40 }], remote: false });
+    const run = await search();
+    await run.start();
+    const [york, newYork] = (await run.plan()).searches;
+    const job = { ...await run.save("Adatum", "Two Yorks Role", "New York, US"), company: "Adatum (web search test)", link: "https://jobs.web-search-test.example/two-yorks" };
+    await expect(run.record(york.search_id, "in york", [{ ...job, place: "York, GB" }])).rejects.toThrow(/belongs to another vacancy/);
+    expect(await run.record(newYork.search_id, "in new york", [{ ...job, place: "New York" }])).toMatchObject({ outcome: "recorded" });
+    await run.fail();
+  });
+
   it("does not let a job in one of the cities stand for a vacancy in another", async () => {
     await prefer(["Two City Role"], { locations: [LONDON, { city: "Leeds", country: "GB", radiusKm: 40 }], remote: false });
     const run = await search();
@@ -517,6 +549,59 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await other.report()).toMatchObject({ reason: "stopped_early" });
   });
 
+  it("knows a saved job by its page, whatever tracking parts either address has", async () => {
+    await prefer(["Tracked Role"]);
+    const run = await search();
+    await run.start();
+    const [pair, other] = (await run.plan()).searches;
+    const clean = (await run.save("Relecloud", "Tracked Role")).link;
+    const tagged = `${(await run.save("Relecloud", "Tagged Role")).link}/?utm_campaign=x`;
+    await sql`update jobs set url = ${tagged} where url = ${tagged.replace("/?utm_campaign=x", "")}`;
+    // Known before this search.
+    await sql`delete from activity_log where payload->>'task_id' = ${run.id}`;
+    await run.update({ searches: [{ n: 1, query: "tracked" }, { n: 2, query: "tagged" }] });
+    await run.record(pair.search_id, "tracked", [{ ...skip("x"), link: `${clean.replace("careers.", "CAREERS.")}?utm_source=board` }, { ...skip("y"), link: `${clean}?id=7` }]);
+    await run.record(other.search_id, "tagged", [{ ...skip("z"), link: tagged.replace("/?utm_campaign=x", "") }]);
+    await run.complete();
+    expect(await run.report()).toMatchObject({ vacancies: { distinct: 3, known: 2, skipped: { location: 1 } } });
+  });
+
+  it("says which limit cut the plan short when the assistant only read about it, or saw it coming", async () => {
+    await prefer(["Out Of Time Role"]);
+    const read = await search();
+    await read.start();
+    await sql`update web_search_runs set deadline_at = now() + interval '55 seconds' where task_id = ${read.id}`;
+    expect(await read.plan()).toMatchObject({ searches: [], stop: "time_limit" });
+    await read.complete();
+    expect(await read.report()).toMatchObject({ known: true, searches: 0, reason: "time_limit" });
+    const silent = await search();
+    await silent.start();
+    await silent.plan();
+    await sql`update web_search_runs set deadline_at = now() + interval '55 seconds' where task_id = ${silent.id}`;
+    await silent.complete({}, { total_searches: 0 });
+    expect(await silent.report()).toMatchObject({ known: true, reason: "time_limit" });
+    // One that ends with time and searches left was not cut short by a limit, and the worker knows that it searched for nothing.
+    const early = await search();
+    await early.start();
+    await early.complete({}, { total_searches: 0 });
+    expect(await early.report()).toMatchObject({ known: true, searches: 0, reason: "stopped_early" });
+  });
+
+  it("tells the worker whether Watchlist work waits for an assistant when there is nothing left to search for", async () => {
+    await prefer(["Waiting Role"]);
+    await sql`update watchlist_roles set decision = 'not_fit' where decision = 'pending'`;
+    const run = await search({ sources: ["public", "watchlist"] });
+    expect(await run.update({ event: "start", time_limit_seconds: 1_200, max_searches: 0 })).toMatchObject({ stop: "search_limit", watchlist_waits: false });
+    const [site] = await sql`insert into watchlist_items (label, url, kind, cadence) values ('Waiting', 'https://waiting.web-search-test.example/', 'company', 'daily') returning id`;
+    await sql`insert into watchlist_roles (watchlist_item_id, external_id, title, url, first_seen_at, last_seen_at) values (${site.id}, 'waiting-1', 'Waiting Role', 'https://waiting.web-search-test.example/1', now(), now())`;
+    expect(await run.update({ event: "start", time_limit_seconds: 1_200, max_searches: 0 })).toMatchObject({ stop: "search_limit", watchlist_waits: true });
+    await run.fail();
+    await prefer([]);
+    const skipped = await search({ sources: ["public", "watchlist"] });
+    expect(await skipped.update({ event: "start" })).toMatchObject({ state: "skipped", watchlist_waits: true });
+    await skipped.fail();
+  });
+
   it("shows what an interrupted search saved and opened", async () => {
     await prefer(["Interrupted Role"]);
     const run = await search();
@@ -531,6 +616,19 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await lost.save("Proseware", "Lost Role");
     await lost.fail();
     expect(await lost.report()).toMatchObject({ known: true, searches: 0, vacancies: { new: 1 } });
+    // Pages known only by the count in the last write, or named in one report of two.
+    const counted = await search();
+    await counted.start();
+    await counted.fail(false, { total_searches: 1, opened_postings: 3 });
+    expect(await counted.report()).toMatchObject({ known: true, searches: 1, vacancies: { opened: 0, undecided: 3 } });
+    const partly = await search();
+    await partly.start();
+    const page = (name: string) => `https://careers.web-search-test.example/${name}`;
+    const [pair] = (await partly.plan()).searches;
+    for (let repeat = 0; repeat < 2; repeat += 1) await partly.update({ searches: [{ n: 1, query: "pages" }], pages: [page("a"), page("a?utm_source=x")], pages_before: 0, opened_postings: 2 });
+    await partly.record(pair.search_id, "pages", [skip("a")]);
+    await partly.complete({}, { total_searches: 1, opened_postings: 4 });
+    expect(await partly.report()).toMatchObject({ vacancies: { distinct: 1, opened: 1, undecided: 2 } });
   });
 
   it("keeps no search words and no links in what is said about a search, however it ends", async () => {
@@ -552,6 +650,11 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(JSON.stringify(task.result)).not.toMatch(/acme/i);
     expect((await done.complete(result)).replayed).toBe(true);
     await expect(done.complete({ ...result, summary: "Another answer." })).rejects.toThrow(/different result/);
+    // Words that only the last write names are not taken in, so the answer and its replay are cleaned alike.
+    const named = await searched();
+    const last = { total_searches: 1, searches: [{ n: 2, query: "quoted at the end", plan: 1 }], pages: ["https://careers.acme.example/9"] };
+    for (const replayed of [false, true]) expect((await named.complete({ summary: "Looked for quoted at the end." }, last)).replayed).toBe(replayed);
+    expect((await sql`select evidence::text as text from web_search_runs where task_id = ${named.id}`)[0].text).not.toContain("1:2");
     const failed = await searched();
     await failed.fail(false, undefined, said);
     const waiting = await searched();
@@ -575,7 +678,11 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await run.plan()).toBeNull();
     await expect(run.record(pair.search_id, "first worker")).rejects.toThrow(/no web search plan/);
     await expect(run.update({ searches: [{ n: 1, query: "x" }] })).rejects.toThrow(/no web search plan/);
-    const { task } = await run.complete();
+    // It searched in its own way, so its answer keeps its links and words.
+    const own = { summary: "Read [the first worker](https://careers.web-search-test.example/kept) again." };
+    const { task } = await run.complete(own);
+    expect(task.result?.summary).toBe(own.summary);
+    expect((await run.complete(own)).replayed).toBe(true);
     expect(task.result).not.toHaveProperty("web_search_coverage");
     expect(await run.report()).toBeNull();
     // What the first worker confirmed still decides what the next search starts with.

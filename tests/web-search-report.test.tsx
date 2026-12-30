@@ -86,8 +86,8 @@ describe("the report", () => {
 
   it("says when a search that was cut short opened more pages", () => {
     const cut = (undecided: number) => text(report(half, { searches: 3, vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: {}, undecided } }));
-    expect(cut(2)).toContain("|2 more pages were opened in a search that was not finished.|");
-    expect(cut(1)).toContain("|1 more page was opened in a search that was not finished.|");
+    expect(cut(2)).toContain("|2 more pages were opened, but what they showed was not recorded.|");
+    expect(cut(1)).toContain("|1 more page was opened, but what it showed was not recorded.|");
     expect(text(report(half))).not.toContain("more page");
   });
 

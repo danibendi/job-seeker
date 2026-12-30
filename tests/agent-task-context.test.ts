@@ -249,7 +249,11 @@ describe("large task context sections", () => {
 
     const large = { ...base, cvs: [{ id: "cv-1", name: "CV", contentMd: "c".repeat(120_000) }] } as TestContext;
     expect(sectioned(large).sections.map((section) => section.name)).not.toContain("web_search");
-    expect(sectioned({ ...large, web_search: { searches: [], searches_left: 12 } } as TestContext).sections.map((section) => section.name)).toContain("web_search");
+    const manifest = sectioned({ ...large, webSearchPlan: 2, web_search: { searches: [], searches_left: 12 } } as TestContext);
+    expect(manifest.sections.map((section) => section.name)).toContain("web_search");
+    // The worker reads the plan's number from the manifest, before any section.
+    expect(manifest).toHaveProperty("webSearchPlan", 2);
+    expect(sectioned(large)).not.toHaveProperty("webSearchPlan");
   });
 
   it("lists a watchlist section only for a search that has Watchlist work", () => {

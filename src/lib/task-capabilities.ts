@@ -172,12 +172,13 @@ async function loadTaskContext(task: TaskRow, tx: TaskTx) {
     if (task.kind === "question") relatedJobs = await tx.select({ job: jobs, company: companies.name }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(stored?.jobId ? eq(jobs.id, stored.jobId) : undefined).orderBy(desc(jobs.discoveredAt)).limit(100);
   }
   const watchlist = task.kind === "search" ? await watchlistTaskContext(task, tx) : null;
-  const webSearch = task.kind === "search" ? await webSearchTaskContext(task, policy, tx) : null;
+  const { plan: webSearchPlan, ...webSearch } = task.kind === "search" ? await webSearchTaskContext(task, policy, tx) ?? {} : {};
   return {
     task: modelTaskView(publicAgentTask(task)), request, snapshot, serverNowUtc, settings: policy.settings, effectivePolicy: policy.effectivePolicy, policyHash: policy.policyHash, strategy, cvs, learning, relatedJobs,
     ...(watchlist ? { watchlist } : {}),
-    ...(webSearch ? { web_search: webSearch } : {}),
-    instructions: buildTaskContextInstructions(task, webSearch ? ("skipped" in webSearch ? "skipped" : "planned") : null),
+    // The plan's number is for the worker, which reads it here to say which plan a live search belongs to.
+    ...(webSearchPlan ? { webSearchPlan, web_search: webSearch } : {}),
+    instructions: buildTaskContextInstructions(task, webSearchPlan ? ("skipped" in webSearch ? "skipped" : "planned") : null),
   };
 }
 

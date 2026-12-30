@@ -22,19 +22,19 @@ export type WebSearchPairState = "checked" | "blocked" | "unconfirmed" | "untrie
 /** What the worker saw the assistant do, as hashes and counts. */
 export type WebSearchEvidence = {
   /**
-   * Finished web calls by `<attempt>:<number>`: each live search with a hash of
-   * its words, and each call that failed without saying what for (no words).
-   * `plan` is the plan they ran under. `pair` is the role and place a call
-   * vouches for; empty when that record has been replaced, so a search tried
-   * again does not give its use back.
+   * Finished live searches by `<attempt>:<number>`, each with a hash of its
+   * words. One that failed without saying what for has none until a record of a
+   * blocked search claims it. `plan` is the plan it ran under, and `pair` the
+   * role and place it vouches for.
    */
   calls: Record<string, { words: string; plan: number; failed?: true; pair?: string }>;
   /** Pages opened since an attempt's first live search. */
   pages: string[];
   /** Live searches the worker counted, by attempt, also when it could not say in time what they were. */
   total: Record<string, number>;
-  /** Pages the worker counted, by attempt. */
+  /** Pages the worker counted, by attempt, and how many of them it has named so far. */
   opened: Record<string, number>;
+  listed: Record<string, number>;
   /** The last attempt whose assistant program did not say what it searched for. */
   unreadable?: number;
 };
@@ -68,7 +68,7 @@ export type WebSearchReport = {
     new: number;
     known: number;
     skipped: Partial<Record<SkipReason, number>>;
-    /** Pages opened in a search that was not finished, which belong to none of these vacancies. */
+    /** Pages opened that could not be matched to a vacancy: their search was not finished, or the report naming them never arrived. */
     undecided?: number;
   };
 };
@@ -192,8 +192,8 @@ export function webSearchLiveCount(report: WebSearchReport) {
   return `${plural(report.searches, "live search", "live searches")} ran${report.searches > report.limit ? `, over the limit of ${report.limit}` : ""}.`;
 }
 
-/** Pages a search opened before it was cut short, so what it decided about them is not known. */
+/** Pages a search opened, without anything on record about what they showed. */
 export function webSearchUndecided(report: WebSearchReport) {
   const count = report.vacancies.undecided ?? 0;
-  return count ? `${plural(count, "more page was", "more pages were")} opened in a search that was not finished.` : null;
+  return count ? `${plural(count, "more page was", "more pages were")} opened, but what ${count === 1 ? "it" : "they"} showed was not recorded.` : null;
 }

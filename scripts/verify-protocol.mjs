@@ -301,13 +301,14 @@ try {
  const started=await report(webGrant,limits);
  check(started.status===200&&started.data.state==='planned'&&started.data.searches===2&&started.data.searches_left===12,'the plan pairs each role with each place');
  check((await report(old,limits)).status===403,'another attempt cannot start or report on the plan');
- const webPlan=(await webMcp('get_task_context',{},webGrant)).web_search;
+ const plannedContext=await webMcp('get_task_context',{},webGrant),webPlan=plannedContext.web_search;
+ check(started.data.plan===1&&plannedContext.webSearchPlan===1&&started.data.watchlist_waits===false,'the worker and the assistant read the same plan number, and the worker learns that no Watchlist work waits');
  check(webPlan?.searches?.length===2&&webPlan.searches_left===12&&webPlan.vacancies_per_search===5,'task context lists the searches to run');
  const [pairA,pairB]=webPlan.searches;
  const unseen=await webMcp('record_web_search',{search_id:pairA.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant);
  check(unseen.outcome==='recorded'&&unseen.confirmed===false&&Boolean(unseen.note),'a recorded search the worker has not seen is not confirmed');
- const proof={event:'progress',searches:[{n:1,query:'synthetic conductor jobs, London',policy_hash:started.data.policy_hash}]};
- check((await report(webGrant,{event:'progress',searches:[{n:9,query:'synthetic'}]})).status===400,'a live search must say which preferences it began under');
+ const proof={event:'progress',searches:[{n:1,query:'synthetic conductor jobs, London',plan:started.data.plan}]};
+ check((await report(webGrant,{event:'progress',searches:[{n:9,query:'synthetic'}]})).status===400,'a live search must say which plan it began under');
  check((await report(webGrant,proof)).data.searches_left===11&&(await report(webGrant,proof)).data.searches_left===11,'a repeated worker report counts a live search once');
  check((await webMcp('record_web_search',{search_id:pairA.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).confirmed===true,'the same record is confirmed once the worker has reported the search');
  check((await webMcp('record_web_search',{search_id:pairB.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).confirmed===false,'one live search cannot stand for two pairs');
@@ -327,7 +328,9 @@ try {
  const spentPlan=(await webMcp('get_task_context',{},webLast)).web_search;
  check(spent.data.stop==='time_limit'&&spentPlan.stop==='time_limit'&&spentPlan.searches.length===0&&spentPlan.waiting_for_the_next_search===1,'no search is handed out once a limit is used up');
  check((await report(webLast,{event:'stop',stopped:'time_limit'})).status===200,'the worker records the limit that ended the web part');
- const terminal={result:{summary:'Searched for “Synthetic Conductor jobs London” and passed over https://example.com/jobs/other.',web_search_coverage:{complete:true}},web_search:{event:'stop',total_searches:1}};
+ check((await report(webLast,{event:'stop'})).data.words_known===true,'the app says whether it knows the words of every search it was told of');
+ // Searches named only here would come after the answer was cleaned, so only the counts are read.
+ const terminal={result:{summary:'Searched for “Synthetic Conductor jobs London” and passed over https://example.com/jobs/other.',web_search_coverage:{complete:true}},web_search:{event:'stop',total_searches:1,searches:[{n:7,query:'synthetic conductor',plan:1}]}};
  check((await operation(webTask.id,'complete',webLast.claim_token,terminal)).status===200&&(await operation(webTask.id,'complete',webLast.claim_token,terminal)).status===200,'the web search completes, and its completion can be repeated');
  const [{result:webResult}]=await db`select result from agent_tasks where id=${webTask.id}`;
  check(webResult.summary==='Searched for … and passed over.','the answer is kept without the words that were searched and without links');

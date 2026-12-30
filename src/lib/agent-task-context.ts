@@ -295,6 +295,7 @@ export function presentTaskContext<T extends FullTaskContext>(context: T) {
     // policyHash. They are also available in the versioned core section.
     effectivePolicy: context.effectivePolicy ?? null,
     policyHash: context.policyHash ?? null,
+    ...(context.webSearchPlan ? { webSearchPlan: context.webSearchPlan } : {}),
     settings: context.settings ?? null,
     instructions: context.instructions ?? [],
     sections: descriptors,

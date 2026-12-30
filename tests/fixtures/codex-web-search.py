@@ -54,7 +54,7 @@ def tool(name, **arguments):
     reply = envelope.get("result") or {}
     text = "".join(part.get("text", "") for part in reply.get("content", []))
     refused = "error" in envelope or reply.get("isError")
-    emit({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": name, "result": {"content": [{"type": "text", "text": text}], "structured_content": None}, "status": "failed" if refused else "completed"}})
+    emit({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": name, "arguments": {**IDENTITY, **arguments}, "result": {"content": [{"type": "text", "text": text}], "structured_content": None}, "status": "failed" if refused else "completed"}})
     return (None, text or str(envelope.get("error"))) if refused else (json.loads(text), None)
 
 

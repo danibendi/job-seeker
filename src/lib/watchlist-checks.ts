@@ -531,6 +531,12 @@ export async function watchlistTaskContext(task: TaskRow, tx: Tx) {
   };
 }
 
+/** Whether a search has Watchlist sites or roles its assistant still has to look at. */
+export async function watchlistWaits(task: TaskRow, tx: Tx) {
+  const context = await watchlistTaskContext(task, tx);
+  return context !== null && context.sites_to_read.length + context.roles_to_screen.length > 0;
+}
+
 export type WatchlistCoverage = {
   due: number;
   /** Frozen with the search but removed from the Watchlist before it ended. */

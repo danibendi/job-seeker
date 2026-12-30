@@ -17,7 +17,6 @@ from scripts.compass_worker.codex import CodexAdapter, _EventLog
 from scripts.compass_worker.runner import LeaseKeeper
 
 
-POLICY, CHANGED = "a" * 64, "b" * 64
 
 
 class _App:
@@ -26,8 +25,9 @@ class _App:
     cancelled = False
     reason = None
 
-    def __init__(self, start: dict[str, object] | None, lose: int = 0, slow: float = 0) -> None:
-        self.reply = {"policy_hash": POLICY, **start} if start and start["state"] == "planned" else start
+    def __init__(self, start: dict[str, object] | None, lose: int = 0, slow: float = 0, words_known: bool = True) -> None:
+        self.reply = {"plan": 1, **start} if start and start["state"] == "planned" else start
+        self.words_known = words_known
         self.lose = lose
         self.slow = slow
         self.reports: list[dict[str, object]] = []
@@ -45,7 +45,7 @@ class _App:
             # Lost on the way, or an app that no longer knows the plan: neither took it in.
             return None if self.lose % 2 else {"state": "unsupported"}
         self.reports.append(update)
-        return {"state": "planned"}
+        return {"state": "planned", "words_known": self.words_known}
 
     def seen(self, field: str) -> list[object]:
         return [item for report in self.reports for item in report.get(field, [])]  # type: ignore[attr-defined]
@@ -73,9 +73,14 @@ def _action(action: dict[str, object], **item: object) -> dict[str, object]:
     return {"type": "item.completed", "item": {"id": "item_4", "type": "web_search", "query": "", "action": action, **item}}
 
 
-def _context(policy: str) -> dict[str, object]:
-    text = json.dumps({"task": {"payload": {"policyHash": "c" * 64}}, "policyHash": policy, "web_search": {"searches": []}})
+def _context(plan: object) -> dict[str, object]:
+    text = json.dumps({"task": {"payload": {"webSearchPlan": 9}}, "webSearchPlan": plan, "web_search": {"searches": []}})
     return {"type": "item.completed", "item": {"id": "item_1", "type": "mcp_tool_call", "server": "compass", "tool": "get_task_context", "status": "completed", "result": {"content": [{"type": "text", "text": text}], "structured_content": None}}}
+
+
+def _recorded(outcome: str | None = None, status: str = "completed") -> dict[str, object]:
+    arguments = {"arguments": {"search_id": "x", "query": "private words", "outcome": outcome}} if outcome else {}
+    return {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": "record_web_search", "status": status, **arguments}}
 
 
 def _words(log: _EventLog) -> list[tuple[str, bool]]:
@@ -95,12 +100,12 @@ class WebEventTest(unittest.TestCase):
                 log = self._log(started, shape(["one"]), shape(["two", "three"]), _action({"type": "open_page", "url": "https://careers.northstar-loom.example/7"}))
                 self.assertEqual(_words(log), [("one", False), ("two", False), ("three", False)])
                 self.assertEqual(log.pages, ["https://careers.northstar-loom.example/7"])
-                self.assertEqual((log.searches, log.web_unreadable), (3, False))
+                self.assertFalse(log.web_unreadable)
                 self.assertEqual(log.tool_calls["web_search"], 3)
 
-    def test_a_failed_call_is_no_search_and_a_find_in_page_is_nothing(self) -> None:
-        log = self._log(_action({"type": "other"}), _action({"type": "find_in_page", "url": "https://a.example", "pattern": "x"}))
-        self.assertEqual((_words(log), log.searches, log.pages, log.web_unreadable), ([("", True)], 0, [], False))
+    def test_a_call_that_brought_nothing_back_is_a_failed_search_and_a_find_in_page_is_nothing(self) -> None:
+        log = self._log(_action({"type": "find_in_page", "url": "https://a.example", "pattern": "x"}), _action({"type": "other"}))
+        self.assertEqual((_words(log), log.pages, log.web_unreadable), ([("", True)], [], False))
 
     def test_a_call_that_failed_is_a_blocked_search_or_no_page_at_all(self) -> None:
         log = self._log(
@@ -108,22 +113,22 @@ class WebEventTest(unittest.TestCase):
             _action({"type": "open_page", "url": "https://a.example/1"}, status="failed", error="timeout", results=[]),
             _action({"type": "open_page", "url": "https://a.example/2"}, status="failed", results=[{"ref_id": "turn1view0", "url": "https://a.example/2"}]),
         )
-        self.assertEqual((_words(log), log.searches, log.pages), ([("one", True), ("", True)], 1, []))
+        self.assertEqual((_words(log), log.pages), ([("one", True), ("", True)], []))
 
-    def test_a_search_belongs_to_the_preferences_it_began_under(self) -> None:
+    def test_a_search_belongs_to_the_plan_it_began_under(self) -> None:
         def running(number: int) -> dict[str, object]:
             return {"type": "item.started", "item": {"id": f"ws_{number}", "type": "web_search", "query": "", "action": {"type": "other"}}}
 
         def done(number: int) -> dict[str, object]:
             return {"type": "item.completed", "item": {"id": f"ws_{number}", "type": "web_search", "query": "", "action": {"type": "search", "query": f"search {number}"}}}
 
-        log = self._log(running(1), _context(CHANGED), done(1), running(2), done(2), done(3))
-        self.assertEqual([call.policy for call in log.web_calls], [None, CHANGED, CHANGED])
+        log = self._log(running(1), _context(2), done(1), running(2), done(2), done(3))
+        self.assertEqual([call.plan for call in log.web_calls], [None, 2, 2])
         # A context that was refused or cannot be read changes nothing.
-        refused = _context(POLICY)
+        refused = _context(3)
         refused["item"]["status"] = "failed"  # type: ignore[index]
         unread = {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": "get_task_context", "status": "completed", "result": {"content": [{"type": "text", "text": "[]"}, {}]}}}
-        self.assertEqual(self._log(_context(CHANGED), refused, unread).policy, CHANGED)
+        self.assertEqual(self._log(_context(2), refused, unread, _context(True), _context("4")).plan, 2)
 
     def test_pages_opened_before_the_first_search_belong_to_the_watchlist(self) -> None:
         pages = [_action({"type": "open_page", "url": f"https://a.example/{number}"}) for number in range(4)]
@@ -154,12 +159,15 @@ class WebEventTest(unittest.TestCase):
         self.assertFalse(log.web_unreadable)
 
     def test_a_version_that_does_not_say_what_it_searched_for_is_noticed(self) -> None:
-        recorded = {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": "record_web_search", "status": "completed"}}
         page = _action({"type": "open_page", "url": "https://a.example"})
         self.assertTrue(self._log(_action({"type": "lookup"}), page).web_unreadable)
-        self.assertTrue(self._log(recorded).web_unreadable)
-        self.assertFalse(self._log(_search_0_177(["one"]), _action({"type": "lookup"}), recorded).web_unreadable)
+        self.assertTrue(self._log(_recorded()).web_unreadable)
+        self.assertFalse(self._log(_search_0_177(["one"]), _action({"type": "lookup"}), _recorded()).web_unreadable)
         self.assertFalse(self._log(page).web_unreadable)
+        # A call that failed says nothing about the search recorded beside it, only about a blocked one.
+        self.assertTrue(self._log(_action({"type": "other"}), _recorded("results")).web_unreadable)
+        self.assertFalse(self._log(_action({"type": "other"}), _recorded("blocked")).web_unreadable)
+        self.assertFalse(self._log(_recorded("results", status="failed")).web_unreadable)
 
 
 class WebPlanTest(unittest.TestCase):
@@ -191,11 +199,16 @@ class WebPlanTest(unittest.TestCase):
         self.assertEqual((result.status, result.summary), ("succeeded", "Done"))
         self.assertEqual(app.reports[0], {"event": "start", "time_limit_seconds": 15, "max_searches": 20, "max_postings": 30})
         self.assertEqual(app.seen("searches"), [
-            {"n": 1, "query": "one", "policy_hash": POLICY}, {"n": 2, "query": "two", "policy_hash": POLICY},
-            {"n": 3, "query": "", "failed": True, "policy_hash": POLICY}, {"n": 4, "query": "three", "policy_hash": POLICY},
+            {"n": 1, "query": "one", "plan": 1}, {"n": 2, "query": "two", "plan": 1},
+            {"n": 3, "query": "", "failed": True, "plan": 1}, {"n": 4, "query": "three", "plan": 1},
         ])
         self.assertEqual(app.seen("pages"), ["https://a.example/1"])
-        self.assertEqual({key: app.reports[-1][key] for key in ("total_searches", "opened_postings")}, {"total_searches": 3, "opened_postings": 1})
+        self.assertEqual({key: app.reports[-1][key] for key in ("event", "total_searches", "opened_postings")}, {"event": "stop", "total_searches": 4, "opened_postings": 1})
+        # Each report says how many pages came before its own.
+        listed = 0
+        for report in app.reports[1:]:
+            self.assertEqual(report["pages_before"], listed)
+            listed += len(report["pages"])  # type: ignore[arg-type]
 
     def test_nothing_the_assistant_adds_beside_its_answer_is_kept(self) -> None:
         words = "Service Designer OR UX Lead hybrid London careers apply"
@@ -217,6 +230,8 @@ class WebPlanTest(unittest.TestCase):
             ("undelivered", _App(planned, lose=10**9), [_search_0_177(["private words"])]),
             ("unreadable", _App(planned), [unknown]),
             ("partly readable", _App(planned), [_search_0_177(["one"]), unknown]),
+            ("beside a failure", _App(planned), [_action({"type": "other"}), _recorded("results")]),
+            ("not known to the app", _App(planned, words_known=False), [_action({"type": "other"})]),
             ("nothing planned", _App({"state": "skipped", "reason": "no_roles"}), [_search_0_177(["private words"])]),
         ):
             for status, summary in (("succeeded", "The search finished."), ("waiting_for_user", "The search stopped before it was finished.")):
@@ -279,14 +294,16 @@ class WebPlanTest(unittest.TestCase):
             missing = CodexAdapter("https://jobs.example", codex_bin=str(self.root / "absent"), timeout_seconds=5, source_env={"PATH": os.environ["PATH"]})
             result = missing.run(_claim(["public"]), _App(used_up))
             self.assertEqual((result.status, result.result["stopped"]), ("succeeded", limit))
-            self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App(used_up)).summary, "Done")
+            self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App({**used_up, "watchlist_waits": True})).summary, "Done")
+            self.assertEqual(missing.run(_claim(["public", "watchlist"]), _App({**used_up, "watchlist_waits": False})).summary, result.summary)
 
     def test_a_plan_an_earlier_attempt_finished_starts_no_assistant_unless_the_watchlist_needs_one(self) -> None:
         done = {"state": "planned", "searches": 4, "searches_left": 8, "stop": "plan_finished"}
         missing = CodexAdapter("https://jobs.example", codex_bin=str(self.root / "absent"), timeout_seconds=5, source_env={"PATH": os.environ["PATH"]})
         result = missing.run(_claim(["public"]), _App(done))
         self.assertEqual((result.status, result.result), ("succeeded", {}))
-        self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App(done)).summary, "Done")
+        self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App({**done, "watchlist_waits": True})).summary, "Done")
+        self.assertEqual(missing.run(_claim(["public", "watchlist"]), _App({**done, "watchlist_waits": False})).summary, result.summary)
 
     def test_opening_pages_does_not_use_up_searches(self) -> None:
         app = _App({"state": "planned", "searches": 1, "searches_left": 1})
@@ -316,7 +333,8 @@ class WebPlanTest(unittest.TestCase):
         missing = CodexAdapter("https://jobs.example", codex_bin=str(self.root / "absent"), timeout_seconds=5, source_env={"PATH": os.environ["PATH"]})
         result = missing.run(_claim(["public"]), _App(skipped))
         self.assertEqual((result.status, result.summary), ("succeeded", skipped["message"]))
-        self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App(skipped)).summary, "Done")
+        self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App({**skipped, "watchlist_waits": True})).summary, "Done")
+        self.assertEqual(missing.run(_claim(["public", "watchlist"]), _App({**skipped, "watchlist_waits": False})).summary, result.summary)
 
     def test_an_app_from_before_plans_is_searched_as_before(self) -> None:
         app = _App({"state": "unsupported"})

@@ -64,7 +64,7 @@ import {
 } from "@/lib/notifications";
 import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
-import { closeWebSearchReport, finishWebSearchForTask, webSearchAnswer, type WebSearchUpdate } from "@/lib/web-search-store";
+import { closeWebSearchReport, finishWebSearchForTask, webSearchAnswer, type WebSearchEnd } from "@/lib/web-search-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -933,7 +933,7 @@ export function isPartialSearchResult(result: AgentTaskResult | null | undefined
   return result.status === "partial" || [result.linkedin_coverage, result.web_search_coverage].some((coverage) => jsonRecord(coverage).complete === false);
 }
 
-export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, result: AgentTaskResult, now = new Date(), tx?: AgentTaskTransaction, webSearch?: WebSearchUpdate) {
+export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, result: AgentTaskResult, now = new Date(), tx?: AgentTaskTransaction, webSearch?: WebSearchEnd) {
   return inTransaction(tx, async (store) => {
     const grantHash = sha256OpaqueToken(grant.claimToken);
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
@@ -1217,7 +1217,7 @@ async function linkedinFailureRecovery(
   };
 }
 
-export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error: string, options: { retryable?: boolean; availableAt?: Date; now?: Date; checkpoint?: AgentTaskCheckpoint; webSearch?: WebSearchUpdate } = {}, tx?: AgentTaskTransaction) {
+export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error: string, options: { retryable?: boolean; availableAt?: Date; now?: Date; checkpoint?: AgentTaskCheckpoint; webSearch?: WebSearchEnd } = {}, tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const now = options.now ?? new Date();
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
@@ -1293,7 +1293,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
   });
 }
 
-export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant, checkpoint: AgentTaskCheckpoint, nowOverride?: Date, tx?: AgentTaskTransaction, options: { pauseWorker?: WorkerPauseReason; webSearch?: WebSearchUpdate } = {}) {
+export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant, checkpoint: AgentTaskCheckpoint, nowOverride?: Date, tx?: AgentTaskTransaction, options: { pauseWorker?: WorkerPauseReason; webSearch?: WebSearchEnd } = {}) {
   return inTransaction(tx, async (store) => {
     if (options.pauseWorker) await lockWorkerPauseState(store, grant.workerId);
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, nowOverride ?? new Date())).limit(1).for("update");
