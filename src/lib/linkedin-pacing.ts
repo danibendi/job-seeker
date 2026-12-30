@@ -428,9 +428,11 @@ export function nextLinkedinReadTime(settings: LinkedinPacingSettings, input: Pa
   };
   const later = (from: string) => {
     const next = allowedAfter(from);
-    // The gap can still reach into the morning after a late sitting, or past
-    // that day's hours: then the planned day after it.
-    return inWindow(next, gapEnd) ?? inWindow(allowedAfter(next), Number.NEGATIVE_INFINITY) as Date;
+    // The gap, or a profile still being saved, can reach into the morning after
+    // a late sitting, or past that day's hours: then the planned day after it.
+    // Both end within a day (the gap is at most 12 hours), so that day's hours
+    // are always free of them.
+    return inWindow(next, earliest) ?? inWindow(allowedAfter(next), earliest) as Date;
   };
   // Nothing more this month once its spending ceiling is reached: the next reading is in the new month.
   if (monthSpent(settings, input)) {

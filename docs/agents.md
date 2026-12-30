@@ -225,9 +225,9 @@ A clear ending requires an answered final look, the same account and session, no
 - an ordinary month (30 readings of about 17 pages) uses 0.3–1.0 GB, about $2–6;
 - the first month (about 34 readings and 690 pages) uses 0.4–1.3 GB, about $2–8; with a 30-day first pass (about 250 roles to catch up on, 39 readings and 890 pages) it would be 0.45–1.7 GB, about $3–10;
 - a month read at the daily ceilings every single day (1,800 pages, 30 hours) costs about $6–18;
-- if every page were as heavy as the heaviest page measured and nothing were reused, that same month would cost about $83.
+- if every page were as heavy as the heaviest page measured (7.2 MB) and nothing were reused, that same month would cost about $67.
 
-Browser time is under $1 of each. Each reading's real megabytes and cost are recorded with it (above), so the first week of half-size readings replaces the assumption with measured numbers.
+Browser time is under $1 in each of the first two examples, and about $1.80 in the month at the daily ceilings (30 hours); the rest is traffic. Each reading's real megabytes and cost are recorded with it (above), so the first week of half-size readings replaces the assumption with measured numbers.
 
 *What limits spending.*
 
@@ -239,8 +239,8 @@ Nothing is blocked to save money: leaving out images or media would make the rea
 
 **Switching it on.** Follow this order, also on an installation whose LinkedIn account is already connected. The point of it is that no LinkedIn page, and no sign-in, is ever opened by a worker or an app from before this change.
 
-1. Pause LinkedIn: take `linkedin` out of the search sources (**Operator → Setup**).
-2. Stop every worker that runs searches. A reading that is running ends with its worker; a search that is waiting stays queued. Until step 4 a worker has neither a browser key (`BROWSER_USE_API_KEY`) nor `COMPASS_LINKEDIN_CDP_URL` set: either one makes a worker take sign-in tasks, and an earlier worker would open the sign-in from the wrong connection.
+1. Stop every worker that runs searches. A reading that is running ends with its worker; a search that is waiting stays queued. Until step 4 a worker has neither a browser key (`BROWSER_USE_API_KEY`) nor `COMPASS_LINKEDIN_CDP_URL` set: either one makes a worker take sign-in tasks, and an earlier worker would open the sign-in from the wrong connection.
+2. Pause LinkedIn: take `linkedin` out of the search sources (**Operator → Setup**). The workers stop first because an app from before this change does not look at the sources again when a worker takes a search: a search queued while LinkedIn was still a source would keep it, and a running earlier worker could read LinkedIn for it.
 3. Update the app and migrate it, with any ceilings you want lower and the month's budget you want. From here on a search that was queued or is tried again reads no LinkedIn while it is out of the sources, and a sign-in made before this change counts as signed out.
 4. Update the worker. Set `BROWSER_USE_API_KEY`, `COMPASS_LINKEDIN_PROFILE_ID` and `COMPASS_LINKEDIN_PROXY_COUNTRY` on the worker that runs searches, and run `--check-connection` there; go on only when `homeConnection` and `countryMatches` are both `true`.
 5. Check the worker's task kinds, then start it. A worker that sets an explicit list (`COMPASS_CODEX_TASK_KINDS` or `COMPASS_HERMES_TASK_KINDS`; `worker.taskKinds` in the reference stack) takes the sign-in task when the list contains `search`: with a LinkedIn browser configured, the worker then adds `linkedin_signin` itself. A list without `search` never receives the sign-in, and **Connect LinkedIn** would wait until its window closes. Do not add `linkedin_signin` to a list before step 4.

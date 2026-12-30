@@ -451,6 +451,15 @@ describe("when the next planned reading starts", () => {
     expect(helsinki(nextLinkedinReadTime(shortDay, late, draws(0)))).toBe("12/12/2026, 06:00");
   });
 
+  it("plans the next day's reading after a profile that is still being saved", () => {
+    // Waking hours of 00:00 to 01:00 UTC. A sign-in just before midnight is
+    // still saving its profile until 00:01:30: the first moment it allows.
+    const midnight = { ...settings, windowStartMinute: 0, windowEndMinute: 60 };
+    const saving = input("2026-12-10T23:59:40Z", { timeZone: "UTC", profileSaveUntil: at("2026-12-11T00:01:30Z") });
+    expect(nextLinkedinReadTime(midnight, saving, draws(0)).toISOString()).toBe("2026-12-11T00:01:30.000Z");
+    expect(nextLinkedinReadTime(midnight, saving, draws(0.999_999_9)).getTime()).toBeLessThanOrEqual(at("2026-12-11T00:30:00Z").getTime());
+  });
+
   it("waits for a rest to end before the next reading", () => {
     // The rest ends at 16:00 local on the 13th.
     const resting = input("2026-12-10T09:00:00Z", { restUntil: at("2026-12-13T14:00:00Z"), restCause: "check", today: [sitting("2026-12-10T07:00:00Z", 5, { stopReason: "authentication_required" })] });

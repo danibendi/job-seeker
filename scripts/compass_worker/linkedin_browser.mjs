@@ -863,14 +863,22 @@ async function clearForSignIn() {
  * page or a check, has stopped answering or no longer shows whose session it
  * is, at most the event that was already on its way is sent and none after it.
  * In a sign-in session a press is never left without its release.
+ *
+ * `onTarget`, given for a press, judges once more what is under the pointer
+ * after that look, the last wait before the event: the page can move while it
+ * is looked at. When the intended control is no longer there, nothing is sent
+ * and the answer is false.
  */
-async function mouse(type, point, extra = {}) {
+async function mouse(type, point, extra = {}, onTarget = null) {
   guard();
   if (reading) await clearToAct();
   else if (type !== 'mouseReleased') await clearForSignIn();
   guard();
+  if (onTarget && !(await onTarget(point))) return false;
+  guard();
   await cdp('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'none', buttons: 0,
     pointerType: 'mouse', ...extra });
+  return true;
 }
 
 /** Moves the pointer along a curved path in uneven steps, like a hand on a mouse. */
@@ -894,12 +902,14 @@ async function movePointer(to) {
  * otherwise nothing is pressed. The reader only ever clicks three things: the
  * account button, a job's title in the result list and "show more" in a job
  * description. It must never land on anything else, such as Apply or Save.
+ * The look before the press can take a while, so the control is judged again
+ * after it, just before the press is sent (see `mouse`).
  */
 async function clickAt(point, onTarget) {
   await movePointer(point);
   await pause(thinkDelay(rng) * 0.45);
   if (!(await onTarget(pointer))) return false;
-  await mouse('mousePressed', pointer, { button: 'left', buttons: 1, clickCount: 1 });
+  if (!(await mouse('mousePressed', pointer, { button: 'left', buttons: 1, clickCount: 1 }, onTarget))) return false;
   await pause(clickHold(rng));
   await mouse('mouseReleased', pointer, { button: 'left', buttons: 0, clickCount: 1 });
   pace.clicks += 1;

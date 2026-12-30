@@ -987,6 +987,35 @@ if (wanted('account')) {
     menuOpened(browser, 1, 'menu_opened_again_on_the_same_page');
     if (browser.loads !== 1) fail('job_from_the_list_loaded_a_page', browser.loads);
   });
+  // The title moves away while the reader takes its look before the press: the
+  // control is judged again after that look, and no press is sent. The job is
+  // then opened by its address instead, as for any title that cannot be pressed.
+  {
+    // The first judgement finds the title under the pointer. The look that
+    // follows it is where the page moves: from then on the title is elsewhere.
+    let titleChecks = 0, judged = false, moved = false;
+    await withReader({ env: VIRTUAL, site: LISTED, before: message => {
+      const expression = message.method === 'Runtime.evaluate' ? message.params.expression : '';
+      if (judged && expression.includes('signInCheck') && !expression.includes('needsAccountMenu')) moved = true;
+      if (!expression.includes("top.closest('a') === link")) return undefined;
+      titleChecks += 1;
+      judged = true;
+      return moved ? { result: { result: { value: false } } } : undefined;
+    } }, async ({ browser, command }) => {
+      wholeList(await command({ op: 'search', url: SEARCH }), 'list_before_a_moving_title_not_read');
+      const from = browser.requests.length;
+      const job = await command({ op: 'details', jobId: JOB_ID });
+      const presses = browser.requests.slice(from).filter(item => item.type === 'mousePressed').length;
+      if (!moved) fail('title_never_moved', { titleChecks });
+      if (presses !== 0) fail('pressed_after_the_title_moved', { presses, titleChecks });
+      if (titleChecks < 2) fail('title_not_judged_again_after_the_look', { titleChecks });
+      if (job.fromList !== 'none' || job.via !== 'page' || job.auth?.authenticated !== true) {
+        fail('moved_title_job_not_read_by_address', { from: job.fromList, via: job.via, auth: job.auth });
+      }
+      if (browser.loads !== 2) fail('moved_title_pages_wrong', browser.loads);
+    });
+  }
+
   // The cookie and the account change under that one page: no job is opened
   // from it, and nothing is read as the earlier account or as the new one.
   await withReader({ env: VIRTUAL, site: LISTED }, async ({ browser, command }) => {
