@@ -278,10 +278,20 @@ class _EventLog:
         """Read one finished web call: a search, a page opened, or neither.
 
         Seen in Codex 0.171.0 and 0.177.3. One call can hold several searches,
-        each counted. A call that failed says only ``other``.
+        each counted, and open several pages. ``action`` names the first thing
+        a call did; ``results`` lists every page it opened, with an address
+        only when the page loaded. ``other`` is a page opened from an earlier
+        result, or a call that brought nothing back.
         """
         action = item.get("action")
         kind = action.get("type") if isinstance(action, dict) else None
+        results = item.get("results")
+        views = [
+            result.get("url") for result in results
+            if isinstance(result, dict) and re.fullmatch(r"turn\d+view\d+", str(result.get("ref_id")))
+        ] if isinstance(results, list) else []
+        for url in views:
+            self._page(url)
         if kind == "search":
             queries = action.get("queries")
             if not isinstance(queries, list):
@@ -294,13 +304,17 @@ class _EventLog:
             else:
                 self.unknown_web_calls += 1
         elif kind == "open_page":
-            url = action.get("url")
-            if isinstance(url, str) and url.strip():
-                self.pages.append(url[:_MAX_PAGE_CHARS])
+            if not views:
+                self._page(action.get("url"))
         elif kind == "other":
-            self.failed_web_calls += 1
+            if not views:
+                self.failed_web_calls += 1
         elif kind != "find_in_page":
             self.unknown_web_calls += 1
+
+    def _page(self, url: Any) -> None:
+        if isinstance(url, str) and url.strip() and url[:_MAX_PAGE_CHARS] not in self.pages:
+            self.pages.append(url[:_MAX_PAGE_CHARS])
 
     @property
     def web_unreadable(self) -> bool:

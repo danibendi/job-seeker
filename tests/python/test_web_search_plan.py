@@ -86,6 +86,28 @@ class WebEventTest(unittest.TestCase):
         log = self._log(_action({"type": "other"}), _action({"type": "find_in_page", "url": "https://a.example", "pattern": "x"}))
         self.assertEqual((log.searches, log.pages, log.failed_web_calls, log.web_unreadable), ([], [], 1, False))
 
+    def test_pages_are_read_from_the_results_of_a_call(self) -> None:
+        def call(action: dict[str, object], *results: tuple[str, str | None]) -> dict[str, object]:
+            event = _action(action)
+            event["item"]["results"] = [{"type": "text_result", "ref_id": ref, "title": "x", **({"url": url} if url else {})} for ref, url in results]  # type: ignore[index]
+            return event
+
+        first, second, third = (f"https://careers.northstar-loom.example/{number}" for number in range(3))
+        log = self._log(
+            # A search's own results are not pages it opened.
+            call({"type": "search", "query": "one"}, ("turn0search0", first), ("turn0search1", second)),
+            # One call can open several; one that did not load has no address.
+            call({"type": "open_page", "url": first}, ("turn1view0", first), ("turn1view1", second), ("turn1view2", None)),
+            # Opened by its place in an earlier result, or looked through again.
+            call({"type": "other"}, ("turn2view0", third)),
+            call({"type": "find_in_page", "pattern": "Apply"}, ("turn3view0", third)),
+            call({"type": "open_page", "url": "https://gone.example/1"}, ("turn4view0", None)),
+            call({"type": "other"}, ("turn5view0", None)),
+        )
+        self.assertEqual(log.searches, ["one"])
+        self.assertEqual(log.pages, [first, second, third])
+        self.assertEqual((log.failed_web_calls, log.web_unreadable), (0, False))
+
     def test_a_version_that_does_not_say_what_it_searched_for_is_noticed(self) -> None:
         recorded = {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": "record_web_search", "status": "completed"}}
         page = _action({"type": "open_page", "url": "https://a.example"})
