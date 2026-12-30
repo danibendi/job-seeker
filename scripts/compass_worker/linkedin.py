@@ -1468,7 +1468,11 @@ class SearchRoutingAdapter:
         ):
             skip_web_search = getattr(self.hermes, "skip_web_search", None)
             if skip_web_search is not None:
-                skip_web_search(staged_claim, control)
+                skip_web_search(
+                    staged_claim, control,
+                    "time_limit" if remaining["maxDurationSeconds"] < self._MIN_PUBLIC_SECONDS
+                    else "search_limit" if remaining["maxPages"] < 1 else "posting_limit",
+                )
             return AdapterResult(
                 # A sign-out alone is the owner's to fix in Settings; it does not hold the search.
                 status="succeeded" if signed_out or not partial else collection.status,

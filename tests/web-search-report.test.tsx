@@ -1,0 +1,96 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { WebSearchReportBody } from "../src/components/web-search-report";
+import { NO_EVALUATIONS, missedWhen, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
+import type { WebSearchPairState, WebSearchReport } from "../src/lib/web-search-report";
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+const now = new Date("2026-11-29T15:00:00Z");
+const task = (overrides: Partial<SearchRowTask> = {}): SearchRowTask => ({
+  id: "11111111-1111-4111-8111-111111111111", status: "succeeded", createdAt: new Date("2026-11-29T09:00:00Z"), leaseExpiresAt: null, result: {}, ...overrides,
+});
+const PAIRS = [["Design Ops Lead", "office"], ["Service Designer", "office"], ["Design Ops Lead", "remote"], ["Service Designer", "remote"]] as const;
+const report = (states: WebSearchPairState[], overrides: Partial<WebSearchReport> = {}): WebSearchReport => ({
+  version: 1, skipped: null, limit: 12, searches: states.filter((state) => state !== "untried").length, reason: null, known: true, previousRunAt: null,
+  pairs: states.map((state, index) => ({ role: PAIRS[index % 4][0], city: "London", countryCode: "GB", mode: PAIRS[index % 4][1], workModes: PAIRS[index % 4][1] === "office" ? ["hybrid"] : [], state, missed: false })),
+  vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: { location: 3, closed: 1, unverified: 1 } }, ...overrides,
+});
+const all: WebSearchPairState[] = ["checked", "checked", "checked", "checked"];
+const half: WebSearchPairState[] = ["checked", "checked", "untried", "untried"];
+/** The label and the lines under it, as the row shows them. */
+const row = (web: WebSearchReport, overrides: Partial<SearchRowTask> = {}, evaluations = NO_EVALUATIONS) => {
+  const outcome = searchOutcome(task(overrides), evaluations, null, now, null, web);
+  return [outcome.kind, outcome.label, ...outcome.notes];
+};
+const partial = { result: { web_search_coverage: { complete: false } } };
+
+describe("a search row with a web search report", () => {
+  it("counts the searches done and says what they found, or what cut them short", () => {
+    expect(row(report(all))).toEqual(["done", "Done · 4 of 4 web searches", "1 new web match"]);
+    expect(row(report(all, { vacancies: { ...report(all).vacancies, new: 0 } }))).toEqual(["done", "Done · 4 of 4 web searches", "No matches in this sample"]);
+    expect(row(report(half, { reason: "time_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "Time limit reached"]);
+    expect(row(report(["checked", "checked", "checked", "blocked"], { reason: "blocked" }), partial)).toEqual(["partly", "Partly done · 3 of 4 web searches", "1 search blocked"]);
+    expect(row(report(half, { reason: "search_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "12-search limit reached"]);
+    // Each live search is one page of the operator's page limit, so a lower one stops it first.
+    expect(row(report(half, { reason: "search_limit", limit: 2 }), partial)[2]).toBe("Page limit reached");
+  });
+
+  it("keeps what LinkedIn adds, and says when only the end was cut", () => {
+    expect(row(report(all), {}, { total: 14, active: 8, succeeded: 6 })).toEqual(["checking", "Checking roles · 6 of 14", "4 of 4 web searches done", "1 new web match"]);
+    expect(row(report(all), {}, { total: 14, active: 0, succeeded: 12 })).toEqual(["done", "Done · 4 of 4 web searches", "1 new web match", "12 of 14 roles checked"]);
+    expect(row(report(all), { result: { status: "partial", linkedin_continuation: { resume: true } } })).toEqual(["partly", "Partly done · 4 of 4 web searches", "1 new web match", "LinkedIn continues next search"]);
+    expect(row(report(all), { result: { status: "partial", stopped: "time_limit" } })).toEqual(["partly", "Partly done · 4 of 4 web searches", "Time limit reached", "1 new web match"]);
+  });
+
+  it("explains a search that failed, was cancelled or had nothing to search for", () => {
+    expect(row(report(half, { reason: "stopped_early" }), { status: "failed", result: null })).toEqual(["failed", "Didn’t finish · 2 of 4 web searches", "1 new web match"]);
+    expect(row(report(half, { known: false }), { status: "failed", result: null })).toEqual(["failed", "Didn’t finish", "Web search progress unknown"]);
+    expect(row(report(half, { reason: "stopped_early" }), { status: "cancelled", result: null })).toEqual(["cancelled", "Cancelled · 2 of 4 web searches", "1 new web match"]);
+    const skipped = report([], { skipped: "no_roles" });
+    expect(row(skipped)).toEqual(["skipped", "Web search skipped", "No target roles set"]);
+    expect(row(skipped, { result: { watchlist_coverage: { due: 1 } } })).toEqual(["done", "Done", "Web search skipped: no target roles set"]);
+    // A queued retry has not ended, whatever its earlier attempt reported.
+    expect(row(report(half), { status: "queued", result: null })).toEqual(["waiting", "Waiting"]);
+  });
+});
+
+describe("the report", () => {
+  const text = (web: WebSearchReport, when = "yesterday") => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+
+  it("lists each pair under what happened to it, then every vacancy once", () => {
+    const html = text(report(half, { reason: "time_limit" }));
+    expect(html).toContain("|Checked|Design Ops Lead|London · Hybrid|Service Designer|London · Hybrid|Not tried · first next time|Design Ops Lead|London · Remote|");
+    expect(html).toContain("|9 distinct vacancies · 7 opened|New matches|1|Already known|3|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
+  });
+
+  it("shows zero new matches but no other empty line, and what went first after a gap", () => {
+    const web = report(all, { vacancies: { distinct: 1, opened: 0, new: 0, known: 0, skipped: { role: 1 } } });
+    web.pairs[2].missed = true;
+    const html = text(web);
+    expect(html).toContain("|Checked first · missed yesterday|Design Ops Lead|London · Remote|Checked next|");
+    expect(html).toContain("|1 distinct vacancy · 0 opened|New matches|0|Different kind of role|1|Orbit");
+  });
+
+  it("says how many live searches ran when that is not one for each pair", () => {
+    expect(text(report(all))).not.toContain("live search");
+    expect(text(report(all, { searches: 5 }))).toContain("|5 live searches ran.|");
+    const over = text(report(half, { searches: 14, reason: "search_limit" }));
+    expect(over).toContain("|14 live searches ran, over the limit of 12.|");
+    // Some of them may have been for the pairs without a record.
+    expect(over).toContain("|Not finished · first next time|");
+  });
+
+  it("puts a blocked search next in line, and admits when nothing is known", () => {
+    expect(text(report(["checked", "blocked"], { reason: "blocked" }))).toContain("|Blocked|Service Designer|London · Hybrid|Orbit will retry this one first next time.|");
+    expect(text(report(half, { known: false }))).toBe("|No report was saved. We can’t tell which searches ran or how many vacancies Orbit considered.|");
+  });
+
+  it("names the day of the search before only when it was the day before", () => {
+    const at = (iso: string) => new Date(iso);
+    expect(missedWhen("2026-11-28T09:00:00Z", at("2026-11-29T09:00:00Z"), now, "Europe/London")).toBe("yesterday");
+    expect(missedWhen("2026-11-27T09:00:00Z", at("2026-11-28T09:00:00Z"), now, "Europe/London")).toBe("the day before");
+    expect(missedWhen("2026-11-29T07:00:00Z", at("2026-11-29T09:00:00Z"), now, "Europe/London")).toBe("last time");
+    expect(missedWhen(null, now, now, "Europe/London")).toBe("last time");
+  });
+});

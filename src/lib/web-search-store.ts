@@ -47,7 +47,7 @@ export const webSearchUpdateSchema = z.object({
   failed_calls: z.number().int().min(0).max(10_000).default(0),
   /** The assistant program used the web without saying what for. */
   unreadable: z.boolean().optional(),
-  stopped: z.enum(["time_limit", "search_limit"]).optional(),
+  stopped: z.enum(["time_limit", "search_limit", "posting_limit"]).optional(),
 });
 export type WebSearchUpdate = z.infer<typeof webSearchUpdateSchema>;
 

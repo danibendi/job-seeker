@@ -237,6 +237,21 @@ describe("large task context sections", () => {
     return JSON.parse(chunks.join(""));
   }
 
+  it("gives a web search plan and its rules only to a search whose worker follows one", () => {
+    const search = { kind: "search" as const, payload: { sources: ["public"] } };
+    const without = buildTaskContextInstructions(search).join("\n");
+    expect(without).not.toMatch(/record_web_search|web_search\./);
+    const planned = buildTaskContextInstructions(search, "planned").join("\n");
+    expect(planned).toMatch(/exactly one live web search for each/);
+    expect(planned).toMatch(/record_web_search/);
+    expect(buildTaskContextInstructions(search, "skipped").join("\n")).toMatch(/web_search\.skipped says why/);
+    expect(buildTaskContextInstructions({ kind: "search", payload: { sources: ["watchlist"] } }, "planned").join("\n")).not.toMatch(/record_web_search/);
+
+    const large = { ...base, cvs: [{ id: "cv-1", name: "CV", contentMd: "c".repeat(120_000) }] } as TestContext;
+    expect(sectioned(large).sections.map((section) => section.name)).not.toContain("web_search");
+    expect(sectioned({ ...large, webSearch: { searches: [], searches_left: 12 } } as TestContext).sections.map((section) => section.name)).toContain("web_search");
+  });
+
   it("lists a watchlist section only for a search that has Watchlist work", () => {
     const large = { ...base, cvs: [{ id: "cv-1", name: "CV", contentMd: "c".repeat(120_000) }] };
     expect(sectioned(large).sections.map((section) => section.name)).not.toContain("watchlist");

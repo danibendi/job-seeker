@@ -1,0 +1,191 @@
+"""The worker's side of a web search plan: what it reads from the CLI, reports and stops."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts.compass_worker import codex
+from scripts.compass_worker.client import ApiError, TaskClaim
+from scripts.compass_worker.codex import CodexAdapter, _EventLog
+from scripts.compass_worker.runner import LeaseKeeper
+
+
+class _App:
+    """The app as the adapter sees it, keeping every report it accepted."""
+
+    cancelled = False
+    reason = None
+
+    def __init__(self, start: dict[str, object] | None, lose: int = 0) -> None:
+        self.reply = start
+        self.lose = lose
+        self.reports: list[dict[str, object]] = []
+
+    def report_progress(self, **_kwargs: object) -> bool:
+        return True
+
+    def web_search(self, update: dict[str, object]) -> dict[str, object] | None:
+        if update["event"] == "start":
+            self.reports.append(update)
+            return self.reply
+        if self.lose:
+            self.lose -= 1
+            return None
+        self.reports.append(update)
+        return {"state": "planned"}
+
+    def seen(self, field: str) -> list[object]:
+        return [item for report in self.reports for item in report.get(field, [])]  # type: ignore[attr-defined]
+
+
+def _claim(sources: list[str], budgets: dict[str, int] | None = None) -> TaskClaim:
+    return TaskClaim(
+        task={"id": "task-1", "kind": "search", "executor": "codex", "attemptCount": 1,
+              "payload": {"sources": sources, "budgets": budgets or {}}},
+        claim_token="task-capability", lease_expires_at=None, heartbeat_interval_seconds=30,
+    )
+
+
+# As `codex exec --json` prints them. 0.171.0 leaves out call_id and gives other ids.
+def _search_0_171(queries: list[str]) -> dict[str, object]:
+    action = {"type": "search", "query": queries[0], "queries": queries} if len(queries) > 1 else {"type": "search", "query": queries[0]}
+    return {"type": "item.completed", "item": {"id": "exec-0a1b", "type": "web_search", "query": queries[0], "action": action, "results": []}}
+
+
+def _search_0_177(queries: list[str]) -> dict[str, object]:
+    return {"type": "item.completed", "item": {"id": "item_3", "call_id": "ws_1", "type": "web_search", "query": queries[0], "action": {"type": "search", "queries": queries}}}
+
+
+def _action(action: dict[str, object]) -> dict[str, object]:
+    return {"type": "item.completed", "item": {"id": "item_4", "type": "web_search", "query": "", "action": action}}
+
+
+class WebEventTest(unittest.TestCase):
+    def _log(self, *events: dict[str, object]) -> _EventLog:
+        log = _EventLog()
+        log.feed(b"".join(json.dumps(event).encode() + b"\n" for event in events))
+        return log
+
+    def test_every_query_of_a_finished_call_counts_in_both_supported_versions(self) -> None:
+        for shape in (_search_0_171, _search_0_177):
+            with self.subTest(shape=shape.__name__):
+                started = {"type": "item.started", "item": {"id": "x", "type": "web_search", "query": "", "action": {"type": "other"}}}
+                log = self._log(started, shape(["one"]), shape(["two", "three"]), _action({"type": "open_page", "url": "https://careers.northstar-loom.example/7"}))
+                self.assertEqual(log.searches, ["one", "two", "three"])
+                self.assertEqual(log.pages, ["https://careers.northstar-loom.example/7"])
+                self.assertEqual((log.failed_web_calls, log.web_unreadable), (0, False))
+                self.assertEqual(log.tool_calls["web_search"], 3)
+
+    def test_a_failed_call_is_no_search_and_a_find_in_page_is_nothing(self) -> None:
+        log = self._log(_action({"type": "other"}), _action({"type": "find_in_page", "url": "https://a.example", "pattern": "x"}))
+        self.assertEqual((log.searches, log.pages, log.failed_web_calls, log.web_unreadable), ([], [], 1, False))
+
+    def test_a_version_that_does_not_say_what_it_searched_for_is_noticed(self) -> None:
+        recorded = {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "compass", "tool": "record_web_search", "status": "completed"}}
+        page = _action({"type": "open_page", "url": "https://a.example"})
+        self.assertTrue(self._log(_action({"type": "lookup"}), page).web_unreadable)
+        self.assertTrue(self._log(recorded).web_unreadable)
+        self.assertFalse(self._log(_search_0_177(["one"]), _action({"type": "lookup"}), recorded).web_unreadable)
+        self.assertFalse(self._log(page).web_unreadable)
+
+
+class WebPlanTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ("_WEB_REPORT_RETRY_SECONDS", "_WEB_REPORT_PAUSE_SECONDS"):
+            patch = mock.patch.object(codex, name, 0)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _adapter(self, *events: dict[str, object], then: str = "", timeout: int = 20) -> CodexAdapter:
+        path = self.root / "stand-in-codex"
+        path.write_text(
+            "#!/usr/bin/env python3\nimport json, sys, time\nsys.stdin.read()\n"
+            + "".join(f"print({json.dumps(json.dumps(event))}, flush=True)\n" for event in events) + then + "\n"
+            + "open(sys.argv[sys.argv.index('--output-last-message') + 1], 'w').write(json.dumps({'status': 'succeeded', 'summary': 'Done', 'details': '{}', 'artifacts': [], 'checkpoint': 'null', 'retryable': False}))\n",
+            encoding="utf-8",
+        )
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        return CodexAdapter("https://jobs.example", codex_bin=str(path), timeout_seconds=timeout, source_env={"PATH": os.environ["PATH"]})
+
+    def test_the_plan_starts_with_this_searchs_limits_and_hears_everything_once(self) -> None:
+        app = _App({"state": "planned", "searches": 4, "searches_left": 12}, lose=1)
+        adapter = self._adapter(_search_0_177(["one", "two"]), _action({"type": "open_page", "url": "https://a.example/1"}), _action({"type": "other"}), _search_0_171(["three"]))
+        result = adapter.run(_claim(["public"], {"maxPages": 20, "maxDetailFetches": 30, "maxDurationSeconds": 15}), app)
+        self.assertEqual((result.status, result.summary), ("succeeded", "Done"))
+        self.assertEqual(app.reports[0], {"event": "start", "time_limit_seconds": 15, "max_searches": 20, "max_postings": 30})
+        self.assertEqual(app.seen("searches"), [{"n": 1, "query": "one"}, {"n": 2, "query": "two"}, {"n": 3, "query": "three"}])
+        self.assertEqual(app.seen("pages"), ["https://a.example/1"])
+        self.assertEqual(app.reports[-1]["failed_calls"], 1)
+        self.assertNotIn("one", json.dumps(result.result))
+
+    def test_more_searches_than_allowed_end_the_run_without_failing_it(self) -> None:
+        app = _App({"state": "planned", "searches": 4, "searches_left": 2})
+        result = self._adapter(_search_0_177(["one"]), _search_0_177(["two", "three", "four"]), then="time.sleep(60)").run(_claim(["public"]), app)
+        self.assertEqual((result.status, result.result["stopped"]), ("succeeded", "search_limit"))
+        self.assertNotIn("status", result.result)
+        self.assertEqual(len(app.seen("searches")), 4)
+        self.assertEqual(app.reports[-1]["stopped"], "search_limit")
+
+    def test_opening_pages_does_not_use_up_searches(self) -> None:
+        app = _App({"state": "planned", "searches": 1, "searches_left": 1})
+        pages = [_action({"type": "open_page", "url": f"https://a.example/{number}"}) for number in range(5)]
+        result = self._adapter(_search_0_177(["one"]), *pages).run(_claim(["public"]), app)
+        self.assertEqual((result.status, result.summary, len(app.seen("pages"))), ("succeeded", "Done", 5))
+
+    def test_the_time_limit_ends_a_planned_search_as_partly_done(self) -> None:
+        app = _App({"state": "planned", "searches": 4, "searches_left": 12})
+        result = self._adapter(_search_0_177(["one"]), then="time.sleep(60)", timeout=1).run(_claim(["public"]), app)
+        self.assertEqual((result.status, result.result["status"], result.result["stopped"]), ("succeeded", "partial", "time_limit"))
+        self.assertEqual((len(app.seen("searches")), app.reports[-1]["stopped"]), (1, "time_limit"))
+        # Without a plan the time limit fails the attempt, as before.
+        before = self._adapter(then="time.sleep(60)", timeout=1).run(_claim(["watchlist"]), _App(None))
+        self.assertEqual((before.status, before.retryable), ("failed", True))
+
+    def test_an_unsupported_version_is_reported_and_logged_without_its_searches(self) -> None:
+        app = _App({"state": "planned", "searches": 1, "searches_left": 12})
+        with self.assertLogs(codex.LOGGER, "WARNING") as logs:
+            self._adapter(_action({"type": "lookup", "words": "private words"})).run(_claim(["public"]), app)
+        self.assertIs(app.reports[-1]["unreadable"], True)
+        self.assertIn("did not report any live web search", logs.output[0])
+        self.assertNotIn("private words", "".join(logs.output))
+
+    def test_nothing_to_search_for_starts_no_assistant_unless_the_watchlist_needs_one(self) -> None:
+        skipped = {"state": "skipped", "reason": "no_roles", "message": "Web search skipped: no target roles set."}
+        missing = CodexAdapter("https://jobs.example", codex_bin=str(self.root / "absent"), timeout_seconds=5, source_env={"PATH": os.environ["PATH"]})
+        result = missing.run(_claim(["public"]), _App(skipped))
+        self.assertEqual((result.status, result.summary), ("succeeded", skipped["message"]))
+        self.assertEqual(self._adapter().run(_claim(["public", "watchlist"]), _App(skipped)).summary, "Done")
+
+    def test_an_app_from_before_plans_is_searched_as_before(self) -> None:
+        app = _App({"state": "unsupported"})
+        with self.assertLogs(codex.LOGGER, "WARNING"):
+            result = self._adapter(_search_0_177(["one"])).run(_claim(["public"]), app)
+        self.assertEqual((result.summary, len(app.reports)), ("Done", 1))
+
+    def test_a_plan_that_cannot_be_made_is_retried_later_and_starts_no_assistant(self) -> None:
+        result = self._adapter(then="raise SystemExit('must not run')").run(_claim(["public"]), _App(None))
+        self.assertEqual((result.status, result.retryable), ("failed", True))
+
+
+class WebReportLeaseTest(unittest.TestCase):
+    def test_only_lost_authority_ends_the_attempt(self) -> None:
+        for status, reply, cancelled in ((404, {"state": "unsupported"}, False), (400, None, False), (503, None, False), (403, None, True), (409, None, True)):
+            with self.subTest(status=status):
+                client = mock.Mock()
+                client.web_search.side_effect = ApiError("refused", status=status)
+                keeper = LeaseKeeper(client, TaskClaim(task={"id": "task-1"}, claim_token="token", lease_expires_at="2999-01-01T00:00:00+00:00", heartbeat_interval_seconds=30))
+                self.assertEqual(keeper.web_search({"event": "progress"}), reply)
+                self.assertIs(keeper.cancelled, cancelled)
+
+
+if __name__ == "__main__":
+    unittest.main()

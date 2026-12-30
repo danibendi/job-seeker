@@ -81,7 +81,8 @@ export function webSearchGapLabel(report: WebSearchReport): string | null {
   const count = (state: WebSearchPairState) => report.pairs.filter((pair) => pair.state === state).length;
   switch (report.reason) {
     case "time_limit": return "Time limit reached";
-    case "search_limit": return `${report.limit}-search limit reached`;
+    // A lower limit than the usual one comes from the page limit an operator set.
+    case "search_limit": return report.limit < WEB_SEARCH_LIMIT ? "Page limit reached" : `${report.limit}-search limit reached`;
     case "vacancy_limit": return "Vacancy limit reached";
     case "posting_limit": return "Posting limit reached";
     case "blocked": return `${plural(count("blocked"), "search", "searches")} blocked`;

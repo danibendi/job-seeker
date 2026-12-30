@@ -726,6 +726,18 @@ class CodexAdapter:
             process.wait(timeout=5)
 
     @staticmethod
+    def _drain(stream: Any, events: _EventLog) -> None:
+        """Read what a stopped CLI had already written, within one bounded buffer."""
+        for _ in range(64):
+            try:
+                chunk = os.read(stream.fileno(), 65_536)
+            except BlockingIOError:
+                return
+            if not chunk:
+                return
+            events.feed(chunk)
+
+    @staticmethod
     def _parse_result(path: Path) -> AdapterResult:
         try:
             with path.open("rb") as handle:
@@ -886,11 +898,11 @@ class CodexAdapter:
                 time.sleep(_WEB_REPORT_RETRY_SECONDS)
         return {"state": "unavailable"}
 
-    def skip_web_search(self, claim: TaskClaim, control: TaskControl) -> None:
-        """Record a web part that never began because the time ran out before it."""
+    def skip_web_search(self, claim: TaskClaim, control: TaskControl, limit: str) -> None:
+        """Record a web part that never began because a limit was used up before it."""
         reply = self._start_web_plan(claim, control, 0)
         if reply and reply.get("state") == "planned":
-            control.web_search({"event": "stop", "stopped": "time_limit"})  # type: ignore[attr-defined]
+            control.web_search({"event": "stop", "stopped": limit})  # type: ignore[attr-defined]
 
     def _check_web_reporting(self, events: _EventLog) -> None:
         if events.web_unreadable:
@@ -1066,8 +1078,9 @@ class CodexAdapter:
                             else limit or "output_limit"
                         )
                         if plan is not None and limit is not None and not control.cancelled:
-                            # The CLI is ended first, so nothing it still does goes unreported.
+                            # The CLI is ended first and its last output read, so nothing it did goes unreported.
                             self._terminate_group(process)
+                            self._drain(process.stdout, events)
                             return self._finish(self._stopped_at_limit(limit, plan), claim.task, events, started, category)
                         if plan is not None:
                             plan.finish()

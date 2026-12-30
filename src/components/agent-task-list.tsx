@@ -45,7 +45,7 @@ function coverageSummary(task: AgentTaskRecord) {
 }
 
 const WEB_GAP_NAMES: Record<WebSearchGapReason, string> = {
-  time_limit: "time limit reached", search_limit: "search limit reached", vacancy_limit: "vacancy limit reached", posting_limit: "posting limit reached",
+  time_limit: "time limit reached", search_limit: "search or page limit reached", vacancy_limit: "vacancy limit reached", posting_limit: "posting limit reached",
   blocked: "some were blocked", unconfirmed: "some could not be confirmed", unreported: "none could be confirmed", stopped_early: "the assistant stopped early",
 };
 

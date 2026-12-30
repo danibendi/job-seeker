@@ -1171,9 +1171,15 @@ class SignedOutSearchTest(unittest.TestCase):
     def test_no_public_budget_left_still_finishes_a_signed_out_search(self):
         claim = self.search_claim(["linkedin", "public"])
         claim.task["payload"]["budgets"] = {"maxPages": 1, "maxDetailFetches": 1, "maxDurationSeconds": 50}
-        result = self.routing(object()).run(claim, self.ProgressControl())
+        assistant = MagicMock(spec=["skip_web_search"])
+        result = self.routing(assistant).run(claim, self.ProgressControl())
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(result.result["public_web"]["reason"], "insufficient_remaining_budget")
+        # The app hears which limit left its planned web searches undone.
+        staged, _control, limit = assistant.skip_web_search.call_args.args
+        self.assertEqual((staged.task["payload"]["sources"], limit), (["public"], "time_limit"))
+        # An assistant that follows no plan has nothing to record.
+        self.assertEqual(self.routing(object()).run(claim, self.ProgressControl()).status, "succeeded")
 
     def test_a_paused_assistant_keeps_its_pause_after_a_successful_linkedin_read(self):
         from scripts.compass_worker.runner import AdapterResult
