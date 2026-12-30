@@ -29,6 +29,10 @@ python3 examples/reference-stack/render.py \
 The renderer never prints secret contents. Dry-run is the default and does not
 read secret files. The native job is generated disabled.
 
+With `linkedin.enabled`, a worker whose `taskKinds` include `search` also claims
+the owner's LinkedIn sign-in (`linkedin_signin`), so **Connect LinkedIn** in the
+app is picked up. The clock adds that kind itself; it need not be listed.
+
 The generated clock performs one scheduler tick and drains runnable work until
 the queue is empty or the configured claim deadline is reached. It reads only
 owner-only files and exits before Hermes starts when the queue is empty. Install

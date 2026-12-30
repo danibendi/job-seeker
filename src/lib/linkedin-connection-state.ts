@@ -58,9 +58,22 @@ export function normalizedAccountName(value: string) {
   return name.length >= 1 && name.length <= 200 ? name : null;
 }
 
+/**
+ * The connection a sign-in was made on, as its worker reports it: the
+ * two-letter country of the home-type connection the browser provider
+ * confirmed, or `local` for a browser on the operator's own computer, which
+ * the operator declared to be on the user's home connection.
+ */
+export function normalizedSigninConnection(value: unknown) {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return /^[a-z]{2}$/.test(text) || text === "local" ? text : null;
+}
+
 export type LinkedinConnectionRow = {
   status: string;
   accountName: string | null;
+  /** The connection the sign-in was made on (a country, or `local`); missing on a connection from before readings were paced. */
+  signinConnection?: string | null;
   signedOutAt: Date | null;
   signinTaskId: string | null;
   signinLiveUrl: string | null;
@@ -70,15 +83,39 @@ export type LinkedinConnectionRow = {
   signinEndedAt: Date | null;
 };
 
-export type SigninTaskRef = { id: string; status: string; leaseExpiresAt: Date | null };
+/**
+ * The sign-in's task. `accountUnconfirmed`: its worker saw LinkedIn signed in
+ * but could not read which account while the live view was open, and said so
+ * (the task's checkpoint, `linkedin_signin_page`). `signInPageNotShown`: a
+ * sign-in that had to be seen failed because LinkedIn showed another page
+ * than its sign-in page once the worker had removed its session; signing in
+ * again would meet the same page, so the card points to the operator.
+ */
+export type SigninTaskRef = { id: string; status: string; leaseExpiresAt: Date | null; accountUnconfirmed?: boolean; signInPageNotShown?: boolean };
 
+/** What a sign-in task's worker last reported about the page, from its checkpoint. */
+export const SIGNIN_ACCOUNT_UNCONFIRMED = "signed_in_unconfirmed";
+export function signinAccountUnconfirmed(checkpoint: unknown) {
+  return Boolean(checkpoint && typeof checkpoint === "object" && (checkpoint as Record<string, unknown>).linkedin_signin_page === SIGNIN_ACCOUNT_UNCONFIRMED);
+}
+export const SIGNIN_PAGE_NOT_SHOWN = "sign_in_page_not_shown";
+export function signinPageNotShown(checkpoint: unknown) {
+  return Boolean(checkpoint && typeof checkpoint === "object" && (checkpoint as Record<string, unknown>).linkedin_signin_page === SIGNIN_PAGE_NOT_SHOWN);
+}
+
+/**
+ * `settling` on a failed sign-in: its worker has said the sign-in failed and
+ * is still writing why (its task is running with a live lease). The card
+ * waits for that reason, checking again, instead of offering a retry that
+ * may be the wrong advice.
+ */
 export type LinkedinCardState =
-  | { kind: "not_connected"; attemptFailed: boolean }
+  | { kind: "not_connected"; attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean; settling?: boolean }
   | { kind: "opening"; taskId: string }
-  | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date }
+  | { kind: "ready"; taskId: string; liveUrl: string; expiresAt: Date; accountUnconfirmed?: boolean }
   | { kind: "connected"; accountName: string; lastReadAt: Date | null }
-  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean }
-  | { kind: "window_closed"; closedAt: Date; settling?: boolean };
+  | { kind: "signed_out"; signedOutAt: Date | null; attemptFailed: boolean; stoppedAfterOpening?: boolean; signInPageNotShown?: boolean; settling?: boolean }
+  | { kind: "window_closed"; closedAt: Date; settling?: boolean; accountUnconfirmed?: boolean };
 
 /** True while the sign-in session's task can still produce or use a link. */
 export function signinSessionActive(row: LinkedinConnectionRow | null, task: SigninTaskRef | null) {
@@ -97,25 +134,68 @@ export function visibleSigninLink(row: LinkedinConnectionRow | null, task: Signi
   return isAllowedSigninLink(row.signinLiveUrl) ? { taskId: task.id, liveUrl: row.signinLiveUrl, expiresAt: row.signinExpiresAt } : null;
 }
 
+/**
+ * Whether the owner's connection may be read: connected, with the account
+ * name, by a sign-in whose worker said which home connection it used.
+ */
+export function linkedinReadable(row: Pick<LinkedinConnectionRow, "status" | "accountName" | "signinConnection"> | null) {
+  return row?.status === "connected" && Boolean(row.accountName) && Boolean(row.signinConnection);
+}
+
+/**
+ * A connection that needs the owner to sign in again: LinkedIn signed her out,
+ * or the sign-in was made before readings were paced, so nothing says which
+ * connection it used. Both are shown and treated as signed out.
+ */
+export function linkedinSignedOut(row: Pick<LinkedinConnectionRow, "status" | "accountName" | "signinConnection"> | null) {
+  return row?.status === "signed_out" || (row?.status === "connected" && !linkedinReadable(row));
+}
+
+export type LinkedinSigninMode = "connect" | "switch" | "fresh";
+
+/**
+ * What a sign-in session does about an account its browser already holds when
+ * it opens. `switch`: the owner is connected and wants another account, so the
+ * session waits for a different account or a new sign-in. `fresh`: a
+ * connection existed and is not read now (LinkedIn signed her out, asked for a
+ * check or showed another account, or the sign-in is from before readings
+ * were paced). Only a sign-in the worker sees happen in that session connects,
+ * so its worker first makes sure the browser holds no LinkedIn session; a
+ * session that survived in the browser never reconnects by itself. `connect`:
+ * there has never been a connection.
+ */
+export function linkedinSigninMode(row: Pick<LinkedinConnectionRow, "status" | "accountName" | "signinConnection"> | null): LinkedinSigninMode {
+  if (linkedinReadable(row)) return "switch";
+  return linkedinSignedOut(row) ? "fresh" : "connect";
+}
+
 export function linkedinCardState(input: { row: LinkedinConnectionRow | null; task: SigninTaskRef | null; lastReadAt: Date | null; now: Date }): LinkedinCardState {
   const { row, task, now } = input;
   const link = visibleSigninLink(row, task, now);
-  if (link) return { kind: "ready", ...link };
+  const unconfirmed = Boolean(task?.accountUnconfirmed && row?.signinTaskId === task.id);
+  if (link) return { kind: "ready", ...link, ...(unconfirmed ? { accountUnconfirmed: true } : {}) };
   if (signinSessionActive(row, task) && task) {
     // An opened window that has passed, while the worker stops the browser and reports.
     if (row?.signinReadyAt && row.signinExpiresAt && row.signinExpiresAt <= now) {
-      return { kind: "window_closed", closedAt: row.signinExpiresAt, settling: true };
+      return { kind: "window_closed", closedAt: row.signinExpiresAt, settling: true, ...(unconfirmed ? { accountUnconfirmed: true } : {}) };
     }
     // A queued request past its deadline is expired by the reader before it gets here.
     return { kind: "opening", taskId: task.id };
   }
   const attemptFailed = row?.signinOutcome === "failed";
-  if (row?.status === "connected" && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
-  if (row?.status === "signed_out") return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed };
+  // The last sign-in failed after its link was shown: it was open, and stopped.
+  // Or it failed before, because LinkedIn did not show its sign-in page.
+  // Or no reason is known yet while its worker still holds the task: the reason comes with the task's end.
+  const stopped = attemptFailed && Boolean(row?.signinReadyAt) ? { stoppedAfterOpening: true }
+    : attemptFailed && task?.signInPageNotShown && row?.signinTaskId === task.id ? { signInPageNotShown: true }
+    : attemptFailed && task && row?.signinTaskId === task.id && task.status === "running"
+      && task.leaseExpiresAt !== null && task.leaseExpiresAt > now ? { settling: true } : {};
+  if (row && linkedinReadable(row) && row.accountName) return { kind: "connected", accountName: row.accountName, lastReadAt: input.lastReadAt };
+  if (row && linkedinSignedOut(row)) return { kind: "signed_out", signedOutAt: row.signedOutAt, attemptFailed, ...stopped };
   if (row?.signinOutcome === "expired" && (row.signinExpiresAt ?? row.signinEndedAt)) {
-    return { kind: "window_closed", closedAt: (row.signinExpiresAt ?? row.signinEndedAt) as Date };
+    return { kind: "window_closed", closedAt: (row.signinExpiresAt ?? row.signinEndedAt) as Date, ...(unconfirmed ? { accountUnconfirmed: true } : {}) };
   }
-  return { kind: "not_connected", attemptFailed };
+  return { kind: "not_connected", attemptFailed, ...stopped };
 }
 
 /** Settings shows the card while LinkedIn is a search source, and until an open sign-in ends when it no longer is. */
@@ -143,14 +223,14 @@ export function staleSigninOutcome(row: LinkedinConnectionRow | null, task: Sign
  * Search skips LinkedIn unless the owner's account is connected. Returns the
  * sources a claimed search may use and the account name it must see.
  */
-export function linkedinSearchAdmission(sources: readonly string[], row: { status: string; accountName: string | null; connectedAt?: Date | null } | null) {
+export function linkedinSearchAdmission(sources: readonly string[], row: { status: string; accountName: string | null; signinConnection?: string | null; connectedAt?: Date | null } | null) {
   if (!sources.includes("linkedin")) return { sources: [...sources], skipped: null, expectedName: null, connectedAt: null };
-  if (row?.status === "connected" && row.accountName) {
+  if (row && linkedinReadable(row)) {
     return { sources: [...sources], skipped: null, expectedName: row.accountName, connectedAt: row.connectedAt?.toISOString() ?? null };
   }
   return {
     sources: sources.filter((source) => source !== "linkedin"),
-    skipped: (row?.status === "signed_out" ? "signed_out" : "not_connected") as LinkedinSkipReason,
+    skipped: (linkedinSignedOut(row) ? "signed_out" : "not_connected") as LinkedinSkipReason,
     expectedName: null,
     connectedAt: null,
   };
@@ -165,7 +245,14 @@ export function requestedSearchSources(payload: Record<string, unknown>) {
   return Array.isArray(raw) ? raw.filter((source): source is string => typeof source === "string") : [];
 }
 
+/** Why a search left LinkedIn out because of the connection. */
 export type LinkedinSkipReason = "signed_out" | "not_connected";
+/** Why a search left LinkedIn out because of how much, and when, LinkedIn is read (src/lib/linkedin-pacing.ts). */
+export const LINKEDIN_PACING_SKIPS = ["daily_done", "resting", "read_recently", "busy", "profile_saving", "outside_hours", "month_spent", "plan_changed", "source_off"] as const;
+export type LinkedinPacingSkip = (typeof LINKEDIN_PACING_SKIPS)[number];
+export type LinkedinSkip = LinkedinSkipReason | LinkedinPacingSkip;
+/** What a pacing reason needs to be put in words: when a rest ends and why, or how long the gap is. */
+export type LinkedinSkipDetail = { until?: string; cause?: string; hours?: number };
 
 /** What the owner is told when a search is cancelled because LinkedIn was its only source and could not be read. */
 export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
@@ -180,10 +267,10 @@ export function sourcelessSearchMessage(skipped: LinkedinSkipReason) {
  * from. The account of an earlier connection is dropped; `sources` stays as it
  * was, because the search read nothing.
  */
-export function sourcelessSearchPayload(payload: Record<string, unknown>, skipped: LinkedinSkipReason) {
-  const { linkedinAccount: _account, ...kept } = payload;
-  void _account;
-  return { ...kept, requestedSources: requestedSearchSources(payload), linkedinSkipped: skipped };
+export function sourcelessSearchPayload(payload: Record<string, unknown>, skipped: LinkedinSkip, detail: LinkedinSkipDetail | null = null) {
+  const { linkedinAccount: _account, linkedinPace: _pace, linkedinSkippedDetail: _detail, ...kept } = payload;
+  void _account; void _pace; void _detail;
+  return { ...kept, requestedSources: requestedSearchSources(payload), linkedinSkipped: skipped, ...(detail ? { linkedinSkippedDetail: detail } : {}) };
 }
 
 /**
@@ -193,8 +280,8 @@ export function sourcelessSearchPayload(payload: Record<string, unknown>, skippe
  * again. The sources the search asked for, and everything else, stay.
  */
 export function payloadForRetry(payload: Record<string, unknown>) {
-  const { linkedinSkipped: _skipped, ...kept } = payload;
-  void _skipped;
+  const { linkedinSkipped: _skipped, linkedinSkippedDetail: _detail, ...kept } = payload;
+  void _skipped; void _detail;
   return kept;
 }
 

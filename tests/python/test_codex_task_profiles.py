@@ -118,6 +118,39 @@ class CodexTaskProfileTest(unittest.TestCase):
         self.assertEqual(run["tool_calls"], {"compass.get_task_context": 1, "web_search": 1})
         self.assertNotIn("private query text", json.dumps(result.result))
 
+    def test_public_retry_recognizes_only_the_collection_retained_by_the_app(self) -> None:
+        adapter = self._adapter(self._executable(_RECORDING_CODEX))
+        retry = _claim("search", {"sources": ["public"], "linkedinCompletedAttempt": 1})
+        retry.task.update(attemptCount=2, checkpoint={"linkedin_collection": {"attempt": 1, "collected": True}})
+        self.assertIn("report only the rest of this search", adapter._prompt(retry))
+        self.assertFalse(adapter._uses_browser(retry.task))
+        del retry.task["payload"]["linkedinCompletedAttempt"]
+        self.assertNotIn("report only the rest of this search", adapter._prompt(retry))
+
+    def test_a_public_retry_after_a_kept_linkedin_stage_shows_the_model_no_linkedin_state(self) -> None:
+        # The app kept attempt 1's LinkedIn stage and retries only the public
+        # stage. The model is told the LinkedIn stage has run and is pointed
+        # away from LinkedIn, and its task data names no LinkedIn source, key
+        # or earlier LinkedIn state.
+        adapter = self._adapter(self._executable(_RECORDING_CODEX))
+        retry = _claim("search", {"sources": ["public"], "requestedSources": ["linkedin", "public"],
+                                  "linkedinCompletedAttempt": 1, "budgets": {"maxPages": 4}})
+        retry.task.update(attemptCount=2, checkpoint={
+            "linkedin_collection": {"attempt": 1, "collected": True},
+            "linkedin_collection_result": {"collection": {"jobs": 3}},
+            "public_search_remaining_budget": {"remaining": {"maxPages": 4}},
+            "message": "LinkedIn read 3 roles.",
+            "cursor": "public-page-2",
+        })
+        prompt = adapter._prompt(retry)
+        self.assertIn("report only the rest of this search", prompt)
+        self.assertIn("LinkedIn is not one of your sources for this task.", prompt)
+        self.assertNotIn(CodexAdapter._LINKEDIN_COLLECTION_SENTENCE.strip(), prompt)
+        data = json.loads(prompt.split("<compass_task_data>\n", 1)[1].split("\n</compass_task_data>", 1)[0])
+        self.assertEqual(data["payload"], {"sources": ["public"], "budgets": {"maxPages": 4}})
+        self.assertEqual(data["checkpoint"], {"cursor": "public-page-2"})
+        self.assertFalse(adapter._uses_browser(retry.task))
+
     def test_public_search_gets_live_web_and_evaluation_uses_its_own_profile(self) -> None:
         executable = self._executable(_RECORDING_CODEX.replace("RECORD_PATH", repr(str(self.record))))
         adapter = self._adapter(

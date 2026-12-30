@@ -103,6 +103,15 @@ test("signed-in Activity and menu navigation", async ({ page, hasTouch }) => {
   }
 
   await page.goto("/login");
+  // The login page has no sidebar: its card is centred in the whole window at every width,
+  // not squeezed into the sidebar's column on a computer.
+  await test.step("Login card centred", async () => {
+    const card = await page.locator(".login-card").boundingBox();
+    const width = page.viewportSize()?.width ?? 0;
+    expect(card).not.toBeNull();
+    expect(Math.abs(card!.x + card!.width / 2 - width / 2)).toBeLessThanOrEqual(1);
+    expect(card!.width).toBeGreaterThanOrEqual(Math.min(380, width - 80));
+  });
   await page.getByLabel("Password", { exact: true }).fill(password);
   await click("Sign in", page.getByRole("button", { name: "Open Job Seeker" }), async () => {
     await expect(heading(/Alex Morgan/)).toBeVisible(clickDeadline);

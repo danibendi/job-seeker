@@ -6,8 +6,8 @@ import { getDb, hasDatabase } from "@/db";
 import { activityLog, agentTasks, agentWorkerContacts, linkedinConnection, linkedinSearchPages } from "@/db/schema";
 import { cancelAgentTask, enqueueAgentTask, getAgentExecutionSettings } from "@/lib/agent-tasks";
 import { WORKER_OFFLINE_MS } from "@/lib/assistant-status";
-import { endLinkedinSignin, eraseExpiredSigninLink, linkedinSignInNeeded, lockLinkedinConnection, readLinkedinConnection, readLinkedinConnectionTask, signinWindowSeconds } from "@/lib/linkedin-connection-store";
-import { linkedinCardShown, linkedinCardState, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
+import { endLinkedinSignin, eraseExpiredSigninLink, lockLinkedinConnection, readLinkedinConnection, readLinkedinConnectionTask, signinWindowSeconds } from "@/lib/linkedin-connection-store";
+import { linkedinCardShown, linkedinCardState, linkedinSigninMode, staleSigninOutcome, type LinkedinCardState, type SigninTaskRef } from "@/lib/linkedin-connection-state";
 import { CANCELLED_SIGNIN } from "@/lib/owner-cancel";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -104,18 +104,22 @@ export async function startLinkedinSignin(now = new Date()) {
       return { blocked: `${workspace.assistantLabel} is offline. Try again when it’s back.` };
     }
     const windowSeconds = signinWindowSeconds();
+    // A request no worker opens within the window ends as timed out.
+    const requestExpiresAt = new Date(now.getTime() + windowSeconds * 1_000);
     const { task } = await enqueueAgentTask({
       kind: "linkedin_signin",
       executor: execution.searchExecutor,
       dedupeKey: `linkedin-signin:${randomUUID()}`,
       maxAttempts: 1,
-      // "switch" waits for a different account when the browser opens already signed in.
-      payload: { windowSeconds, mode: row.status === "connected" ? "switch" : "connect" },
+      // The mode says what the session does about an account the browser already
+      // holds (see linkedinSigninMode): after a sign-out or a check, only a
+      // sign-in seen in the session itself connects. The worker of a browser
+      // with no live view watches for it until shortly before the request ends.
+      payload: { windowSeconds, mode: linkedinSigninMode(row), requestExpiresAt: requestExpiresAt.toISOString() },
     }, tx);
     await tx.update(linkedinConnection).set({
       signinTaskId: task.id, signinLiveUrl: null, signinReadyAt: null,
-      // A request no worker opens within the window ends as timed out.
-      signinExpiresAt: new Date(now.getTime() + windowSeconds * 1_000),
+      signinExpiresAt: requestExpiresAt,
       signinOutcome: null, signinEndedAt: null, updatedAt: now,
     }).where(eq(linkedinConnection.id, WORKSPACE_ID));
     await tx.insert(activityLog).values({ actor: "owner", type: "linkedin_signin_started", payload: { task_id: task.id }, message: "Started a LinkedIn sign-in." });
@@ -141,9 +145,10 @@ export async function cancelLinkedinSignin(taskId: string, now = new Date()) {
   });
 }
 
-/** Home's Needs you row: LinkedIn is a search source and signed the owner out. */
-export async function getLinkedinSignInNeeded() {
-  if (!hasDatabase()) return false;
-  const execution = await getAgentExecutionSettings();
-  return linkedinSignInNeeded(getDb(), execution.searchSources);
+/** Only Settings gets the live URL. Home needs the phase and a shortcut to Settings. */
+export async function getHomeLinkedinPhase() {
+  const state = (await getLinkedinCard())?.state;
+  if (state?.kind === "window_closed" && state.settling) return "finishing";
+  if (state?.kind === "opening" || state?.kind === "ready" || state?.kind === "signed_out") return state.kind;
+  return null;
 }

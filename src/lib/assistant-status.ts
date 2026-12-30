@@ -1,5 +1,5 @@
 import type { AgentTaskExecutor, AgentTaskKind, AgentWorkerExecutor } from "./agent-task-contract";
-import { SETUP_PLACE } from "./executor-options";
+import { LINKEDIN_PLACE, SETUP_PLACE } from "./executor-options";
 import { formatShortDate, formatTime } from "./format";
 import type { LinkedinCardState } from "./linkedin-connection-state";
 import { cancelledByOwner } from "./owner-cancel";
@@ -29,6 +29,17 @@ export type AssistantStatus = {
   /** Where the owner does what the assistant waits for; Home's card opens it instead of Activity. */
   ownerStepHref?: string;
 };
+
+/** Signing in can still proceed while the assistant is paused. Activity keeps its Resume action. */
+export function homeAssistantStatus(status: AssistantStatus, phase: "opening" | "ready" | "finishing" | "signed_out" | null) {
+  if (!phase || phase === "signed_out") return { status, href: "/activity" };
+  // Worded as the status reads elsewhere while a sign-in runs, so Home and Activity agree.
+  const title = workingHeadline(status.assistantLabel, "linkedin_signin", phase === "finishing" ? "window_closed" : phase);
+  return {
+    status: { ...status, state: "working", tone: "brand", title, meta: LINKEDIN_PLACE } satisfies AssistantStatus,
+    href: "/settings?tab=search#linkedin",
+  };
+}
 
 export type ScheduledOccurrenceInfo = {
   localDate: string;

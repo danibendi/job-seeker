@@ -104,6 +104,10 @@ def run_check() -> int:
     from scripts.compass_worker import PROTOCOL_VERSION, __version__
     if __version__ != "0.1.0" or PROTOCOL_VERSION != 1:
         raise RuntimeError("installed Job Seeker worker version does not match this reference")
+    # The clock claims with the worker package's own rule; an installed package
+    # without it is older than this reference.
+    from scripts.compass_worker.browser import with_linkedin_signin
+    claim_kinds(worker, with_linkedin_signin)
     print(json.dumps({
         "status": "passed",
         "scope": "protected files and fixed configuration",
@@ -115,16 +119,28 @@ def run_check() -> int:
     return 0
 
 
+def claim_kinds(worker: dict[str, str], with_linkedin_signin) -> tuple[str, ...]:
+    """The task kinds this worker claims.
+
+    The configured kinds, and the owner's LinkedIn sign-ins when the worker runs
+    searches and has a LinkedIn browser: the same rule the worker's command line
+    applies. Without it **Connect LinkedIn** in the app would never be claimed.
+    """
+    configured = tuple(item.strip() for item in required(worker, "COMPASS_HERMES_TASK_KINDS").split(",") if item.strip())
+    return with_linkedin_signin(configured, worker)
+
+
 def run_clock() -> int:
     worker, worker_token, scheduler_token = settings()
     install_environment(worker)
+    from scripts.compass_worker.browser import with_linkedin_signin
     from scripts.compass_worker.client import CompassClient
     from scripts.compass_worker.hermes import HermesKanbanAdapter
     from scripts.compass_worker.linkedin import SearchRoutingAdapter
     from scripts.compass_worker.runner import WorkerRunner
 
     app_url = required(worker, "JOB_SEEKER_APP_URL")
-    kinds = tuple(item.strip() for item in required(worker, "COMPASS_HERMES_TASK_KINDS").split(",") if item.strip())
+    kinds = claim_kinds(worker, with_linkedin_signin)
     hermes = HermesKanbanAdapter(
         app_url,
         hermes_bin=required(worker, "COMPASS_HERMES_BIN"),

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .client import TaskClaim
+from .client import TaskClaim, linkedin_stage_finished
 from .compact_evaluation import (
     CompactEvaluationFailure,
     CompactEvaluationRunner,
@@ -34,7 +34,7 @@ from .compact_evaluation import (
 )
 from .evaluation import ModelEffortProfile, select_task_profile
 from .mcp import TaskMcp
-from .model_view import LINKEDIN_INACTIVE_INSTRUCTION, linkedin_active_for_model, linkedin_stage_finished
+from .model_view import LINKEDIN_INACTIVE_INSTRUCTION, linkedin_active_for_model
 from .runner import AdapterResult, TaskControl
 
 
@@ -439,10 +439,9 @@ class HermesKanbanAdapter:
                     )
         return body
 
-    @staticmethod
-    def _linkedin_collection_completed(task: Mapping[str, Any], attempt: int) -> bool:
-        # One rule for every adapter: the one that decides what a model is shown.
-        return linkedin_stage_finished({**task, "attemptCount": attempt})
+    # The worker's own rule (client.linkedin_stage_finished): this attempt's
+    # LinkedIn stage, or one the app kept for a retry of the public stage.
+    _linkedin_collection_completed = staticmethod(linkedin_stage_finished)
 
     @staticmethod
     def _public_remaining_budget(task: Mapping[str, Any]) -> dict[str, int] | None:

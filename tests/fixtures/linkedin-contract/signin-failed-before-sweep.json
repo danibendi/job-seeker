@@ -1,0 +1,12 @@
+[
+  {
+    "arguments": {
+      "attempt": 1,
+      "browser_closed": true,
+      "outcome": "failed",
+      "swept": false,
+      "task_id": "synthetic-linkedin-task"
+    },
+    "call": "finish_linkedin_signin"
+  }
+]

@@ -15,12 +15,11 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from .client import TaskClaim, encode_json_body, join_app_path, normalize_app_url
+from .client import TaskClaim, linkedin_stage_finished, encode_json_body, join_app_path, normalize_app_url
 from .evaluation import ModelEffortProfile
 from .model_view import (
     LINKEDIN_INACTIVE_INSTRUCTION,
     linkedin_active_for_model,
-    linkedin_stage_finished,
     model_checkpoint,
     model_payload,
 )
@@ -448,8 +447,11 @@ class CodexAdapter:
             # The worker's fixed code reads LinkedIn before this stage; the
             # assistant gets no LinkedIn collection instructions or browser.
             instructions = instructions.replace(self._LINKEDIN_COLLECTION_SENTENCE, "")
-            if claim.task.get("kind") == "search" and linkedin_stage_finished(claim.task):
-                # A LinkedIn stage recorded for this attempt (finished, or stopped with an outcome).
+            attempt = claim.task.get("attemptCount", claim.task.get("attempt_count"))
+            # The worker's own rule (client.linkedin_stage_finished): a LinkedIn
+            # stage recorded for this attempt, or one the app kept from an
+            # earlier attempt for a retry of the public stage.
+            if claim.task.get("kind") == "search" and linkedin_stage_finished(claim.task, attempt):
                 instructions += ("\n\nThe worker's LinkedIn stage has run for this search. Its result, "
                                  "including any LinkedIn sign-in the owner must renew, is recorded and shown "
                                  "to the owner by the app. It is not a reason to return waiting_for_user; "

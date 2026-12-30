@@ -4,6 +4,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { waitForDebuggingPort } from './chrome-start.mjs';
 
 const [transportPath, chromeBin] = process.argv.slice(2);
 if (!transportPath || !chromeBin) {
@@ -75,16 +76,7 @@ let transport;
 let transportExited;
 let browserSocket;
 try {
-  let debuggerPort;
-  for (let attempt = 0; attempt < 300; attempt++) {
-    if (chrome.exitCode !== null || chrome.signalCode !== null) break;
-    try {
-      debuggerPort = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
-      if (debuggerPort) break;
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  if (!debuggerPort) throw new Error(`chrome_start_failed: ${chromeDiagnostics.trim()}`);
+  const { port: debuggerPort } = await waitForDebuggingPort({ chrome, profile, diagnostics: () => chromeDiagnostics });
   const endpoint = `http://127.0.0.1:${debuggerPort}`;
   const version = await (await fetch(`${endpoint}/json/version`)).json();
   browserSocket = new WebSocket(version.webSocketDebuggerUrl);
@@ -188,11 +180,15 @@ try {
   if (state.ready !== 'complete' || !state.script || !state.fetched || state.color !== 'rgb(1, 2, 3)') {
     throw new Error('functional_resources_failed');
   }
-  const expansionExpression = vm.runInNewContext(expansionTag, { id: jobId });
+  // The templates take the part of the page that holds the job and the test
+  // that it is the requested job; these are the reader's values for a job page.
+  const jobScope = { root: "document.querySelector('main')",
+    selected: `window.location.pathname === '/jobs/view/${jobId}/'`, point: null };
+  const expansionExpression = vm.runInNewContext(expansionTag, jobScope);
   const expansion = (await cdp('Runtime.evaluate', {
     expression: expansionExpression, returnByValue: true,
   }, sessionId)).result.value;
-  const detailExpression = vm.runInNewContext(detailTag, { id: jobId, expansion });
+  const detailExpression = vm.runInNewContext(detailTag, { ...jobScope, expansion });
   const evidence = (await cdp('Runtime.evaluate', {
     expression: detailExpression, returnByValue: true,
   }, sessionId)).result.value;
@@ -212,6 +208,9 @@ try {
   browserSocket.close();
 } finally {
   browserSocket?.close();
+  // The reader ends when its input does. A signal alone only tells it to stop
+  // acting and to wait a while for the worker's last words.
+  transport?.stdin.end();
   if (transport?.exitCode === null) transport.kill('SIGTERM');
   if (transportExited) await transportExited;
   chrome.kill('SIGTERM');
