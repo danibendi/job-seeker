@@ -18,7 +18,7 @@ import { waitForDebuggingPort } from './chrome-start.mjs';
 import { ACCOUNT_NAME, CHECKPOINT_INDEX, CHECK_WHILE_READING_INDEX, CHECK_WORDS, COVERED_MORE_INDEX, DECOY_TITLE_INDEX, ELSEWHERE_ORIGIN,
   FIRST_JOB_ID, OTHER_ACCOUNT_NAME,
   OWN_PAGE_INDEX, OWN_SUBDOMAIN_ORIGIN, REFUSED_JOB_ID, REFUSED_PANE_INDEX, RESULT_COUNT, STALE_PANE_INDEXES,
-  LATE_FORM_MS, LATE_NAVIGATION_MS, TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
+  TRACKED_STALE_PANE_INDEX, LATE_FORM_MS, LATE_NAVIGATION_MS, TEST_ORIGIN, UNSHOWN_TAIL_INDEX, VARIANTS, fixturePage, jobFor, refusedPage } from './linkedin-shaped-page.mjs';
 
 const fail = (code, detail) => { throw new Error(detail === undefined ? code : `${code}:${JSON.stringify(detail)}`); };
 const idAt = index => String(FIRST_JOB_ID + index);
@@ -357,6 +357,8 @@ async function reading(reader) {
   // ID, and the click was its one opening of a job for that command: the job
   // comes back unread and no other page is opened. Only when the worker asks
   // again, by address, is the job's own page opened and the right job read.
+  // For one of them the old job's link names the clicked job in its tracking,
+  // which does not make it that job's.
   for (const index of STALE_PANE_INDEXES) {
     // A later result page in the same session: the account menu stays shut.
     await resultsAgain(false, 'menu_opened_on_a_later_result_page');
@@ -364,7 +366,11 @@ async function reading(reader) {
     const stale = await command({ op: 'details', jobId: idAt(index) });
     if (stale.fromList !== 'pane_not_ready' || stale.unread !== true || 'description' in stale || 'via' in stale ||
         stale._pace.clicks !== 1 || served.documents !== before || !stale.auth?.authenticated) {
-      fail('stale_pane_accepted', { fromList: stale.fromList, unread: stale.unread, documents: served.documents - before });
+      fail('stale_pane_accepted', { index, fromList: stale.fromList, unread: stale.unread, documents: served.documents - before });
+    }
+    const tracked = `/jobs/view/${idAt(0)}/?next=/jobs/view/${idAt(index)}/`;
+    if (index === TRACKED_STALE_PANE_INDEX && await inPage(`document.querySelector('.scaffold-layout__detail a[href*="/jobs/view/"]').getAttribute('href')`) !== tracked) {
+      fail('tracked_link_missing', index);
     }
     const second = await command({ op: 'details', jobId: idAt(index), byAddress: true });
     expectJob(second, idAt(index), 'page');

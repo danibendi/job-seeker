@@ -263,6 +263,37 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
 
+    def test_a_word_the_app_kept_but_did_not_answer_is_followed_by_what_the_page_shows_next(self):
+        # The app keeps each word, but its answer to one is lost. The card
+        # must still end on what LinkedIn shows: told again that the account
+        # is unread after a taking back nobody confirmed, and taken back after
+        # a report nobody confirmed when she signs out.
+        class App(Control):
+            def __init__(self, answers):
+                super().__init__()
+                self.answers, self.reports = list(answers), []
+
+            def report_progress(self, **kwargs):
+                self.reports.append(kwargs)
+                return self.answers.pop(0)
+
+        cases = {
+            "taking back unanswered, then unread again": (
+                [True, False, True], [LOGIN_PAGE] + [FEED_PHONE] * 3 + [LOGIN_PAGE] + [FEED_PHONE] * 2,
+                ["signed_in_unconfirmed", None, "signed_in_unconfirmed"]),
+            "report unanswered, then signed out": (
+                [False, True], [LOGIN_PAGE] + [FEED_PHONE] * 3 + [LOGIN_PAGE],
+                ["signed_in_unconfirmed", None]),
+        }
+        for name, (answers, pages, told) in cases.items():
+            with self.subTest(name):
+                clock, mcp, control = Clock(), Mcp(window_seconds=300), App(answers)
+                browser = Browser(pages + [SIGNED_IN], desktop=FEED_PHONE)
+                result = adapter(browser, mcp, clock).run(signin_claim(), control)
+                self.assertEqual([report["checkpoint"]["linkedin_signin_page"] for report in control.reports], told)
+                self.assertEqual(result.status, "succeeded")
+                self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
     def test_the_unread_account_report_says_what_each_step_found_and_nothing_else(self):
         class Reporting(Control):
             def __init__(self):

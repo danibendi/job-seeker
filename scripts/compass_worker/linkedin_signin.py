@@ -405,7 +405,10 @@ class LinkedInSignin:
     def _watch(self, browser, control, deadline: float, switching: bool, initial, signed_out_seen: bool):
         """Probe until one account is signed in, the window closes, or the owner cancels."""
         desktop_checks = failures = unconfirmed_reports = reopens = 0
-        unconfirmed_reported = False
+        # What the app was last told about an account nobody can read:
+        # "unread", "clear" (nothing yet, or taken back), or None after a word
+        # the app did not answer, which it may or may not have kept.
+        told = "clear"
         structure = None
         while not control.cancelled and self.clock() < deadline:
             self._wait(control, self.probe_seconds)
@@ -445,18 +448,21 @@ class LinkedInSignin:
             if self.clock() >= deadline:
                 break
             signed_out_seen = signed_out_seen or on_sign_in_page(auth)
-            # Signed out again after the report: the card must stop asking her
-            # to close the sign-in, and a later unread account is told again.
-            if unconfirmed_reported and on_sign_in_page(auth):
-                unconfirmed_reported = not self._clear_account_unconfirmed(control)
+            # Signed out again after the report, or after a word that may have
+            # arrived: the card must stop asking her to close the sign-in, and
+            # a later unread account is told again.
+            if told != "clear" and on_sign_in_page(auth):
+                told = "clear" if self._clear_account_unconfirmed(control) else None
             if identity is None:
                 # Every desktop check is used up and LinkedIn still shows a
                 # signed-in page nobody can read at the live view's size: the
-                # owner is told, instead of a wait that ends in silence.
-                if (not unconfirmed_reported and unconfirmed_reports < ACCOUNT_UNCONFIRMED_REPORTS
+                # owner is told, instead of a wait that ends in silence. A
+                # report or a taking back the app did not answer is followed
+                # by this report the next time the page shows it.
+                if (told != "unread" and unconfirmed_reports < ACCOUNT_UNCONFIRMED_REPORTS
                         and desktop_checks >= MAX_DESKTOP_CHECKS and left_sign_in(auth)):
                     unconfirmed_reports += 1
-                    unconfirmed_reported = self._report_account_unconfirmed(control, structure)
+                    told = "unread" if self._report_account_unconfirmed(control, structure) else None
                 continue
             if not switching or signed_out_seen or (initial is not None and identity != initial):
                 return identity
@@ -482,7 +488,7 @@ class LinkedInSignin:
 
     @staticmethod
     def _clear_account_unconfirmed(control) -> bool:
-        """Takes back the report that the account is unread, once LinkedIn shows its sign-in page again. True when the app took it."""
+        """Takes back the report that the account is unread, once LinkedIn shows its sign-in page again. True when the app answered that it took it."""
         report = getattr(control, "report_progress", None)
         if report is None:
             return True

@@ -1534,28 +1534,32 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     // A reading's scan state at the point where it holds the search settings
     // row and is about to bring that search's first pass up to date.
     const reading = postgres(url!, { max: 1 });
-    let rowHeld = () => {};
-    const holdingRow = new Promise<void>((resolve) => { rowHeld = resolve; });
+    let rowHeld: (pid: number) => void = () => {};
+    const holdingRow = new Promise<number>((resolve) => { rowHeld = resolve; });
     let goOn = () => {};
     const finishIsWaiting = new Promise<void>((resolve) => { goOn = resolve; });
     try {
       const looking = reading.begin(async (tx) => {
         await tx`select id from search_settings where id = 'owner' for update`;
-        rowHeld();
+        const [{ pid }] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+        rowHeld(pid);
         await finishIsWaiting;
         // With the two taking the settings row and the scan run in opposite
         // orders, this would wait for the search while it waits for this.
         await tx`set local lock_timeout = '4s'`;
         return tx`update linkedin_search_runs set updated_at = now() where task_id = ${first.task.id} returning id`;
       });
-      await holdingRow;
+      const readingPid = await holdingRow;
       // The search finishes: it waits for the settings row, holding no scan run.
       const finishing = finish(first, at("09:20"), pace({ resultPages: 1, jobPages: 0, seconds: 300 }));
+      // Only a session of this database that the reading holds up counts.
+      const heldUp = () => sql`select pid from pg_stat_activity
+        where datname = current_database() and ${readingPid}::int = any(pg_blocking_pids(pid))`;
       for (let tries = 0; tries < 200; tries += 1) {
-        if ((await sql`select 1 from pg_locks where not granted`).length) break;
+        if ((await heldUp()).length) break;
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(await sql`select 1 from pg_locks where not granted`).toHaveLength(1);
+      expect(await heldUp()).toHaveLength(1);
       goOn();
       expect(await looking).toHaveLength(1);
       expect((await finishing).task.status).toBe("succeeded");

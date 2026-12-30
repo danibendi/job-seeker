@@ -1987,15 +1987,23 @@ const PANE_ROOT = String.raw`(() => {
 // The pane is this job's only when the address names it and the pane's own
 // header (above the description) links to it. While the pane still shows the
 // job opened before, or anything else, it is not selected, so another job's
-// text is never taken for this one.
+// text is never taken for this one. The link is this job's when it leads to
+// LinkedIn and its path is this job's, with or without the title before the
+// number: another job's link that only names this one in its tracking does
+// not count.
 const paneLink = id => `(() => {
   const main = ${PANE_ROOT};
   if (!main) return null;
   const about = [...main.querySelectorAll('h2')].find(element => (element.innerText || '').trim() === 'About the job');
   if (!about) return null;
-  const link = [...main.querySelectorAll('a[href*="/jobs/view/"]')].find(element =>
-    Boolean(element.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-    new RegExp('/jobs/view/(?:[^/?#]*-)?${id}(?:[/?#]|$)').test(element.getAttribute('href') || ''));
+  const own = new RegExp('^/jobs/view/(?:[^/?#]*-)?${id}/?$');
+  const link = [...main.querySelectorAll('a[href*="/jobs/view/"]')].find(element => {
+    if (!(element.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+    let address = null;
+    // window.location: the text this is put into has a location of its own.
+    try { address = new URL(element.getAttribute('href') || '', window.location.href); } catch { return false; }
+    return address.origin === 'https://www.linkedin.com' && own.test(address.pathname);
+  });
   return link ? link.href : null;
 })()`;
 const paneSelected = id => `(new URLSearchParams(window.location.search).get('currentJobId') === '${id}' && ` +

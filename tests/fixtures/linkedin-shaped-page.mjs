@@ -20,6 +20,7 @@ export const FIRST_JOB_ID = 4455000100;
 export const RESULT_COUNT = 25;
 // Jobs in the result list that behave in a particular way when clicked.
 export const STALE_PANE_INDEXES = [12, 13]; // the address changes but the pane keeps the previous job
+export const TRACKED_STALE_PANE_INDEX = 12; // and the previous job's link then names this job in its tracking
 export const OWN_PAGE_INDEX = 15; // the click opens the job's own page
 export const CHECKPOINT_INDEX = 5; // the click lands on a security check
 export const REFUSED_JOB_ID = '4455999429'; // its own page answers "too many requests"
@@ -303,6 +304,11 @@ function pageScript(config) {
     const query = new URLSearchParams(location.search);
     query.set('currentJobId', id);
     history.pushState(null, '', '/jobs/search/?' + query);
+    if (index === config.trackedStalePaneIndex) {
+      // The pane keeps the job shown before. Its header link still leads to
+      // that job, and now names the clicked one in its tracking.
+      pane.querySelector('a[href*="/jobs/view/"]')?.setAttribute('href', '/jobs/view/' + shown + '/?next=/jobs/view/' + id + '/');
+    }
     if (!staleIndexes.includes(index)) setTimeout(() => show(id), 350);
   };
   for (let index = 0; index < resultCount; index++) {
@@ -390,7 +396,7 @@ export function fixturePage() {
   const config = { firstJobId: FIRST_JOB_ID, resultCount: RESULT_COUNT, staleIndexes: STALE_PANE_INDEXES,
     ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME,
     coveredMoreIndex: COVERED_MORE_INDEX, unshownTailIndex: UNSHOWN_TAIL_INDEX, refusedPaneIndex: REFUSED_PANE_INDEX, decoyTitleIndex: DECOY_TITLE_INDEX,
-    sluggedPaneIndex: SLUGGED_PANE_INDEX,
+    sluggedPaneIndex: SLUGGED_PANE_INDEX, trackedStalePaneIndex: TRACKED_STALE_PANE_INDEX,
     checkWhileReadingIndex: CHECK_WHILE_READING_INDEX, checkWords: CHECK_WORDS,
     otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS, lateFormMs: LATE_FORM_MS,
     lateNavigationMs: LATE_NAVIGATION_MS };
