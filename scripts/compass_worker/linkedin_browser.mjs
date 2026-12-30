@@ -2383,9 +2383,11 @@ async function openJob(id) {
   const shown = await until(async () => await evaluate(jobShown(PANE_ROOT, paneSelected(id))), 9_000);
   if (!shown) return { opened: false, clicked: true, leftResults, auth, reason: 'pane_not_ready' };
   const job = await readJob(auth, PANE_ROOT, paneSelected(id));
-  // The address of the job is the one its own pane links to, not the search page's.
-  const sourceUrl = await evaluate(paneLink(id));
-  if (!sourceUrl) return { opened: false, clicked: true, leftResults, auth, reason: 'pane_changed' };
+  // The pane must still link to this job. Its address is then the job's own
+  // plain one, never the search page's or the pane link as written, which
+  // may carry the title before the number and tracking after it.
+  if (!(await evaluate(paneLink(id)))) return { opened: false, clicked: true, leftResults, auth, reason: 'pane_changed' };
+  const sourceUrl = 'https://' + linkedinHost + '/jobs/view/' + id + '/';
   return { opened: true, clicked: true, leftResults, ...job, sourceUrl, via: 'pane' };
 }
 

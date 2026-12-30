@@ -241,6 +241,28 @@ class LinkedInSigninTest(unittest.TestCase):
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
 
+    def test_a_sign_out_after_the_unread_account_report_takes_it_back(self):
+        # She signs out in the live view after being told she looks signed in:
+        # the card must ask her to sign in again, not to close the tab, and an
+        # account left unread after her next sign-in is told again.
+        class Reporting(Control):
+            def __init__(self):
+                super().__init__()
+                self.reports = []
+
+            def report_progress(self, **kwargs):
+                self.reports.append(kwargs)
+                return True
+
+        clock, mcp, control = Clock(), Mcp(window_seconds=300), Reporting()
+        browser = Browser([LOGIN_PAGE] + [FEED_PHONE] * 6 + [LOGIN_PAGE] + [FEED_PHONE] * 2 + [SIGNED_IN], desktop=FEED_PHONE)
+        result = adapter(browser, mcp, clock).run(signin_claim(), control)
+        self.assertEqual([report["checkpoint"]["linkedin_signin_page"] for report in control.reports],
+                         ["signed_in_unconfirmed", None, "signed_in_unconfirmed"])
+        self.assertEqual(control.reports[1]["checkpoint"], {"linkedin_signin_page": None, "linkedin_signin_structure": None})
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(mcp.calls[-1][1]["outcome"], "connected")
+
     def test_the_unread_account_report_says_what_each_step_found_and_nothing_else(self):
         class Reporting(Control):
             def __init__(self):

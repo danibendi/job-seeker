@@ -445,6 +445,10 @@ class LinkedInSignin:
             if self.clock() >= deadline:
                 break
             signed_out_seen = signed_out_seen or on_sign_in_page(auth)
+            # Signed out again after the report: the card must stop asking her
+            # to close the sign-in, and a later unread account is told again.
+            if unconfirmed_reported and on_sign_in_page(auth):
+                unconfirmed_reported = not self._clear_account_unconfirmed(control)
             if identity is None:
                 # Every desktop check is used up and LinkedIn still shows a
                 # signed-in page nobody can read at the live view's size: the
@@ -475,6 +479,18 @@ class LinkedInSignin:
         if isinstance(answer, dict) and answer.get("reopened") is False:
             return "kept"
         return "failed"
+
+    @staticmethod
+    def _clear_account_unconfirmed(control) -> bool:
+        """Takes back the report that the account is unread, once LinkedIn shows its sign-in page again. True when the app took it."""
+        report = getattr(control, "report_progress", None)
+        if report is None:
+            return True
+        try:
+            return report(checkpoint={"linkedin_signin_page": None, STRUCTURE_KEY: None},
+                          message="LinkedIn shows its sign-in page again.") is not False
+        except Exception:  # noqa: BLE001 - the watch goes on whatever the app answered.
+            return False
 
     @staticmethod
     def _report_account_unconfirmed(control, structure=None) -> bool:

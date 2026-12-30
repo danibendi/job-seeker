@@ -133,7 +133,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
     const readLabel = linkedinReadLabel(task.result, timeZone);
     // One line per finished reading of this task, from the readings' own record.
     const readings = task.kind === "search" ? linkedinReadings[task.id] ?? [] : [];
-    const readingLines = readings.map((reading) => linkedinReadingLine(reading, readings.length > 1));
+    const readingLines = readings.map((reading) => ({ attempt: reading.attempt, line: linkedinReadingLine(reading, readings.length > 1) }));
     // Not repeated when the error line below is the same reason (a search cancelled for having no other source).
     const skipped = task.payload.linkedinSkipped;
     const skippedNote = task.kind === "search" ? linkedinSkippedNote({ status: task.status, linkedinSkipped: skipped, linkedinSkippedDetail: task.payload.linkedinSkippedDetail }, timeZone) : null;
@@ -152,7 +152,7 @@ export function AgentTaskList({ tasks, timeZone, workerPauses = [], heldExecutor
       <div className="small muted">{executorName(task.executor)} · {formatShortDate(task.createdAt, timeZone)} {formatTime(task.createdAt, timeZone)} · Attempt {task.attemptCount}/{task.maxAttempts}</div>
       {task.snapshotId && evaluatedRoles[task.snapshotId] && <p className="small">{evaluatedRoles[task.snapshotId]}</p>}
       {readLabel && <p className="small">{readLabel}{continuing && " Continuing from the saved position in the next task."}</p>}
-      {readingLines.map((line) => <p className="small" key={line}>{line}</p>)}
+      {readingLines.map(({ attempt, line }) => <p className="small" key={attempt}>{line}</p>)}
       {skippedLabel && <p className="small"><PlaceText text={skippedLabel} /></p>}
       {interrupted && <p className="small">{task.attemptCount >= task.maxAttempts ? `The ${workerName(task.executor)} worker stopped during this task on its final attempt.` : `The ${workerName(task.executor)} worker stopped during this task. It runs again when the worker is back.`}</p>}
       {task.status === "queued" && <p className="small">{task.executor === "unassigned" ? (choices.length ? "Choose an executor below to let its worker pick this up." : task.kind === "search_review" ? "A search review runs on Codex, which this installation does not offer." : "No assistant this installation offers can run this task.") : heldExecutors.includes(task.executor) ? (offlineSiblingExecutors.includes(task.executor) ? `Waiting until the paused ${workerName(task.executor)} worker is resumed or another ${workerName(task.executor)} worker comes back online.` : `Waiting until the paused ${workerName(task.executor)} worker is resumed.`) : seenTaskIds.includes(task.id) ? `The ${workerName(task.executor)} worker is connected but has not taken this task.` : `Waiting for the ${workerName(task.executor)} worker.`}</p>}

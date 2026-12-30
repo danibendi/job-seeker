@@ -440,6 +440,17 @@ describe("when the next planned reading starts", () => {
     expect(helsinki(nextLinkedinReadTime(settings, morning, draws(0)))).toBe("10/12/2026, 08:00");
   });
 
+  it("passes over a day the schedule skips when the gap runs past the next day's hours", () => {
+    // Waking hours of 06:00 to 11:00 and a 12-hour gap: a Search now that ended
+    // at 23:00 local on Thursday the 10th holds the next reading until 11:00 on
+    // Friday, after Friday's last start. The weekend is not on the schedule.
+    const shortDay = { ...settings, sittingGapSeconds: 12 * 3_600, windowStartMinute: 6 * 60, windowEndMinute: 11 * 60 };
+    const weekdays = (day: string) => !["2026-12-12", "2026-12-13"].includes(day);
+    const late = input("2026-12-10T21:05:00Z", { today: [sitting("2026-12-10T20:40:00Z", 20)] });
+    expect(helsinki(nextLinkedinReadTime(shortDay, late, draws(0), weekdays))).toBe("14/12/2026, 06:00");
+    expect(helsinki(nextLinkedinReadTime(shortDay, late, draws(0)))).toBe("12/12/2026, 06:00");
+  });
+
   it("waits for a rest to end before the next reading", () => {
     // The rest ends at 16:00 local on the 13th.
     const resting = input("2026-12-10T09:00:00Z", { restUntil: at("2026-12-13T14:00:00Z"), restCause: "check", today: [sitting("2026-12-10T07:00:00Z", 5, { stopReason: "authentication_required" })] });

@@ -27,6 +27,7 @@ export const COVERED_MORE_INDEX = 9; // "… more" is covered; the rest of the t
 export const UNSHOWN_TAIL_INDEX = 10; // "… more" is covered; the rest of the text is not in the page
 export const REFUSED_PANE_INDEX = 17; // the click's own request is answered "too many requests"
 export const DECOY_TITLE_INDEX = 6; // on the decoy page, this card's title leads to another job
+export const SLUGGED_PANE_INDEX = 19; // its pane links to it with the title before the number and tracking after it
 export const CHECK_WHILE_READING_INDEX = 14; // while this job is read beside the list, the page goes to a security check
 export const OTHER_ACCOUNT_NAME = 'Robin Sample';
 // Another site a page loads from. It refuses every request, and that says
@@ -145,7 +146,8 @@ function pageScript(config) {
     const company = element('div', { 'aria-label': 'Company, ' + job.company + '.' });
     company.append(element('p', {}, job.company));
     const title = element('p');
-    title.append(element('a', { href: '/jobs/view/' + job.id + '/' }, job.title));
+    const own = index === config.sluggedPaneIndex ? '/jobs/view/senior-fixture-role-' + job.id + '/?trk=fixture' : '/jobs/view/' + job.id + '/';
+    title.append(element('a', { href: own }, job.title));
     const actions = element('div', { class: 'actions' });
     actions.append(element('button', { class: 'apply' }, 'Easy Apply'), element('button', { class: 'save' }, 'Save'));
     const tail = element('div', { class: 'tail', hidden: '' });
@@ -388,6 +390,7 @@ export function fixturePage() {
   const config = { firstJobId: FIRST_JOB_ID, resultCount: RESULT_COUNT, staleIndexes: STALE_PANE_INDEXES,
     ownPageIndex: OWN_PAGE_INDEX, checkpointIndex: CHECKPOINT_INDEX, accountName: ACCOUNT_NAME,
     coveredMoreIndex: COVERED_MORE_INDEX, unshownTailIndex: UNSHOWN_TAIL_INDEX, refusedPaneIndex: REFUSED_PANE_INDEX, decoyTitleIndex: DECOY_TITLE_INDEX,
+    sluggedPaneIndex: SLUGGED_PANE_INDEX,
     checkWhileReadingIndex: CHECK_WHILE_READING_INDEX, checkWords: CHECK_WORDS,
     otherAccountName: OTHER_ACCOUNT_NAME, elsewhere: ELSEWHERE_ORIGIN, variants: VARIANTS, lateFormMs: LATE_FORM_MS,
     lateNavigationMs: LATE_NAVIGATION_MS };

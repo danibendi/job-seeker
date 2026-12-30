@@ -45,7 +45,7 @@ import { WORKER_CONTACT_THROTTLE_MS } from "@/lib/assistant-status";
 import { CANCELLED_BY_ASSISTANT } from "@/lib/owner-cancel";
 import { CV_TAILORING_PURPOSE } from "@/lib/cv-tailoring";
 import { lockRoleTailoring, roleTailoringBlocker } from "@/lib/cv-tailoring-store";
-import { LINKEDIN_EARLY_LOOK_MODE, linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
+import { LINKEDIN_EARLY_LOOK_MODE, linkedinCoverageApplies, linkedinCoverageForTaskCompletion } from "@/lib/linkedin-scan";
 import { DEFAULT_LINKEDIN_BROWSER_BUDGETS_USD, linkedinContinuation } from "@/lib/linkedin-continuation";
 import { linkedinBrowserBudgetAvailable, retainLinkedinBrowserAttempts } from "@/lib/linkedin-browser-accounting";
 import { linkedinFailureContinuation } from "@/lib/linkedin-failure-continuation";
@@ -993,6 +993,9 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       storedResult = { ...result, cv_tailoring: tailoring };
     }
     if (current.kind === "search") {
+      // The search settings row before the task's scan runs, the order a
+      // reading's scan state takes them in, so neither waits on the other.
+      const policy = linkedinCoverageApplies(current) ? await lockEffectiveSearchPolicy(store) : null;
       const [[counts], coverage] = await Promise.all([
         store.select({
           pending: sql<number>`count(*) filter (where ${agentTasks.status} in ('queued', 'running', 'waiting_for_user'))::int`,
@@ -1003,8 +1006,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       // The app, not the worker, says which Watchlist sites this search covered.
       const watchlistCoverage = await finishWatchlistForTask(store, current, now);
       storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}), ...(watchlistCoverage ? { watchlist_coverage: watchlistCoverage } : {}) };
-      if (coverage) {
-        const policy = await lockEffectiveSearchPolicy(store);
+      if (coverage && policy) {
         const continuation = linkedinContinuation({ result, coverage, payload: current.payload, currentPolicyHash: policy.policyHash });
         // What a sitting left unread waits for the next one; no follow-up task is queued.
         if (continuation) storedResult = { ...storedResult, linkedin_continuation: continuation };

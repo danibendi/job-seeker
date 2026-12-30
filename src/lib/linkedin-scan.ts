@@ -543,10 +543,25 @@ export async function recordLinkedinScanStop(task: Task, input: LinkedinScanStop
   return { state: await renderState(await refreshRunCompletion(refreshed.id, tx), tx) };
 }
 
-export async function linkedinCoverageForTaskCompletion(task: Task, tx: Tx) {
+function priorLinkedinAttempt(task: Task) {
   const completed = task.payload.linkedinCompletedAttempt;
-  const prior = typeof completed === "number" && completed > 0 && completed < task.attemptCount ? completed : null;
-  if (task.kind !== "search" || !Array.isArray(task.payload.sources) || (!prior && !task.payload.sources.includes("linkedin"))) return null;
+  return typeof completed === "number" && completed > 0 && completed < task.attemptCount ? completed : null;
+}
+
+/** Whether a finishing search reports LinkedIn coverage: it reads LinkedIn now, or an earlier attempt did. */
+export function linkedinCoverageApplies(task: Task) {
+  return task.kind === "search" && Array.isArray(task.payload.sources)
+    && (priorLinkedinAttempt(task) !== null || task.payload.sources.includes("linkedin"));
+}
+
+/**
+ * The coverage a finishing search reports. It locks the task's scan runs: the
+ * caller holds the search settings row already (`lockEffectiveSearchPolicy`),
+ * which every transaction takes before scan runs.
+ */
+export async function linkedinCoverageForTaskCompletion(task: Task, tx: Tx) {
+  if (!linkedinCoverageApplies(task)) return null;
+  const prior = priorLinkedinAttempt(task);
   const runs = await tx.select().from(linkedinSearchRuns).where(and(
     eq(linkedinSearchRuns.taskId, task.id), eq(linkedinSearchRuns.attempt, prior ?? task.attemptCount),
   )).for("update");

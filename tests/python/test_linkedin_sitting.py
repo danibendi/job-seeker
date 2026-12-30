@@ -121,6 +121,25 @@ class ReadingOrderTest(Sitting):
         self.assertEqual(result.result["pace"]["stopReason"], "job_allowance")
         self.assertEqual(result.result["pace"]["left"], {"jobPages": 2, "searches": 1})
 
+    def test_trouble_in_the_early_look_is_recorded_against_new_roles(self) -> None:
+        # The first pass is the sitting's own track, but the refusal came on
+        # the look for new roles: that is the track it stops.
+        backend = self.started_first_pass()
+        new, old = ids(100000300, 3), ids(100000200, 3)
+        browser = ScriptedBrowser(
+            searches=[search_page(new), search_page(old, exhausted=False)],
+            details={job_id: detail(job_id) for job_id in [*new, *old]},
+            responses=[{**OK, "status": 429}])
+
+        result = self.run_collector(backend, browser, claim(max_pages=4, max_details=4, max_seconds=480))
+
+        self.assertEqual(result.result["block_reason"], "source_backoff")
+        self.assertEqual([command[0] for command in browser.commands], ["search"])
+        self.assertEqual([(call["track"], call["reason"]) for name, call in backend.calls if name == "record_linkedin_scan_stop"],
+                         [("fresh", "source_backoff")])
+        # The sitting still belongs to the first pass.
+        self.assertEqual(result.result["active_phase"], "bootstrap_30d")
+
     def test_the_very_first_sitting_takes_no_early_look(self) -> None:
         backend = SyntheticScanBackend()
         backend.backfill_exhausted = False

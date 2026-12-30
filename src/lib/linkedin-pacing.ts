@@ -421,11 +421,16 @@ export function nextLinkedinReadTime(settings: LinkedinPacingSettings, input: Pa
   const earliest = Math.max(resting ?? now, gapEnd, input.profileSaveUntil?.getTime() ?? now);
   const day = localDay(new Date(resting ?? now), zone);
   /** The first planned day after `from`; the schedule may pass over days, and a week always holds one. */
-  const later = (from: string) => {
+  const allowedAfter = (from: string) => {
     let next = nextDay(from);
     for (let tries = 0; tries < 7 && !dayAllowed(next); tries += 1) next = nextDay(next);
-    // The gap can still reach into the morning after a late sitting.
-    return inWindow(next, gapEnd) ?? inWindow(nextDay(next), Number.NEGATIVE_INFINITY) as Date;
+    return next;
+  };
+  const later = (from: string) => {
+    const next = allowedAfter(from);
+    // The gap can still reach into the morning after a late sitting, or past
+    // that day's hours: then the planned day after it.
+    return inWindow(next, gapEnd) ?? inWindow(allowedAfter(next), Number.NEGATIVE_INFINITY) as Date;
   };
   // Nothing more this month once its spending ceiling is reached: the next reading is in the new month.
   if (monthSpent(settings, input)) {

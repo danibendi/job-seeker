@@ -1972,7 +1972,7 @@ if (wanted('stop')) {
     const from = browser.requests.length;
     const job = await command({ op: 'details', jobId: JOB_ID, byAddress: true });
     isCheck(job, 'check_page_not_reported');
-    if (job.stopReason === undefined && job.auth.authenticated !== false) fail('check_page_wrong', job);
+    if (job.stopReason !== 'authentication_required') fail('check_page_wrong', job);
     if (browser.since(from).input !== 0 || browser.since(from).pages !== 1) fail('check_page_touched', browser.since(from));
     await nothingLater(browser, command, 'acted_after_a_check_page');
   });

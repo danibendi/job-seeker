@@ -356,38 +356,41 @@ class LinkedInCollector:
                     "authentication_required", error.kind or trouble_from_auth(error.evidence))
             return "source_backoff", fitting_trouble("source_backoff", error.kind)
 
-        def note_trouble(error):
+        def note_trouble(error, track=None):
             """Keeps the worst trouble seen and tells the app at once, before the browser is closed.
 
             The first trouble stands until a worse one is seen: a check after
             a refusal is told to the app as well, with another stop call, and
             becomes how the reading ended. A refusal has a rest of its own
-            even after a sign-out or check. True
+            even after a sign-out or check. ``track`` is the one whose page
+            showed it (the early look for new roles reads ``fresh`` while the
+            first pass is the active track); without it, the active track. True
             when this trouble is now the reading's.
             """
+            track = track or active_track
             reason, kind = trouble_word(error)
             if first_trouble and trouble_rank(kind) <= trouble_rank(first_trouble["kind"]):
                 if kind == "refused" and kind not in (first_trouble["kind"], first_trouble["earlier"]):
                     first_trouble["earlier"] = kind
                     if may_tell_the_app():
                         try:
-                            record_stop(active_track, reason, trouble=kind, detail=kind)
+                            record_stop(track, reason, trouble=kind, detail=kind)
                         except ApiError:
                             pass  # The final record carries it too.
                 return False
             if isinstance(error, AuthenticationRequired):
                 evidence = {key: value for key, value in error.evidence.items() if key != "track"}
                 # The track being read first, then any other this sitting has open.
-                tracks = [active_track, *(track for track in states if track != active_track)]
+                tracks = [track, *(other for other in states if other != track)]
             else:
-                evidence, tracks = {"detail": kind}, [active_track]
+                evidence, tracks = {"detail": kind}, [track]
             # The milder trouble it replaces stays on the record: a refusal if
             # the reading met one (it has a rest of its own), else the first.
             before = [word for word in (first_trouble.get("earlier"), first_trouble.get("kind")) if word]
             earlier = "refused" if "refused" in before else before[0] if before else None
             first_trouble.clear()
             first_trouble.update(reason=reason, kind=kind, message=str(error), evidence=evidence,
-                                 track=active_track, untold=tracks, earlier=earlier)
+                                 track=track, untold=tracks, earlier=earlier)
             sitting["stop"], sitting["trouble"] = reason, kind
             record_trouble()
             return True
@@ -671,7 +674,7 @@ class LinkedInCollector:
                 """
                 found = troubles_in(page, getattr(browser, "last_response", None), **where)
                 for trouble in found:
-                    note_trouble(trouble)
+                    note_trouble(trouble, where.get("track"))
                 if found:
                     raise max(found, key=lambda trouble: trouble_rank(trouble_word(trouble)[1]))
 

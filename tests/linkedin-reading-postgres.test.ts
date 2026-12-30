@@ -1522,6 +1522,49 @@ describe.skipIf(!enabled)("LinkedIn reading on PostgreSQL", () => {
     }
   });
 
+  it("does not deadlock when a finishing search's coverage meets a reading's scan state", async () => {
+    // A search of every source began the first pass; its LinkedIn stage is over and its public stage runs on.
+    const first = await searchNow(at("09:00"));
+    const row = await taskRow(first.task.id);
+    await db.getDb().transaction(async (tx) => {
+      const { policyHash } = await linkedinStore.linkedinPolicy(tx);
+      await scan.getOrCreateLinkedinScanState(row, plan(policyHash), tx);
+    });
+
+    // A reading's scan state at the point where it holds the search settings
+    // row and is about to bring that search's first pass up to date.
+    const reading = postgres(url!, { max: 1 });
+    let rowHeld = () => {};
+    const holdingRow = new Promise<void>((resolve) => { rowHeld = resolve; });
+    let goOn = () => {};
+    const finishIsWaiting = new Promise<void>((resolve) => { goOn = resolve; });
+    try {
+      const looking = reading.begin(async (tx) => {
+        await tx`select id from search_settings where id = 'owner' for update`;
+        rowHeld();
+        await finishIsWaiting;
+        // With the two taking the settings row and the scan run in opposite
+        // orders, this would wait for the search while it waits for this.
+        await tx`set local lock_timeout = '4s'`;
+        return tx`update linkedin_search_runs set updated_at = now() where task_id = ${first.task.id} returning id`;
+      });
+      await holdingRow;
+      // The search finishes: it waits for the settings row, holding no scan run.
+      const finishing = finish(first, at("09:20"), pace({ resultPages: 1, jobPages: 0, seconds: 300 }));
+      for (let tries = 0; tries < 200; tries += 1) {
+        if ((await sql`select 1 from pg_locks where not granted`).length) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(await sql`select 1 from pg_locks where not granted`).toHaveLength(1);
+      goOn();
+      expect(await looking).toHaveLength(1);
+      expect((await finishing).task.status).toBe("succeeded");
+    } finally {
+      goOn();
+      await reading.end({ timeout: 1 });
+    }
+  });
+
   it("goes on to daily reads when the first pass ended with a gap no reading can close", async () => {
     // The first pass reads its only lane as far as it can: LinkedIn's paging could not be verified.
     const first = await searchNow(at("09:00"));
