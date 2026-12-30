@@ -227,7 +227,7 @@ A clear ending requires an answered final look, the same account and session, no
 - a month read at the daily ceilings every single day (1,800 pages, 30 hours) costs about $6–18;
 - if every page were as heavy as the heaviest page measured (7.2 MB) and nothing were reused, that same month would cost about $67.
 
-Browser time is under $1 in each of the first two examples, and about $1.80 in the month at the daily ceilings (30 hours); the rest is traffic. Each reading's real megabytes and cost are recorded with it (above), so the first week of half-size readings replaces the assumption with measured numbers.
+Browser time is under $1 in each of the first two examples, and about $1.80 in the month at the daily ceilings (30 hours); the rest is traffic. Each reading's real megabytes and cost are recorded with it (above), so the first readings (half-size for the first three days by default, `COMPASS_LINKEDIN_RAMP_DAYS`) replace the assumption with measured numbers.
 
 *What limits spending.*
 
