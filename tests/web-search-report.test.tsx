@@ -29,9 +29,10 @@ describe("a search row with a web search report", () => {
   it("counts the searches done and says what they found, or what cut them short", () => {
     expect(row(report(all))).toEqual(["done", "Done · 4 of 4 web searches", "1 new web match"]);
     expect(row(report(all, { vacancies: { ...report(all).vacancies, new: 0 } }))).toEqual(["done", "Done · 4 of 4 web searches", "No matches in this sample"]);
-    expect(row(report(half, { reason: "time_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "Time limit reached"]);
-    expect(row(report(["checked", "checked", "checked", "blocked"], { reason: "blocked" }), partial)).toEqual(["partly", "Partly done · 3 of 4 web searches", "1 search blocked"]);
-    expect(row(report(half, { reason: "search_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "12-search limit reached"]);
+    expect(row(report(half, { reason: "time_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "Time limit reached", "1 new web match"]);
+    expect(row(report(half, { reason: "time_limit", vacancies: { ...report(half).vacancies, new: 0 } }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "Time limit reached"]);
+    expect(row(report(["checked", "checked", "checked", "blocked"], { reason: "blocked" }), partial)).toEqual(["partly", "Partly done · 3 of 4 web searches", "1 search blocked", "1 new web match"]);
+    expect(row(report(half, { reason: "search_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "12-search limit reached", "1 new web match"]);
     // Each live search is one page of the operator's page limit, so a lower one stops it first.
     expect(row(report(half, { reason: "search_limit", limit: 2 }), partial)[2]).toBe("Page limit reached");
   });
@@ -59,12 +60,12 @@ describe("a search row with a web search report", () => {
 });
 
 describe("the report", () => {
-  const text = (web: WebSearchReport, when = "yesterday", latest = true) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" latest={latest} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchReport[] = []) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
     expect(html).toContain("|Checked|Design Ops Lead|London · Hybrid|Service Designer|London · Hybrid|Not tried · first next time|Design Ops Lead|London · Remote|");
-    expect(html).toContain("|9 distinct vacancies · 7 opened|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
+    expect(html).toContain("|9 distinct vacancies · 7 opened|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns and opens only the promising ones, so some are skipped unopened. It can still miss openings.|");
   });
 
   it("shows zero new matches but no other empty line, and what went first after a gap", () => {
@@ -91,10 +92,15 @@ describe("the report", () => {
     expect(text(report(half))).not.toContain("more page");
   });
 
-  it("promises what comes first next time only until another search has run", () => {
-    const html = text(report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 }), "yesterday", false);
-    expect(html).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");
-    expect(html).not.toContain("next time");
+  it("promises what comes first next time only until another search has run, then says what that one checked", () => {
+    const gaps = report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 });
+    const none = text(gaps, "yesterday", [report(["checked", "untried", "untried", "blocked"])]);
+    expect(none).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");
+    expect(none).not.toContain("next time");
+    // Whichever of the later searches checked them.
+    const later = text(gaps, "yesterday", [report(["checked", "checked", "untried", "untried"]), report(["checked", "untried", "checked", "checked"])]);
+    expect(later).toContain("|Not tried · checked later|Design Ops Lead|London · Remote|Not confirmed · checked later|Service Designer|London · Remote|Blocked · checked later|");
+    expect(text(report(half), "yesterday", [report(["untried", "untried", "untried", "checked"])])).toContain("|Not tried · 1 checked later|");
   });
 
   it("puts a blocked search next in line, and admits when nothing is known", () => {

@@ -4,13 +4,13 @@ function vacancies(count: number) {
   return `${count} distinct ${count === 1 ? "vacancy" : "vacancies"}`;
 }
 
-/** What a finished search's web part covered: each role and place, then every vacancy once. `latest` when no later search has reported. */
-export function WebSearchReportBody({ report, missedWhen, assistantLabel, latest }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; latest: boolean }) {
+/** What a finished search's web part covered: each role and place, then every vacancy once. `later`: the reports of the searches that ended after it. */
+export function WebSearchReportBody({ report, missedWhen, assistantLabel, later = [] }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; later?: readonly WebSearchReport[] }) {
   if (!report.known) return <div className="ck web-report"><p>No report was saved. We can’t tell which searches ran or how many vacancies {assistantLabel} considered.</p></div>;
   const live = webSearchLiveCount(report);
   const undecided = webSearchUndecided(report);
   return <div className="ck web-report">
-    {webSearchGroups(report, missedWhen, assistantLabel, latest).map((group) => <div key={group.heading}>
+    {webSearchGroups(report, missedWhen, assistantLabel, later).map((group) => <div key={group.heading}>
       <div className="ck-h">{group.heading}</div>
       <ul className="pairs">{group.pairs.map((pair) => {
         const place = webSearchPlace(pair, report.pairs);
@@ -24,6 +24,6 @@ export function WebSearchReportBody({ report, missedWhen, assistantLabel, latest
     </div>
     {undecided && <p className="note">{undecided}</p>}
     {live && <p className="note">{live}</p>}
-    <p className="note">{assistantLabel} checks the first {VACANCIES_PER_SEARCH} distinct vacancies each search returns. It can still miss openings.</p>
+    <p className="note">{assistantLabel} checks the first {VACANCIES_PER_SEARCH} distinct vacancies each search returns and opens only the promising ones, so some are skipped unopened. It can still miss openings.</p>
   </div>;
 }

@@ -156,10 +156,11 @@ export type WebSearchGroup = { heading: string; pairs: WebSearchReportPair[]; no
 /**
  * The report's lists: what was checked (gaps from the search before first),
  * what was blocked and what is left. `missedWhen` says when that search was,
- * for example "yesterday". Only the `latest` report says what comes first next
- * time: after another search, that has happened.
+ * for example "yesterday". `later` holds the reports of the searches that ended
+ * after this one: without any, it says what comes first next time; with them,
+ * what of its gaps they checked.
  */
-export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, latest = true): WebSearchGroup[] {
+export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, later: readonly WebSearchReport[] = []): WebSearchGroup[] {
   const by = (state: WebSearchPairState) => report.pairs.filter((pair) => pair.state === state);
   const checked = by("checked");
   const caughtUp = checked.filter((pair) => pair.missed);
@@ -168,14 +169,22 @@ export function webSearchGroups(report: WebSearchReport, missedWhen: string, ass
   const untried = by("untried");
   // The worker saw more searches than the ones recorded, so a pair without a record may have been searched.
   const loose = report.searches > checked.length + blocked.length;
-  const next = latest ? " · first next time" : "";
+  const latest = later.length === 0;
+  const target = (pair: WebSearchReportPair) => [pair.role, pair.mode, pair.city, pair.countryCode].join("\n").toLowerCase();
+  const since = new Set(later.flatMap((other) => other.pairs).filter((pair) => pair.state === "checked").map(target));
+  const caught = (pairs: WebSearchReportPair[]) => {
+    const count = pairs.filter((pair) => since.has(target(pair))).length;
+    return count ? ` · ${count < pairs.length ? `${count} ` : ""}checked later` : "";
+  };
+  const gap = (pairs: WebSearchReportPair[]) => latest ? " · first next time" : caught(pairs);
+  const unconfirmed = by("unconfirmed");
   const groups: WebSearchGroup[] = [
     { heading: `Checked first · missed ${missedWhen}`, pairs: caughtUp },
     { heading: caughtUp.length ? "Checked next" : "Checked", pairs: rest },
-    { heading: `${loose ? "Not finished" : "Not tried"}${next}`, pairs: untried },
-    { heading: `Not confirmed${next}`, pairs: by("unconfirmed") },
+    { heading: `${loose ? "Not finished" : "Not tried"}${gap(untried)}`, pairs: untried },
+    { heading: `Not confirmed${gap(unconfirmed)}`, pairs: unconfirmed },
     {
-      heading: "Blocked", pairs: blocked,
+      heading: `Blocked${caught(blocked)}`, pairs: blocked,
       note: latest ? `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.` : undefined,
     },
   ];

@@ -75,12 +75,12 @@ function runningLabel(startedAt: Date | null | undefined, usualMinutes: number |
   return parts.length ? `Searching · ${parts.join(", ")}` : "Searching";
 }
 
-/** What a finished search's web part adds: its count for the label, and the line under it. */
+/** What a finished search's web part adds: its count for the label, and the lines under it. */
 function webSearchLines(web: WebSearchReport, stopped: unknown) {
   const gap = webSearchGapLabel(web);
   // Every search was done, but the time ran out on something after it.
   const cut = !gap && stopped === "time_limit" ? ["Time limit reached"] : [];
-  return { progress: webSearchProgress(web), notes: gap ? [gap] : [...cut, webSearchMatches(web)] };
+  return { progress: webSearchProgress(web), notes: gap ? [gap, ...(web.vacancies.new ? [webSearchMatches(web)] : [])] : [...cut, webSearchMatches(web)] };
 }
 
 /** Whether a search read anything besides the public web. */
