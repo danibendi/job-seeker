@@ -60,12 +60,12 @@ describe("a search row with a web search report", () => {
 });
 
 describe("the report", () => {
-  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchLater = null) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchLater<string> = null) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
     expect(html).toContain("|Checked|Design Ops Lead|London · Hybrid|Service Designer|London · Hybrid|Not tried · first next time|Design Ops Lead|London · Remote|");
-    expect(html).toContain("|9 distinct vacancies · 7 opened|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns and opens only the promising ones, so some are skipped unopened. It can still miss openings.|");
+    expect(html).toContain("|9 distinct vacancies|Opened|7|Not opened|2|What came of them|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit checks the first 5 distinct vacancies each search returns and opens only the promising ones. It can still miss openings.|");
   });
 
   it("shows zero new matches but no other empty line, and what went first after a gap", () => {
@@ -73,7 +73,9 @@ describe("the report", () => {
     web.pairs[2].missed = true;
     const html = text(web);
     expect(html).toContain("|Checked first · missed yesterday|Design Ops Lead|London · Remote|Checked next|");
-    expect(html).toContain("|1 distinct vacancy · 0 opened|New matches|0|Skipped|1|Different kind of role|1|Orbit");
+    expect(html).toContain("|1 distinct vacancy|Opened|0|Not opened|1|What came of it|New matches|0|Skipped|1|Different kind of role|1|Orbit");
+    expect(text(report(all, { vacancies: { distinct: 2, opened: 2, new: 2, known: 0, skipped: {} } }))).toContain("|2 distinct vacancies|Opened|2|What came of them|New matches|2|Orbit");
+    expect(text(report(all, { vacancies: { distinct: 0, opened: 0, new: 0, known: 0, skipped: {} } }))).toContain("|0 distinct vacancies|New matches|0|Orbit");
   });
 
   it("says how many live searches ran when that is not one for each pair", () => {
@@ -92,14 +94,19 @@ describe("the report", () => {
     expect(text(report(half))).not.toContain("more page");
   });
 
-  it("promises what comes first next time only until another search has run, then says what that one checked", () => {
+  it("promises what comes first next time only until another search has run, then says which one checked it", () => {
     const gaps = report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 });
-    const none = text(gaps, "yesterday", new Set());
+    const none = text(gaps, "yesterday", new Map());
     expect(none).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");
     expect(none).not.toContain("next time");
-    const later = text(gaps, "yesterday", new Set([1, 2, 3]));
-    expect(later).toContain("|Not tried · checked later|Design Ops Lead|London · Remote|Not confirmed · checked later|Service Designer|London · Remote|Blocked · checked later|");
-    expect(text(report(half), "yesterday", new Set([3]))).toContain("|Not tried · 1 checked later|");
+    const later = text(gaps, "yesterday", new Map([[1, "Wed 25 Nov 09:00"], [2, "Today 08:00"], [3, null]]));
+    expect(later).toContain("|Not tried|Design Ops Lead|London · Remote|Checked in a later search: today 08:00.|Not confirmed|Service Designer|London · Remote|Checked later, when an older search was tried again.|Blocked|Service Designer|London · Hybrid|Checked in a later search: Wed 25 Nov 09:00.|");
+    // The pairs one search checked are named together, apart from the others.
+    const gap = (...checked: Array<string | undefined>) => text(report(["checked", ...checked.map(() => "untried" as const)]), "yesterday", new Map(checked.flatMap((when, index) => when ? [[index + 1, when] as const] : [])));
+    expect(gap("Today 08:00", "Today 08:00")).toContain("|Both checked in a later search: today 08:00.|");
+    expect(gap("Yesterday 08:00", "Yesterday 08:00", "Yesterday 08:00")).toContain("|All 3 checked in a later search: yesterday 08:00.|");
+    expect(gap("Today 08:00", "Today 08:00", undefined)).toContain("|Not tried|Service Designer|London · Hybrid|Design Ops Lead|London · Remote|These 2 were checked in a later search: today 08:00.|Service Designer|London · Remote|Not checked since.|");
+    expect(gap("Yesterday 08:00", "Today 08:00")).toContain("|This one was checked in a later search: yesterday 08:00.|Design Ops Lead|London · Remote|This one was checked in a later search: today 08:00.|");
   });
 
   it("puts a blocked search next in line, and admits when nothing is known", () => {

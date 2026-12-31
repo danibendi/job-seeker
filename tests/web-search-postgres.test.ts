@@ -133,10 +133,11 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   }
 
   const skip = (name: string, reason: Vacancy["reason"] = "location"): Vacancy => ({ link: `https://careers.web-search-test.example/${name}`, company: `Company ${name}`, title: "Synthetic role", decision: "skipped", reason });
-  /** What a search's report says about its gaps, asked for that search alone. */
+  /** The gaps of a search checked since, by the search that did, asked for that search alone. "older" stands for a search asked for before it. */
   const later = async (run: { id: string }) => {
     const found = (await web.getWebSearchReports((await import("../src/db")).getDb(), [run.id])).get(run.id)!.later;
-    return found && [...found].sort();
+    const tasks = await sql`select id, created_at from agent_tasks where id::text like ${`${TASK}%`}`;
+    return found && Object.fromEntries([...found].map(([place, askedAt]) => [place, askedAt ? tasks.find((task) => task.created_at.getTime() === askedAt.getTime())?.id : "older"]));
   };
   const states = (report: WebSearchReport | null | undefined) => report?.pairs.map((pair) => pair.state);
 
@@ -307,25 +308,32 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
       await runAll(other);
       await other.complete();
       expect(states(await other.report())).toEqual(["checked"]);
-      expect(await later(gap)).toEqual([]);
+      expect(await later(gap)).toEqual({});
     }
     await prefer(["later role"], { remote: false, workModes: ["onsite", "hybrid"], locations: [wide] });
     const cover = await search();
     await cover.start();
     await runAll(cover);
     // Not before that search has ended.
-    expect(await later(gap)).toEqual([]);
+    expect(await later(gap)).toEqual({});
     await cover.complete();
-    expect(await later(gap)).toEqual([0]);
+    expect(await later(gap)).toEqual({ 0: cover.id });
     expect(await later(cover)).toBeNull();
+    // A search after that one checks it once more: the first to do so is named.
+    const again = await search();
+    await again.start();
+    await runAll(again);
+    await again.complete();
+    expect(await later(gap)).toEqual({ 0: cover.id });
   });
 
-  it("adds up what several later searches checked", async () => {
+  it("names for each gap the later search that checked it", async () => {
     await prefer(["Added Role A", "Added Role B"], { remote: false });
     const gap = await search();
     await gap.start();
     await gap.complete({ stopped: "time_limit" });
-    for (const [found, words] of [[[0], "first"], [[0, 1], "second"]] as const) {
+    const found: Record<string, string> = {};
+    for (const [place, words] of ["first", "second"].entries()) {
       const run = await search();
       await run.start({ max_searches: 1 });
       const [pair] = (await run.plan()).searches;
@@ -333,6 +341,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
       await run.record(pair.search_id, words, [skip(words)]);
       await run.complete({ stopped: "search_limit" });
       expect(states(await run.report())?.filter((state) => state === "checked")).toHaveLength(1);
+      found[place] = run.id;
       expect(await later(gap)).toEqual(found);
     }
   });
@@ -349,7 +358,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await gap.start();
     expect((await gap.plan()).searches.map(({ work }) => work)).toEqual(["remote", ["hybrid"]]);
     await gap.complete({ stopped: "time_limit" });
-    expect([await later(older), await later(gap)]).toEqual([[], null]);
+    expect([await later(older), await later(gap)]).toEqual([{}, null]);
     await older.again();
     await older.start();
     await older.update({ searches: [{ n: 1, query: "two" }] });
@@ -357,7 +366,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await older.complete();
     expect(states(await older.report())).toEqual(["checked", "checked"]);
     // The hybrid search was from before; only the remote one came after.
-    expect([await later(older), await later(gap)]).toEqual([null, [0]]);
+    expect([await later(older), await later(gap)]).toEqual([null, { 0: "older" }]);
   });
 
   it("leaves the pairs beyond its limit for the next search and reports searches past it", async () => {

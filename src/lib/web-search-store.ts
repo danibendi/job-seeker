@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, desc, eq, exists, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { getDb } from "@/db";
@@ -501,28 +501,32 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
 }
 
 /**
- * The finished reports of the searches a screen lists, by task, each with what
- * the searches after it checked. That is read from every search, also from
- * those the screen does not list.
+ * The finished reports of the searches a screen lists, by task, each with which
+ * of its gaps were checked since and by which search. That is read from every
+ * search, also from those the screen does not list.
  */
 export async function getWebSearchReports(store: Tx | Database, taskIds: readonly string[]) {
-  const reports = new Map<string, { report: WebSearchReport; later: Set<number> | null }>();
+  const reports = new Map<string, { report: WebSearchReport; later: Map<number, Date | null> | null }>();
   if (!taskIds.length) return reports;
   const listed = and(inArray(webSearchRuns.taskId, [...taskIds]), isNotNull(webSearchRuns.report));
   const rows = await store.select({ taskId: webSearchRuns.taskId, report: webSearchRuns.report }).from(webSearchRuns).where(listed);
   const [last] = await store.select({ taskId: webSearchRuns.taskId }).from(webSearchRuns).where(isNotNull(webSearchRuns.finishedAt)).orderBy(...LAST_TO_END).limit(1);
-  for (const row of rows) reports.set(row.taskId, { report: row.report!, later: row.taskId === last?.taskId ? null : new Set() });
-  // The same role and place, with at least its work modes and its area. When it was
-  // checked decides, not when its search ended: an old search can be tried again.
+  for (const row of rows) reports.set(row.taskId, { report: row.report!, later: row.taskId === last?.taskId ? null : new Map() });
+  // The first to check the same role and place since, with at least its work modes and its area.
+  // When it was checked decides, not when its search ended: an old search can be tried again.
   const other = alias(webSearchPairs, "other_pairs");
-  const gaps = await store.select({ taskId: webSearchPairs.taskId, runOrder: webSearchPairs.runOrder }).from(webSearchPairs)
+  const [own, since] = [alias(agentTasks, "own_task"), alias(agentTasks, "later_task")];
+  const gaps = await store.selectDistinctOn([webSearchPairs.taskId, webSearchPairs.runOrder], { taskId: webSearchPairs.taskId, runOrder: webSearchPairs.runOrder, askedAt: own.createdAt, laterAskedAt: since.createdAt }).from(webSearchPairs)
     .innerJoin(webSearchRuns, eq(webSearchRuns.taskId, webSearchPairs.taskId))
-    .where(and(listed, ne(webSearchPairs.state, "checked"), exists(store.select({ found: sql`1` }).from(other).where(and(
+    .innerJoin(other, and(
       eq(other.state, "checked"), sql`${other.recordedAt} > ${webSearchRuns.finishedAt}`,
       sql`lower(${other.role}) = lower(${webSearchPairs.role})`, sql`lower(${other.city}) = lower(${webSearchPairs.city})`,
       eq(other.countryCode, webSearchPairs.countryCode), eq(other.mode, webSearchPairs.mode),
       sql`${other.workModes} @> ${webSearchPairs.workModes}`, sql`coalesce(${other.radiusKm}, 0) >= coalesce(${webSearchPairs.radiusKm}, 0)`,
-    )))));
-  for (const gap of gaps) reports.get(gap.taskId)?.later?.add(gap.runOrder);
+    ))
+    .innerJoin(own, eq(own.id, webSearchPairs.taskId)).innerJoin(since, eq(since.id, other.taskId))
+    .where(and(listed, ne(webSearchPairs.state, "checked")))
+    .orderBy(asc(webSearchPairs.taskId), asc(webSearchPairs.runOrder), asc(other.recordedAt));
+  for (const gap of gaps) reports.get(gap.taskId)?.later?.set(gap.runOrder, gap.laterAskedAt > gap.askedAt ? gap.laterAskedAt : null);
   return reports;
 }
