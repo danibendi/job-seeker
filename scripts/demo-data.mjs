@@ -366,9 +366,6 @@ async function insertWebSearches(tx, anchor) {
     // No real preferences stand behind this plan, so the first real search starts a fresh one.
     await tx`insert into web_search_runs (task_id, policy_hash, attempt, search_limit, posting_limit, deadline_at, previous_run_at, evidence, stop_reason, report, finished_at, created_at, updated_at) values
       (${id}, ${createHash("sha256").update("demo").digest("hex")}, 1, ${report.limit}, 60, ${completed}, ${report.previousRunAt}, ${tx.json({ calls: {}, pages: [], total: {}, opened: {}, listed: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
-    await tx`insert into activity_log (actor, type, message, payload, created_at) values
-      ('system', 'agent_task_started', 'Started search task.', ${tx.json({ task_id: id, demo: true, synthetic: true })}, ${started}),
-      ('system', 'agent_task_succeeded', 'Completed search task.', ${tx.json({ task_id: id, demo: true, synthetic: true })}, ${completed})`;
     // The pairs behind the report: from them an older report knows what a later search checked.
     for (const [runOrder, pair] of report.pairs.entries()) {
       const done = pair.state === "checked";
