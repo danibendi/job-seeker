@@ -896,7 +896,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await run.update({ searches: [{ n: 1, query: "shared" }] });
     await run.record(search_id, "shared", [{ ...job, decision: "already_known" }]);
     await run.complete();
-    expect(await run.report()).toMatchObject({ vacancies: { distinct: 1, new: 0, known: 1 } });
+    expect(await run.report()).toMatchObject({ watchlistNew: 1, vacancies: { distinct: 1, new: 0, known: 1 } });
   });
 
   it("keeps no report for a search that follows no plan, and explains one with nothing to plan", async () => {

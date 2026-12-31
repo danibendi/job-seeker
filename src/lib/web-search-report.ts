@@ -62,6 +62,8 @@ export type WebSearchReport = {
   /** False when neither the worker nor the assistant left any trace of progress. */
   known: boolean;
   previousRunAt: string | null;
+  /** New jobs this search saved from Watchlist sites, which its vacancies count as known; left out when that is none. */
+  watchlistNew?: number;
   vacancies: {
     distinct: number;
     opened: number;
@@ -116,6 +118,11 @@ export function webSearchGapLabel(report: WebSearchReport): string | null {
 /** "1 new web match", or that this sample had none. */
 export function webSearchMatches(report: WebSearchReport) {
   return report.vacancies.new ? plural(report.vacancies.new, "new web match", "new web matches") : "No matches in this sample";
+}
+
+/** "1 new Watchlist match": what the same search saved from Watchlist sites, told apart from what the web gave. Nothing when that is none. */
+export function webSearchWatchlistMatches(report: WebSearchReport) {
+  return report.watchlistNew ? [plural(report.watchlistNew, "new Watchlist match", "new Watchlist matches")] : [];
 }
 
 const WORK_MODE_LABELS: Record<string, string> = { onsite: "On-site", hybrid: "Hybrid" };

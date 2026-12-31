@@ -57,6 +57,16 @@ describe("a search row with a web search report", () => {
     expect(row(report(all), { result: { status: "partial", stopped: "time_limit" } })).toEqual(["partly", "Partly done · 4 of 4 web searches", "Time limit reached", "1 new web match"]);
   });
 
+  it("tells what came from Watchlist sites apart from what the web gave", () => {
+    const both = (states: WebSearchPairState[], overrides: Partial<WebSearchReport> = {}) => report(states, { watchlistNew: 1, ...overrides });
+    expect(row(both(all))).toEqual(["done", "Done · 4 of 4 web searches", "1 new web match", "1 new Watchlist match"]);
+    expect(row(both(all, { watchlistNew: 2, vacancies: { ...report(all).vacancies, new: 0 } })).slice(2)).toEqual(["No matches in this sample", "2 new Watchlist matches"]);
+    expect(row(both(half, { reason: "time_limit", vacancies: { ...report(half).vacancies, new: 0 } }), partial).slice(2)).toEqual(["Time limit reached", "1 new Watchlist match"]);
+    expect(row(both(half, { reason: "stopped_early" }), { status: "failed", result: null }).slice(2)).toEqual(["1 new web match", "1 new Watchlist match"]);
+    expect(row(both(half, { known: false }), { status: "failed", result: null }).slice(2)).toEqual(["Web search progress unknown", "1 new Watchlist match"]);
+    expect(row(both([], { skipped: "no_roles" }), { result: { watchlist_coverage: { due: 1, saved: 1 } } })).toEqual(["done", "Done", "Web search skipped: no target roles set", "1 new Watchlist match"]);
+  });
+
   it("explains a search that failed, was cancelled or had nothing to search for", () => {
     expect(row(report(half, { reason: "stopped_early" }), { status: "failed", result: null })).toEqual(["failed", "Didn’t finish · 2 of 4 web searches", "1 new web match"]);
     expect(row(report(half, { known: false }), { status: "failed", result: null })).toEqual(["failed", "Didn’t finish", "Web search progress unknown"]);

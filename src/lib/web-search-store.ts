@@ -461,8 +461,10 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
   const skipped = run.skipped as WebSearchSkip | null;
   const claimed = inState("unconfirmed").filter((pair) => pair.attempt === run.attempt).length;
   const settled = checked.length + inState("blocked").length;
+  const saved = await savedVacancies(tx, task);
+  const watchlistNew = saved.filter((job) => job.watchlist).length;
   const counted = countWebVacancies(vacancies.map((row) => row.vacancy), {
-    saved: skipped ? [] : await savedVacancies(tx, task), pages: new Set(run.evidence.pages), unfinished: settled < pairs.length && used > settled,
+    saved: skipped ? [] : saved, pages: new Set(run.evidence.pages), unfinished: settled < pairs.length && used > settled,
     unlisted: Object.entries(run.evidence.opened).reduce((sum, [attempt, count]) => sum + Math.max(0, count - (run.evidence.listed[attempt] ?? 0)), 0),
   });
   // An assistant that saw a limit coming and finished says nothing about it.
@@ -480,6 +482,7 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
     }),
     known: skipped !== null || stopReason !== null || counted.distinct > 0 || Object.keys(run.evidence.total).length > 0 || pairs.some((pair) => pair.outcome !== null),
     previousRunAt: run.previousRunAt?.toISOString() ?? null,
+    ...(watchlistNew ? { watchlistNew } : {}),
     vacancies: counted,
   };
   await tx.update(webSearchRuns).set({ report, finishedAt: now, updatedAt: now }).where(eq(webSearchRuns.taskId, task.id));

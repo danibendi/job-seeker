@@ -2,7 +2,7 @@ import { isPartialSearchResult } from "./agent-tasks";
 import { isInterruptedTask } from "./assistant-status";
 import { linkedinContinuesLater } from "./linkedin-continuation";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
-import { webSearchCaughtUp, webSearchComplete, webSearchGapLabel, webSearchMatches, webSearchProgress, webSearchSkipLabel, type WebSearchLater, type WebSearchReport } from "./web-search-report";
+import { webSearchCaughtUp, webSearchComplete, webSearchGapLabel, webSearchMatches, webSearchProgress, webSearchSkipLabel, webSearchWatchlistMatches, type WebSearchLater, type WebSearchReport } from "./web-search-report";
 
 /** How many searches Activity → Searches lists at first and adds per "Show more". */
 export const SEARCH_PAGE_SIZE = 20;
@@ -81,7 +81,7 @@ function webSearchLines(web: WebSearchReport, stopped: unknown, later: WebSearch
   const caughtUp = webSearchCaughtUp(web, later);
   // Every search was done, but the time ran out on something after it.
   const cut = !gap && stopped === "time_limit" ? ["Time limit reached"] : [];
-  return { progress: webSearchProgress(web), notes: gap ? [gap, ...(caughtUp ? [caughtUp] : []), ...(web.vacancies.new ? [webSearchMatches(web)] : [])] : [...cut, webSearchMatches(web)] };
+  return { progress: webSearchProgress(web), notes: gap ? [gap, ...(caughtUp ? [caughtUp] : []), ...(web.vacancies.new ? [webSearchMatches(web)] : []), ...webSearchWatchlistMatches(web)] : [...cut, webSearchMatches(web), ...webSearchWatchlistMatches(web)] };
 }
 
 /** Whether a search read anything besides the public web. */
@@ -94,7 +94,7 @@ function readOtherSources(result: SearchRowTask["result"]) {
 function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web: WebSearchReport | null, later: WebSearchLater): SearchOutcome {
   const lines = web && !web.skipped ? webSearchLines(web, task.result?.stopped, later) : null;
   const skipped = web?.skipped ? webSearchSkipLabel(web.skipped) : null;
-  const skippedNotes = skipped ? [`Web search skipped: ${skipped.toLowerCase()}`] : [];
+  const skippedNotes = web && skipped ? [`Web search skipped: ${skipped.toLowerCase()}`, ...webSearchWatchlistMatches(web)] : [];
   if (evaluations.active > 0) {
     return {
       kind: "checking", tone: "brand", label: `Checking roles · ${evaluations.total - evaluations.active} of ${evaluations.total}`,
@@ -118,10 +118,10 @@ function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web:
 function endedSearch(kind: "failed" | "cancelled", label: string, web: WebSearchReport | null, later: WebSearchLater): SearchOutcome {
   const tone = kind === "failed" ? "bad" as const : "neutral" as const;
   if (!web) return { kind, tone, label, notes: [] };
-  if (web.skipped) return { kind, tone, label, notes: [`Web search skipped: ${webSearchSkipLabel(web.skipped).toLowerCase()}`] };
-  if (!web.known) return { kind, tone, label, notes: ["Web search progress unknown"] };
+  if (web.skipped) return { kind, tone, label, notes: [`Web search skipped: ${webSearchSkipLabel(web.skipped).toLowerCase()}`, ...webSearchWatchlistMatches(web)] };
+  if (!web.known) return { kind, tone, label, notes: ["Web search progress unknown", ...webSearchWatchlistMatches(web)] };
   const caughtUp = webSearchCaughtUp(web, later);
-  return { kind, tone, label: `${label} · ${webSearchProgress(web)}`, notes: [...(caughtUp ? [caughtUp] : []), ...(webSearchComplete(web) || web.vacancies.new ? [webSearchMatches(web)] : [])] };
+  return { kind, tone, label: `${label} · ${webSearchProgress(web)}`, notes: [...(caughtUp ? [caughtUp] : []), ...(webSearchComplete(web) || web.vacancies.new ? [webSearchMatches(web)] : []), ...webSearchWatchlistMatches(web)] };
 }
 
 /**

@@ -524,8 +524,9 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .srow .disclosure summary { scroll-margin-block: 36px 150px; }
 .srow .disclosure:not([open]) summary { scroll-margin-top: 130px; }
 .srow .disclosure + .disclosure { margin: 0; }
-/* The line in focus is held just below the date, so neither hides the other. */
-.srow .disclosure summary:focus-visible { position: sticky; z-index: 3; top: calc(var(--appbar-measured, var(--appbar-h)) + 30px); background: var(--surface); outline-offset: 0; outline-color: var(--brand); }
+/* The line in focus is held right below the date, so neither hides the other. The report fades out below it, clear of the outline. */
+.srow.with-report:has(.disclosure[open]):has(summary:focus-visible) .title { padding-bottom: 0; margin-bottom: 80px; }
+.srow .disclosure summary:focus-visible { position: sticky; z-index: 3; top: calc(var(--appbar-measured, var(--appbar-h)) + 24px); margin-inline: -8px; padding-inline: 8px; background: var(--surface); outline-offset: -3px; outline-color: var(--brand); box-shadow: 0 4px 4px var(--surface); }
 .srow .disclosure summary:hover .small { color: var(--brand); }
 .web-report { color: var(--ink-2); max-width: 46ch; gap: 12px; font-size: 13px; }
 .web-report .coverage, .web-report .counts { display: grid; gap: 12px; align-content: start; }
