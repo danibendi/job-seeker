@@ -206,6 +206,13 @@ function checkedSince(report: WebSearchReport, gaps: WebSearchReportPair[], late
   });
 }
 
+/** For the closed row of a search that left gaps: that later searches checked every one of them. */
+export function webSearchCaughtUp(report: WebSearchReport, later: WebSearchLater) {
+  const gaps = report.pairs.flatMap((pair, index) => pair.state === "checked" ? [] : [index]);
+  if (!report.known || !later || !gaps.length || !gaps.every((index) => later.has(index))) return null;
+  return gaps.length === 1 ? "The one missed was checked later" : `The ${gaps.length} missed were checked later`;
+}
+
 /**
  * How many live searches really ran, when that is not one for each role and
  * place: words tried twice, or a last batch that went past the limit.
@@ -218,16 +225,15 @@ export function webSearchLiveCount(report: WebSearchReport) {
 
 /**
  * How many of the vacancies were opened, as a sentence: next to the outcomes the
- * bare number looks like one of them. A page opened for an unknown vacancy may
- * have been one of the others, so then nothing is said about those.
+ * bare number looks like one of them. It gives no reason for the others, which
+ * may have been judged from the search result or have a page that did not load.
  */
 export function webSearchOpened({ vacancies: { distinct, opened, undecided } }: WebSearchReport, assistantLabel: string) {
+  // A page opened for an unknown vacancy may have been one of these.
   if (!distinct || (undecided && !opened)) return null;
-  const rest = distinct - opened;
-  if (rest === 0) return `${assistantLabel} opened ${distinct === 1 ? "it" : `all ${distinct}`}.`;
-  if (undecided) return `${assistantLabel} opened ${opened} of them.`;
-  if (!opened) return `${assistantLabel} ${distinct === 1 ? "did not open it: the search result was enough to judge it" : "opened none of them: the search results were enough to judge them"}.`;
-  return `${assistantLabel} opened ${opened} of them and judged the other ${rest === 1 ? "one" : rest} from the search results.`;
+  if (!opened) return `${assistantLabel} ${distinct === 1 ? "did not open it" : "opened none of them"}.`;
+  const all = distinct === 1 ? "it" : distinct === 2 ? "both" : `all ${distinct}`;
+  return `${assistantLabel} opened ${opened === distinct ? all : `${opened} of them`}.`;
 }
 
 /** Pages a search opened, without anything on record about what they showed. */

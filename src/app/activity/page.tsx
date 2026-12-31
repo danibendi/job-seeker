@@ -71,7 +71,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const now = new Date();
   const interruptedRequests = new Set(data.interruptedRequestIds);
   const usualMinutes = usualSearchMinutes(data.searches);
-  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes, search.webSearch) }));
+  const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes, search.webSearch, search.webSearchLater) }));
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;

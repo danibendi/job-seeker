@@ -2,7 +2,7 @@ import { isPartialSearchResult } from "./agent-tasks";
 import { isInterruptedTask } from "./assistant-status";
 import { linkedinContinuesLater } from "./linkedin-continuation";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "./time";
-import { webSearchComplete, webSearchGapLabel, webSearchMatches, webSearchProgress, webSearchSkipLabel, type WebSearchReport } from "./web-search-report";
+import { webSearchCaughtUp, webSearchComplete, webSearchGapLabel, webSearchMatches, webSearchProgress, webSearchSkipLabel, type WebSearchLater, type WebSearchReport } from "./web-search-report";
 
 /** How many searches Activity → Searches lists at first and adds per "Show more". */
 export const SEARCH_PAGE_SIZE = 20;
@@ -76,11 +76,12 @@ function runningLabel(startedAt: Date | null | undefined, usualMinutes: number |
 }
 
 /** What a finished search's web part adds: its count for the label, and the lines under it. */
-function webSearchLines(web: WebSearchReport, stopped: unknown) {
+function webSearchLines(web: WebSearchReport, stopped: unknown, later: WebSearchLater) {
   const gap = webSearchGapLabel(web);
+  const caughtUp = webSearchCaughtUp(web, later);
   // Every search was done, but the time ran out on something after it.
   const cut = !gap && stopped === "time_limit" ? ["Time limit reached"] : [];
-  return { progress: webSearchProgress(web), notes: gap ? [gap, ...(web.vacancies.new ? [webSearchMatches(web)] : [])] : [...cut, webSearchMatches(web)] };
+  return { progress: webSearchProgress(web), notes: gap ? [gap, ...(caughtUp ? [caughtUp] : []), ...(web.vacancies.new ? [webSearchMatches(web)] : [])] : [...cut, webSearchMatches(web)] };
 }
 
 /** Whether a search read anything besides the public web. */
@@ -90,8 +91,8 @@ function readOtherSources(result: SearchRowTask["result"]) {
   return Boolean(result?.linkedin_coverage) || ["due", "saved", "not_fit"].some((key) => Number(watchlist[key]) > 0);
 }
 
-function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web: WebSearchReport | null): SearchOutcome {
-  const lines = web && !web.skipped ? webSearchLines(web, task.result?.stopped) : null;
+function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web: WebSearchReport | null, later: WebSearchLater): SearchOutcome {
+  const lines = web && !web.skipped ? webSearchLines(web, task.result?.stopped, later) : null;
   const skipped = web?.skipped ? webSearchSkipLabel(web.skipped) : null;
   const skippedNotes = skipped ? [`Web search skipped: ${skipped.toLowerCase()}`] : [];
   if (evaluations.active > 0) {
@@ -114,12 +115,13 @@ function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web:
 }
 
 /** A search that ended early: how far its web part got, or that nobody can tell. */
-function endedSearch(kind: "failed" | "cancelled", label: string, web: WebSearchReport | null): SearchOutcome {
+function endedSearch(kind: "failed" | "cancelled", label: string, web: WebSearchReport | null, later: WebSearchLater): SearchOutcome {
   const tone = kind === "failed" ? "bad" as const : "neutral" as const;
   if (!web) return { kind, tone, label, notes: [] };
   if (web.skipped) return { kind, tone, label, notes: [`Web search skipped: ${webSearchSkipLabel(web.skipped).toLowerCase()}`] };
   if (!web.known) return { kind, tone, label, notes: ["Web search progress unknown"] };
-  return { kind, tone, label: `${label} · ${webSearchProgress(web)}`, notes: webSearchComplete(web) || web.vacancies.new ? [webSearchMatches(web)] : [] };
+  const caughtUp = webSearchCaughtUp(web, later);
+  return { kind, tone, label: `${label} · ${webSearchProgress(web)}`, notes: [...(caughtUp ? [caughtUp] : []), ...(webSearchComplete(web) || web.vacancies.new ? [webSearchMatches(web)] : [])] };
 }
 
 /**
@@ -127,12 +129,13 @@ function endedSearch(kind: "failed" | "cancelled", label: string, web: WebSearch
  * `waitReason` is what a queued search waits for (for example "Orbit is paused",
  * see taskWaitReason). "Checking roles · 6 of 14" counts finished
  * checks, failed ones included, as progress. `web` is the report of a search
- * that planned its web searches; others are described as before.
+ * that planned its web searches, `later` what was checked since of the ones it
+ * left; other searches are described as before.
  */
-export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date(), usualMinutes: number | null = null, web: WebSearchReport | null = null): SearchOutcome {
-  if (task.status === "succeeded") return finishedSearch(task, evaluations, web);
-  if (task.status === "failed") return endedSearch("failed", "Didn’t finish", web);
-  if (task.status === "cancelled") return endedSearch("cancelled", "Cancelled", web);
+export function searchOutcome(task: SearchRowTask, evaluations: EvaluationCounts, waitReason: string | null, now = new Date(), usualMinutes: number | null = null, web: WebSearchReport | null = null, later: WebSearchLater = null): SearchOutcome {
+  if (task.status === "succeeded") return finishedSearch(task, evaluations, web, later);
+  if (task.status === "failed") return endedSearch("failed", "Didn’t finish", web, later);
+  if (task.status === "cancelled") return endedSearch("cancelled", "Cancelled", web, later);
   if (task.status === "waiting_for_user") return { kind: "hold", tone: "warn", label: "On hold", notes: [] };
   if (task.status === "running" && !isInterruptedTask(task, now)) return { kind: "running", tone: "brand", label: runningLabel(task.startedAt, usualMinutes, now), notes: [] };
   // Queued, or running on a worker that stopped: it starts again when a worker can take it.

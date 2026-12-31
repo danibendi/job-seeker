@@ -516,8 +516,10 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 .srow.with-report, .srow.with-answer { align-items: start; }
 .srow.with-report .meta { color: var(--ink-2); }
 .srow.with-report .meta.outcome { font-weight: 600; }
-/* The date stays in view while its report is read, so two open reports are not mixed up. */
-.srow.with-report:has(.disclosure[open]) .title { position: sticky; z-index: 2; top: var(--appbar-measured, var(--appbar-h)); margin-block: -6px; padding-block: 6px; background: var(--surface); }
+/* The date stays in view while its report is read, so two open reports are not mixed up.
+   It leaves with the report's last lines: the margin, taken back by the next line, ends its hold early. */
+.srow.with-report:has(.disclosure[open]) .title { position: sticky; z-index: 2; top: var(--appbar-measured, var(--appbar-h)); margin-block: -6px 74px; padding-block: 6px; background: var(--surface); }
+.srow.with-report:has(.disclosure[open]) .title + .meta { margin-top: -78px; }
 .srow .disclosure { overflow: visible; }
 .srow .disclosure summary { scroll-margin-block: 36px 150px; }
 .srow .disclosure + .disclosure { margin: 0; }

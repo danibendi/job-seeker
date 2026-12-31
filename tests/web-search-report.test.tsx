@@ -19,8 +19,8 @@ const report = (states: WebSearchPairState[], overrides: Partial<WebSearchReport
 const all: WebSearchPairState[] = ["checked", "checked", "checked", "checked"];
 const half: WebSearchPairState[] = ["checked", "checked", "untried", "untried"];
 /** The label and the lines under it, as the row shows them. */
-const row = (web: WebSearchReport, overrides: Partial<SearchRowTask> = {}, evaluations = NO_EVALUATIONS) => {
-  const outcome = searchOutcome(task(overrides), evaluations, null, now, null, web);
+const row = (web: WebSearchReport, overrides: Partial<SearchRowTask> = {}, evaluations = NO_EVALUATIONS, later: WebSearchLater = null) => {
+  const outcome = searchOutcome(task(overrides), evaluations, null, now, null, web, later);
   return [outcome.kind, outcome.label, ...outcome.notes];
 };
 const partial = { result: { web_search_coverage: { complete: false } } };
@@ -35,6 +35,19 @@ describe("a search row with a web search report", () => {
     expect(row(report(half, { reason: "search_limit" }), partial)).toEqual(["partly", "Partly done · 2 of 4 web searches", "12-search limit reached", "1 new web match"]);
     // Each live search is one page of the operator's page limit, so a lower one stops it first.
     expect(row(report(half, { reason: "search_limit", limit: 2 }), partial)[2]).toBe("Page limit reached");
+  });
+
+  it("says that later searches checked what this one left, once they checked all of it", () => {
+    const since = (...gaps: number[]) => new Map(gaps.map((gap) => [gap, { taskId: "later", askedAt: now, older: false }]));
+    const cut = report(half, { reason: "time_limit" });
+    expect(row(cut, partial, NO_EVALUATIONS, since(2, 3))).toEqual(["partly", "Partly done · 2 of 4 web searches", "Time limit reached", "The 2 missed were checked later", "1 new web match"]);
+    expect(row(cut, partial, NO_EVALUATIONS, since(2))).toEqual(row(cut, partial));
+    expect(row(cut, partial, NO_EVALUATIONS, since())).toEqual(row(cut, partial));
+    expect(row(report(["checked", "checked", "checked", "blocked"], { reason: "blocked" }), partial, NO_EVALUATIONS, since(3))).toEqual(["partly", "Partly done · 3 of 4 web searches", "1 search blocked", "The one missed was checked later", "1 new web match"]);
+    expect(row(report(half, { reason: "stopped_early" }), { status: "failed", result: null }, NO_EVALUATIONS, since(2, 3))).toEqual(["failed", "Didn’t finish · 2 of 4 web searches", "The 2 missed were checked later", "1 new web match"]);
+    // Nothing was missed, or nobody can tell.
+    expect(row(report(all), {}, NO_EVALUATIONS, since())).toEqual(row(report(all)));
+    expect(row(report(half, { known: false, reason: "unreported" }), partial, NO_EVALUATIONS, since(2, 3)).join()).not.toContain("missed");
   });
 
   it("keeps what LinkedIn adds, and says when only the end was cut", () => {
@@ -65,7 +78,7 @@ describe("the report", () => {
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
     expect(html).toContain("|Checked|Design Ops Lead|London · Hybrid|Service Designer|London · Hybrid|Not tried · first next time|Design Ops Lead|London · Remote|");
-    expect(html).toContain("|9 distinct vacancies|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit opened 7 of them and judged the other 2 from the search results.|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
+    expect(html).toContain("|9 distinct vacancies|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit opened 7 of them.|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
   });
 
   it("shows the three totals also at zero, but no empty reason, and what went first after a gap", () => {
@@ -73,9 +86,17 @@ describe("the report", () => {
     web.pairs[2].missed = true;
     const html = text(web);
     expect(html).toContain("|Checked first · missed yesterday|Design Ops Lead|London · Remote|Checked next|");
-    expect(html).toContain("|1 distinct vacancy|New matches|0|Already known|0|Skipped|1|Different kind of role|1|Orbit did not open it: the search result was enough to judge it.|Orbit checks");
-    expect(text(report(all, { vacancies: { distinct: 2, opened: 2, new: 2, known: 0, skipped: {} } }))).toContain("|2 distinct vacancies|New matches|2|Already known|0|Skipped|0|Orbit opened all 2.|Orbit checks");
+    expect(html).toContain("|1 distinct vacancy|New matches|0|Already known|0|Skipped|1|Different kind of role|1|Orbit did not open it.|Orbit checks");
+    expect(text(report(all, { vacancies: { distinct: 2, opened: 2, new: 2, known: 0, skipped: {} } }))).toContain("|2 distinct vacancies|New matches|2|Already known|0|Skipped|0|Orbit opened both.|Orbit checks");
     expect(text(report(all, { vacancies: { distinct: 0, opened: 0, new: 0, known: 0, skipped: {} } }))).toContain("|0 distinct vacancies|New matches|0|Already known|0|Skipped|0|Orbit checks");
+  });
+
+  it("says how many vacancies were opened, and gives no reason for the others", () => {
+    const opened = (distinct: number, count: number, skipped: WebSearchReport["vacancies"]["skipped"] = { role: distinct }) => /\|Orbit (?:opened|did not open)[^|]*/.exec(text(report(all, { vacancies: { distinct, opened: count, new: 0, known: 0, skipped } })))?.[0];
+    expect([opened(1, 1), opened(2, 2), opened(3, 3)]).toEqual(["|Orbit opened it.", "|Orbit opened both.", "|Orbit opened all 3."]);
+    expect([opened(3, 1), opened(3, 0), opened(1, 0)]).toEqual(["|Orbit opened 1 of them.", "|Orbit opened none of them.", "|Orbit did not open it."]);
+    // An employer's page that did not load leaves a vacancy unopened and unverified: its search result was not enough.
+    expect([opened(1, 0, { unverified: 1 }), opened(4, 2, { role: 3, unverified: 1 })]).toEqual(["|Orbit did not open it.", "|Orbit opened 2 of them."]);
   });
 
   it("says how many live searches ran when that is not one for each pair", () => {
