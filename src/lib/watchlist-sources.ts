@@ -263,8 +263,8 @@ export function titleOnlyRoleId(title: string, location: string | null) {
   return `title:${comparableTitle(title)}|${places.join(",")}`.slice(0, 1_000);
 }
 
-/** A role link the assistant reports, reduced to a stable ID: no fragment and no tracking parameters. */
-export function assistantRoleId(raw: string) {
+/** A role link the assistant reports without its fragment and tracking parameters, in full. */
+export function plainRoleLink(raw: string) {
   const link = httpsUrl(raw);
   if (!link) return null;
   const url = new URL(link);
@@ -272,7 +272,12 @@ export function assistantRoleId(raw: string) {
     if (/^(utm_|gh_src$|source$|ref$|src$|lever-source|lever-origin)/i.test(key)) url.searchParams.delete(key);
   }
   url.pathname = url.pathname.replace(/\/+$/, "") || "/";
-  return url.href.slice(0, 1_000);
+  return url.href;
+}
+
+/** That link reduced to a stable ID, as long as the database keeps one. */
+export function assistantRoleId(raw: string) {
+  return plainRoleLink(raw)?.slice(0, 1_000) ?? null;
 }
 
 /**

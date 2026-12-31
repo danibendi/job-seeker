@@ -9,9 +9,9 @@ import type { AgentTaskGrant } from "@/lib/agent-task-contract";
 import { makeDedupeKey } from "@/lib/format";
 import { loadEffectiveSearchPolicy, lockEffectiveSearchPolicy, type EffectiveSearchPolicySnapshot } from "@/lib/search-settings-store";
 import { activeGrant, requireLiveLease, searchJobIds, watchlistWaits } from "@/lib/watchlist-checks";
-import { assistantRoleId, comparableTitle } from "@/lib/watchlist-sources";
+import { plainRoleLink } from "@/lib/watchlist-sources";
 import {
-  NO_WEB_SEARCH_EVIDENCE, WEB_SEARCH_RESERVE_SECONDS, countWebVacancies, knowsSearchWords, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash,
+  NO_WEB_SEARCH_EVIDENCE, WEB_SEARCH_RESERVE_SECONDS, countWebVacancies, inAnotherCity, knowsSearchWords, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash,
   settleWebSearch, vacancyIdentityHash, webSearchGapReason, webSearchTargets, withoutSearches, type SavedVacancy, type WebSearchPairHistory,
 } from "@/lib/web-search-plan";
 import {
@@ -320,7 +320,7 @@ export const webSearchRecordSchema = z.object({
 
 /** Jobs whose address is one of these but for its query and fragment, which may hold tracking parts. Compare the pages themselves with pageLinkHash. */
 export function jobsNearAddress(links: readonly string[]) {
-  const addresses = links.flatMap((link) => [link, assistantRoleId(link) ?? link]).map((link) => link.split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase());
+  const addresses = links.flatMap((link) => [link, plainRoleLink(link) ?? link]).map((link) => link.split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase());
   return inArray(sql`lower(rtrim(regexp_replace(${jobs.url}, '[?#].*$', ''), '/'))`, addresses);
 }
 
@@ -328,16 +328,7 @@ export function jobsNearAddress(links: readonly string[]) {
 async function vacancyRows(tx: Tx, task: TaskRow, vacancies: z.infer<typeof webSearchRecordSchema>["vacancies"], pairs: readonly PairRow[]) {
   if (!vacancies.length) return [];
   // One job in two of the plan's cities is two vacancies, however alike they read.
-  const cities = [...new Set(pairs.map((pair) => comparableTitle(pair.city)).filter(Boolean))].sort((left, right) => right.length - left.length);
-  const citiesIn = (place: string | null | undefined) => {
-    // The longest name first, and each part of a place read once: New York is not York.
-    let rest = ` ${comparableTitle(place ?? "")} `;
-    return cities.filter((city) => rest !== (rest = rest.replaceAll(` ${city} `, " | ")));
-  };
-  const elsewhere = (place: string | null, other: string | undefined) => {
-    const [here, there] = [citiesIn(place), citiesIn(other)];
-    return here.length > 0 && there.length > 0 && !here.some((city) => there.includes(city));
-  };
+  const cities = pairs.map((pair) => pair.city);
   const returned = new Set(searchJobIds(task));
   const links = vacancies.flatMap((vacancy) => [vacancy.link, vacancy.opened_link ?? ""]).filter(Boolean);
   const keys = vacancies.map((vacancy) => makeDedupeKey(vacancy.company, vacancy.title, vacancy.place));
@@ -348,7 +339,7 @@ async function vacancyRows(tx: Tx, task: TaskRow, vacancies: z.infer<typeof webS
     const label = `Vacancy ${index + 1}`;
     const pages = [vacancy.link, ...(vacancy.opened_link ? [vacancy.opened_link] : [])].map(pageLinkHash);
     const samePage = (job: (typeof inJobs)[number]) => job.url !== null && pages.includes(pageLinkHash(job.url));
-    const sameNames = (job: (typeof inJobs)[number]) => sameVacancy({ company: job.company, title: job.title }, vacancy) && !elsewhere(job.location, vacancy.place);
+    const sameNames = (job: (typeof inJobs)[number]) => sameVacancy({ company: job.company, title: job.title }, vacancy) && !inAnotherCity(job.location, vacancy.place, cities);
     const job = vacancy.job_id
       ? inJobs.find(({ id }) => id === vacancy.job_id)
       : inJobs.find(samePage) ?? inJobs.find((entry) => entry.dedupeKey === keys[index] && sameNames(entry));

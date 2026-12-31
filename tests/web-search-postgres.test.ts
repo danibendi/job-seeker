@@ -27,6 +27,8 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   let settings: typeof import("../src/lib/search-settings-store");
   let savedUrl: string | undefined;
   let savedSettings: postgres.Row | undefined;
+  /** Watchlist roles of others that a test set aside. */
+  let waitingRoles: string[] = [];
   let next = 1;
 
   async function removeFixtures() {
@@ -61,6 +63,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   afterAll(async () => {
     if (sql) {
       if (savedSettings) await sql`update search_settings set target_roles = ${savedSettings.target_roles}, locations = ${sql.json(savedSettings.locations)}, work_modes = ${savedSettings.work_modes}, remote = ${sql.json(savedSettings.remote)} where id = 'owner'`;
+      if (waitingRoles.length) await sql`update watchlist_roles set decision = 'pending' where id in ${sql(waitingRoles)}`;
       await removeFixtures();
       await sql.end();
     }
@@ -681,6 +684,20 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await run.fail();
   });
 
+  it("saves the same job in another city as one of its own, also when only a part that may be a tracking part tells their links apart", async () => {
+    await prefer(["Placed Role"], { locations: [LONDON, { city: "York", country: "GB", radiusKm: 40 }, { city: "New York", country: "US", radiusKm: 40 }] });
+    const run = await search();
+    await run.start();
+    const at = (ref: string, place: string) => run.discover(`https://careers.web-search-test.example/placed?ref=${ref}`, "Web Search Test Contoso", "Placed Role", place);
+    const london = await at("101", "London, UK");
+    expect(await at("board", "Hybrid, Greater London")).toEqual({ job_id: london.job_id, outcome: "already_known" });
+    // Leeds is none of the places searched, York and New York are two of them.
+    const others = [await at("102", "Leeds, UK"), await at("103", "New York, US"), await at("104", "York, UK")];
+    expect(others.map((saved) => saved.outcome)).toEqual(["created", "created", "created"]);
+    expect(await at("feed", "Leeds")).toEqual({ job_id: others[0].job_id, outcome: "already_known" });
+    await run.fail();
+  });
+
   it("does not give a search without words back to a retry", async () => {
     await prefer(["Wordless Role"]);
     const run = await search();
@@ -715,7 +732,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
 
   it("tells the worker whether Watchlist work waits for an assistant when there is nothing left to search for", async () => {
     await prefer(["Waiting Role"]);
-    await sql`update watchlist_roles set decision = 'not_fit' where decision = 'pending'`;
+    waitingRoles = (await sql`update watchlist_roles set decision = 'not_fit' where decision = 'pending' returning id`).map((row) => row.id as string);
     const run = await search({ sources: ["public", "watchlist"] });
     expect(await run.update({ event: "start", time_limit_seconds: 1_200, max_searches: 0 })).toMatchObject({ stop: "search_limit", watchlist_waits: false });
     const [site] = await sql`insert into watchlist_items (label, url, kind, cadence) values ('Waiting', 'https://waiting.web-search-test.example/', 'company', 'daily') returning id`;

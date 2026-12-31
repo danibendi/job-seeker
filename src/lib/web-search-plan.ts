@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { LEGAL_FORMS } from "./format";
 import type { EffectiveSearchPolicy } from "./settings";
-import { assistantRoleId, comparableTitle } from "./watchlist-sources";
+import { comparableTitle, plainRoleLink } from "./watchlist-sources";
 import type { SkipReason, WebSearchEvidence, WebSearchGapReason, WebSearchPairState, WebSearchReport, WebSearchSkip } from "./web-search-report";
 
 /** Time kept free at the end of a search to save what was found and finish. */
@@ -30,6 +30,11 @@ export function webSearchTargets(policy: Pick<EffectiveSearchPolicy, "roles" | "
   if (!policy.roles.targets.length) return { targets: [], skipped: "no_roles" };
   if (!places.length) return { targets: [], skipped: "no_locations" };
   return { targets: places.flatMap((place) => policy.roles.targets.map((role) => ({ role, ...place }))), skipped: null };
+}
+
+/** Every city the preferences search, for office or remote work. */
+export function searchedCities(policy: Pick<EffectiveSearchPolicy, "office" | "remote">) {
+  return [...policy.office.locations, ...policy.remote.searchLocations].map(({ city }) => city);
 }
 
 /** What earlier searches under the same preferences did with a pair, by position. */
@@ -75,11 +80,11 @@ export function searchWordsHash(query: string) {
 const MAX_ANSWER_CHARS = 20_000;
 const QUOTES = "\"'`“”„‘’‚«»";
 const ADDRESS_END = "[^\\s.,;:!?)\\]\"'”’»>]";
+/** A Markdown link, which keeps its text. */
+const MARKDOWN_LINK = /!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu;
 const LINKS: ReadonlyArray<readonly [RegExp, string]> = [
   // Search operators, such as site:careers.northstar-loom.example.
   [/[-(]*\b(?:site|(?:all)?in(?:url|title|text|anchor)|filetype):(?:"[^"]*"|\S+)/giu, "…"],
-  // A Markdown link keeps its text.
-  [/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu, "$1"],
   [new RegExp(`<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu"), ""],
   // An address written without https://, told from a plain name by its path. "Node.js/React" is no address.
   [new RegExp(`(?<![\\p{L}\\p{N}.-])(?:[\\p{L}\\p{N}-]+\\.)+(?!js\\b)\\p{L}{2,}(?::\\d+)?[/?#](?:\\S*${ADDRESS_END})?`, "giu"), ""],
@@ -93,7 +98,8 @@ const LINKS: ReadonlyArray<readonly [RegExp, string]> = [
 export function withoutSearches(text: string, hashes: Iterable<string>) {
   const known = new Set(hashes);
   const sizes = [...new Set([...known].map((hash) => Number(hash.split("-")[0])))].sort((left, right) => right - left);
-  let rest = text.slice(0, MAX_ANSWER_CHARS);
+  // Links in the text first: an address stands between the words of a search it is put on.
+  let rest = text.slice(0, MAX_ANSWER_CHARS).replace(MARKDOWN_LINK, "$1");
   const words = [...rest.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
   const quoted = (start: number, end: number) => start > 0 && end < rest.length && QUOTES.includes(rest[start - 1]) && QUOTES.includes(rest[end]);
   const cuts: Array<{ start: number; end: number }> = [];
@@ -124,7 +130,7 @@ export function withoutSearches(text: string, hashes: Iterable<string>) {
  */
 export function pageLinkHash(link: string) {
   const [, route = ""] = link.trim().match(/#(?!:~:)(.*(?:[/=]|\d{3}).*)$/) ?? [];
-  return sha256(`page:${assistantRoleId(link.trim()) ?? link.trim()}${route && `#${route}`}`);
+  return sha256(`page:${plainRoleLink(link.trim()) ?? link.trim()}${route && `#${route}`}`);
 }
 
 function comparableCompany(company: string) {
@@ -137,9 +143,33 @@ export function sameVacancy(left: { company: string; title: string }, right: { c
   return company !== "" && title !== "" && company === comparableCompany(right.company) && title === comparableTitle(right.title);
 }
 
+/** The city a place starts with: "london" in "London, UK". */
+function leadingCity(place: string | null | undefined) {
+  return comparableTitle((place ?? "").split(/[·,–—|-]/)[0]);
+}
+
+/** Whether two places name different ones of the searched cities. One that names none of them says nothing. */
+export function inAnotherCity(place: string | null | undefined, other: string | null | undefined, searched: readonly string[]) {
+  const cities = [...new Set(searched.map(comparableTitle).filter(Boolean))].sort((left, right) => right.length - left.length);
+  const [here, there] = [place, other].map((text) => {
+    // The longest name first, and each part of a place read once: New York is not York.
+    let rest = ` ${comparableTitle(text ?? "")} `;
+    return cities.filter((city) => rest !== (rest = rest.replaceAll(` ${city} `, " | ")));
+  });
+  return here.length > 0 && there.length > 0 && !here.some((city) => there.includes(city));
+}
+
+/** Whether two places can be one, however each is written: "London" and "Greater London, UK", but not Leeds. */
+export function maySharePlace(place: string | null | undefined, other: string | null | undefined, searched: readonly string[]) {
+  if (inAnotherCity(place, other, searched)) return false;
+  const [city, otherCity] = [leadingCity(place), leadingCity(other)];
+  const names = (text: string | null | undefined, name: string) => ` ${comparableTitle(text ?? "")} `.includes(` ${name} `);
+  return !city || !otherCity || names(other, city) || names(place, otherCity);
+}
+
 /** One vacancy's employer, title and city, or null when it does not say enough to be told apart. */
 export function vacancyIdentityHash(company: string, title: string, place?: string | null) {
-  const parts = [comparableCompany(company), comparableTitle(title), comparableTitle((place ?? "").split(/[·,–—|-]/)[0])];
+  const parts = [comparableCompany(company), comparableTitle(title), leadingCity(place)];
   return parts[0] && parts[1] ? sha256(`vacancy:${parts.join("::")}`) : null;
 }
 

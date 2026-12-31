@@ -341,7 +341,8 @@ class _EventLog:
             queries = action.get("queries")
             if not isinstance(queries, list):
                 queries = [action.get("query")]
-            found = [query[:_MAX_QUERY_CHARS] for query in queries if isinstance(query, str) and query.strip()]
+            # One too long to send goes without its words: cut short, the rest of them could stay in the answer.
+            found = [query if len(query) <= _MAX_QUERY_CHARS else "" for query in queries if isinstance(query, str) and query.strip()]
             self.web_calls.extend(_WebCall(query, failed, plan) for query in found)
             if not found:
                 # Counted all the same, so that a retry does not get it back.

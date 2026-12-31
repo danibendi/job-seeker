@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, knowsSearchWords, matchWebCalls, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
+  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, knowsSearchWords, matchWebCalls, maySharePlace, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
   webSearchGapReason, webSearchTargets, withoutSearches, type RecordedPair, type RecordedVacancy, type WebSearchPairHistory,
 } from "../src/lib/web-search-plan";
 import type { WebSearchEvidence } from "../src/lib/web-search-report";
@@ -156,6 +156,9 @@ describe("the assistant's answer", () => {
     expect(clean("Passed over [this one](https://a.example/2), HTTPS://A.EXAMPLE/3, <http://a.example/4>, www.a.example and careers.acme.example/jobs/17?x=1.")).toBe("Passed over this one, and.");
     expect(clean("Saved a Node.js/React role at Booking.example, and/or one more.")).toBe("Saved a Node.js/React role at Booking.example, and/or one more.");
     expect(clean("https://a.example/1")).toBe("");
+    // A link on some of a search's words does not hide the search.
+    expect(clean("Searched design [lead](https://a.example/jobs) london.", "design lead london")).toBe("Searched ….");
+    expect(clean("Searched [design lead london](https://a.example/?q=design+lead+london).", "design lead london")).toBe("Searched ….");
   });
 });
 
@@ -225,6 +228,18 @@ describe("counting vacancies", () => {
     const link = "https://careers.northstar-loom.example/jobs";
     expect(new Set([link, `${link}#/vacancy/100`, `${link}#/vacancy/101`, `${link}#job=7`, `${link}#4521`].map(pageLinkHash)).size).toBe(5);
     for (const same of [`${link}#apply`, `${link}/#how-to-apply`, `${link}?utm_source=board#:~:text=Design/Lead`]) expect(pageLinkHash(same)).toBe(pageLinkHash(link));
+  });
+
+  it("tells apart two links that differ only far beyond what a Watchlist ID keeps", () => {
+    const long = `https://careers.northstar-loom.example/jobs?filter=${"x".repeat(1_500)}`;
+    expect(pageLinkHash(`${long}&id=1`)).not.toBe(pageLinkHash(`${long}&id=2`));
+    expect(pageLinkHash(`${long}&id=1&utm_source=board`)).toBe(pageLinkHash(`${long}&id=1`));
+  });
+
+  it("knows a place however it is written, and two cities from each other", () => {
+    const searched = ["London", "York", "New York"];
+    for (const [left, right] of [["London", "Greater London, United Kingdom"], ["London, UK", "Hybrid – London"], ["Leeds, UK", "Leeds"], ["London", null], ["", "Leeds"]]) expect(maySharePlace(left, right, searched), `${left} / ${right}`).toBe(true);
+    for (const [left, right] of [["London, UK", "Leeds, UK"], ["York, UK", "New York, US"], ["Hybrid – London", "Hybrid – York"], ["東京", "大阪"]]) expect(maySharePlace(left, right, searched), `${left} / ${right}`).toBe(false);
   });
 
   it("tells vacancies apart in any script, and never by a name it cannot read", () => {
