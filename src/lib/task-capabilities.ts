@@ -15,7 +15,7 @@ import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } fro
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
 import { searchReviewTaskContext } from "@/lib/search-review-store";
 import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
-import { samePosting, searchedCities } from "@/lib/web-search-plan";
+import { samePosting } from "@/lib/web-search-plan";
 import { jobsNearAddress, webSearchTaskContext } from "@/lib/web-search-store";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -480,8 +480,8 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
   let [existing]: Array<{ id: string }> = await tx.select({ id: jobs.id }).from(jobs).where(or(eq(jobs.dedupeKey, dedupeKey), eq(jobs.url, input.url))).limit(1);
   if (!existing && !snapshot) {
     // One posting reached by two searches can come with other tracking parts and its place written differently.
-    const near = await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, location: jobs.location, company: companies.name }).from(jobs).innerJoin(companies, eq(companies.id, jobs.companyId)).where(jobsNearAddress([input.url]));
-    existing = near.filter((job) => samePosting(job, input, searchedCities(effectivePolicy)))[0];
+    const near = await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, company: companies.name }).from(jobs).innerJoin(companies, eq(companies.id, jobs.companyId)).where(jobsNearAddress([input.url]));
+    existing = near.filter((job) => samePosting(job, input))[0];
   }
   if (existing) {
     if (!snapshot) {

@@ -664,7 +664,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await run.report()).toMatchObject({ vacancies: { distinct: 3, known: 2, skipped: { location: 1 } } });
   });
 
-  it("saves one posting once, whatever tracking parts its link has and however its place is written", async () => {
+  it("saves one posting once, whatever certain tracking parts its link has and however its place is written", async () => {
     await prefer(["Posted Role"]);
     const run = await search();
     await run.start();
@@ -690,9 +690,9 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await run.start();
     const at = (ref: string, place: string) => run.discover(`https://careers.web-search-test.example/placed?ref=${ref}`, "Web Search Test Contoso", "Placed Role", place);
     const london = await at("101", "London, UK");
-    expect(await at("board", "Hybrid, Greater London")).toEqual({ job_id: london.job_id, outcome: "already_known" });
+    expect(await at("board", "London")).toEqual({ job_id: london.job_id, outcome: "already_known" });
     // Leeds is none of the places searched, York and New York are two of them.
-    const others = [await at("102", "Leeds, UK"), await at("103", "New York, US"), await at("104", "York, UK"), await at("105", "Hybrid - Bradford"), await at("106", "Hybrid - Reading")];
+    const others = [await at("102", "Leeds, UK"), await at("103", "New York, US"), await at("104", "York, UK"), await at("105", "Hybrid - Bradford"), await at("106", "Hybrid - Reading"), await at("107", "Hybrid - Saint-Denis"), await at("108", "Hybrid - Saint-Ouen")];
     expect(new Set(others.map((saved) => saved.outcome))).toEqual(new Set(["created"]));
     expect(await at("feed", "Leeds")).toEqual({ job_id: others[0].job_id, outcome: "already_known" });
     await run.fail();

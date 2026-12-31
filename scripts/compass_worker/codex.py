@@ -40,6 +40,8 @@ _VERSION_PROBE_SECONDS = 10.0
 # One report to the app: bounded lists of what the CLI said it searched and opened.
 # The app takes texts of 4,000 UTF-16 units, and refuses a whole report for one longer.
 _MAX_REPORT_UNITS = 4_000
+# The app takes 200,000 bytes in all. Searches and pages each get half of this.
+_MAX_REPORT_BYTES = 180_000
 _WEB_REPORT_ITEMS = 40
 _WEB_REPORT_TRIES = 3
 _WEB_REPORT_RETRY_SECONDS = 1.0
@@ -215,6 +217,18 @@ class _WebCall(NamedTuple):
 
 def _fits_a_report(text: str) -> bool:
     return len(text.encode("utf-16-le", "surrogatepass")) <= 2 * _MAX_REPORT_UNITS
+
+
+def _report_batch(items: list[Any]) -> list[Any]:
+    """The first of these that fit one report, counted as they are sent. The rest goes in the next."""
+    room = _MAX_REPORT_BYTES // 2
+    batch: list[Any] = []
+    for item in items[:_WEB_REPORT_ITEMS]:
+        room -= len(json.dumps(item)) + 1
+        if room < 0:
+            break
+        batch.append(item)
+    return batch
 
 
 class _EventLog:
@@ -427,14 +441,14 @@ class _WebPlan:
 
     def _send(self, event: str, **extra: Any) -> bool:
         first = self._calls_sent
-        calls = self._events.web_calls[first:first + _WEB_REPORT_ITEMS]
-        pages = self._events.pages[self._pages_sent:self._pages_sent + _WEB_REPORT_ITEMS]
+        calls = _report_batch([
+            {"n": first + index + 1, "query": call.query, "plan": call.plan, **({"failed": True} if call.failed else {})}
+            for index, call in enumerate(self._events.web_calls[first:first + _WEB_REPORT_ITEMS])
+        ])
+        pages = _report_batch(self._events.pages[self._pages_sent:self._pages_sent + _WEB_REPORT_ITEMS])
         reply = self._control.web_search({  # type: ignore[attr-defined]
             "event": event,
-            "searches": [
-                {"n": first + index + 1, "query": call.query, "plan": call.plan, **({"failed": True} if call.failed else {})}
-                for index, call in enumerate(calls)
-            ],
+            "searches": calls,
             "total_searches": len(self._events.web_calls),
             "pages": pages,
             "pages_before": self._pages_sent,

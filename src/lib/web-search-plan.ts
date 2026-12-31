@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { LEGAL_FORMS, leadingPlace } from "./format";
+import { LEGAL_FORMS, cityPart } from "./format";
 import type { EffectiveSearchPolicy } from "./settings";
 import { comparableTitle, plainRoleLink } from "./watchlist-sources";
 import type { SkipReason, WebSearchEvidence, WebSearchGapReason, WebSearchPairState, WebSearchReport, WebSearchSkip } from "./web-search-report";
@@ -81,40 +81,64 @@ const MAX_ANSWER_CHARS = 20_000;
 const QUOTES = "\"'`“”„‘’‚«»";
 const ADDRESS_END = "[^\\s.,;:!?)\\]\"'”’»>]";
 const OPERATOR = "(?:site|(?:all)?in(?:url|title|text|anchor)|filetype)";
-/** What is taken out of an answer beside the searches themselves, in this order. */
-const CLEAN_UP: ReadonlyArray<readonly [RegExp, string]> = [
-  // A Markdown link keeps its text.
-  [/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu, "$1"],
-  // An address, unless it belongs to a search operator.
-  [new RegExp(`(?<!\\b${OPERATOR}:"?)<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu"), ""],
-  // Search operators, such as site:careers.northstar-loom.example.
-  [new RegExp(`[-(]*\\b${OPERATOR}:(?:"[^"]*"|\\S+)`, "giu"), "…"],
-  // An address written without https://, told from a plain name by its path. "Node.js/React" is no address.
-  [new RegExp(`(?<![\\p{L}\\p{N}.-])(?:[\\p{L}\\p{N}-]+\\.)+(?!js\\b)\\p{L}{2,}(?::\\d+)?[/?#](?:\\S*${ADDRESS_END})?`, "giu"), ""],
-];
+/** A Markdown link, which keeps its text. */
+const MARKDOWN_LINK = /(!?\[)([^\]]*)(\]\((?:[^()]|\([^()]*\))*\))/gu;
+/** An address, unless it belongs to a search operator. */
+const ADDRESS = new RegExp(`(?<!\\b${OPERATOR}:"?)<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu");
+/** A search operator, such as site:careers.northstar-loom.example. */
+const SEARCH_OPERATOR = new RegExp(`[-(]*\\b${OPERATOR}:(?:"[^"]*"|\\S+)`, "giu");
+/** An address written without https://, told from a plain name by its path. "Node.js/React" is no address. */
+const BARE_ADDRESS = new RegExp(`(?<![\\p{L}\\p{N}.-])(?:[\\p{L}\\p{N}-]+\\.)+(?!js\\b)\\p{L}{2,}(?::\\d+)?[/?#](?:\\S*${ADDRESS_END})?`, "giu");
 
-/** Replaces every run of words that is one of the searches known by their hashes with "…". */
-function cutSearches(text: string, known: ReadonlySet<string>, sizes: readonly number[]) {
-  const words = [...text.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
-  const quoted = (start: number, end: number) => start > 0 && end < text.length && QUOTES.includes(text[start - 1]) && QUOTES.includes(text[end]);
-  const cuts: Array<{ start: number; end: number }> = [];
-  for (const size of sizes) {
-    for (let from = 0; from + size <= words.length; from += 1) {
-      const [start, end] = [words[from].start, words[from + size - 1].end];
-      if (size < 3 && !quoted(start, end)) continue;
-      if (known.has(searchWordsHash(words.slice(from, from + size).map(({ word }) => word).join(" "))!)) cuts.push({ start, end });
+type Span = { start: number; end: number };
+
+const spansOf = (text: string, pattern: RegExp): Span[] => [...text.matchAll(pattern)].map(({ index, 0: found }) => ({ start: index, end: index + found.length }));
+
+/** The text with something else in place of these spans: spaces, unless told otherwise, so that every other character keeps its position. */
+function hide(text: string, spans: readonly Span[], instead = (length: number) => " ".repeat(length)) {
+  let [hidden, at] = ["", 0];
+  for (const { start, end } of spans) {
+    hidden += text.slice(at, start) + instead(end - start);
+    at = end;
+  }
+  return hidden + text.slice(at);
+}
+
+/** Where a text has the words of a search known by its hash. One or two words count only between quotation marks. */
+function findSearches(views: ReadonlySet<string>, hashes: Iterable<string>) {
+  const [raw] = views;
+  const known = new Set(hashes);
+  const sizes = new Map([...known].map((hash) => [Number(hash.split("-")[0]), new Set<number>()]));
+  const found: Span[] = [];
+  for (const view of views) {
+    const words = [...view.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
+    // The next mark is a quotation mark, past punctuation. A space may come between only beside something hidden.
+    const quoteFrom = (at: number, step: 1 | -1) => {
+      let [spaced, beside] = [false, false];
+      for (; /[ .,;:!?\u00a0\u202f]/.test(view[at] ?? ""); at += step) {
+        if (view[at] === " " && raw[at] === " ") spaced = true;
+        else if (view[at] === " ") beside = true;
+      }
+      return QUOTES.includes(view[at] ?? "none") && (beside || !spaced);
+    };
+    for (const [size, seen] of sizes) {
+      for (let from = 0; from + size <= words.length; from += 1) {
+        const [start, end] = [words[from].start, words[from + size - 1].end];
+        // Each view has fewer words than the one before, so as many between the same two are the same.
+        const place = start * raw.length + end;
+        if (seen.has(place) || (size < 3 && !(quoteFrom(start - 1, -1) && quoteFrom(end, 1)))) continue;
+        seen.add(place);
+        if (known.has(searchWordsHash(words.slice(from, from + size).map(({ word }) => word).join(" "))!)) found.push({ start, end });
+      }
     }
   }
-  // From the end, so earlier positions stay right. Overlapping ones go together.
-  let open: { start: number; end: number } | null = null;
-  const merged: Array<{ start: number; end: number }> = [];
-  for (const cut of cuts.sort((left, right) => left.start - right.start)) {
-    if (open && cut.start < open.end) open.end = Math.max(open.end, cut.end);
-    else merged.push(open = { ...cut });
+  const merged: Span[] = [];
+  for (const span of found.sort((left, right) => left.start - right.start)) {
+    const last = merged.at(-1);
+    if (last && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
   }
-  let rest = text;
-  for (const { start, end } of merged.reverse()) rest = `${rest.slice(0, start)}…${rest.slice(end)}`;
-  return rest;
+  return merged;
 }
 
 /**
@@ -123,16 +147,18 @@ function cutSearches(text: string, known: ReadonlySet<string>, sizes: readonly n
  * taken out only between quotation marks: anywhere else they are ordinary text.
  */
 export function withoutSearches(text: string, hashes: Iterable<string>) {
-  const known = new Set(hashes);
-  const sizes = [...new Set([...known].map((hash) => Number(hash.split("-")[0])))].sort((left, right) => right - left);
-  let rest = cutSearches(text.slice(0, MAX_ANSWER_CHARS), known, sizes);
-  for (const [pattern, replacement] of CLEAN_UP) {
-    const next = rest.replace(pattern, replacement);
-    // What was taken out may have stood between the words of a search.
-    if (next !== rest) rest = cutSearches(next, known, sizes);
-  }
-  rest = rest.replace(new RegExp(`[${QUOTES}]*…(?:[\\s${QUOTES}]*…)*[${QUOTES}]*`, "gu"), "…").replace(/\(\s*\)/gu, "").replace(/[ \t]+([.,;:!?])/gu, "$1").replace(/,(?:\s*,)+/gu, ",").replace(/[ \t]{2,}/gu, " ").trim();
-  return /[\p{L}\p{N}]/u.test(rest) ? rest : "";
+  const raw = text.slice(0, MAX_ANSWER_CHARS);
+  // A link or an operator can stand between the words of a search, or be part of it. So they are looked for in the text as written and with these hidden.
+  const unlinked = raw.replace(MARKDOWN_LINK, (_, open: string, label: string, rest: string) => " ".repeat(open.length) + label + " ".repeat(rest.length));
+  const plain = hide(unlinked, spansOf(unlinked, ADDRESS));
+  const operators = spansOf(plain, SEARCH_OPERATOR);
+  const bare = spansOf(hide(plain, operators), BARE_ADDRESS);
+  const rest = hide(hide(plain, bare), operators, (length) => "…".padEnd(length));
+  const cut = hide(rest, findSearches(new Set([raw, unlinked, hide(plain, bare), rest]), hashes), () => "…")
+    // Runs of spaces first, as they are long where something was hidden.
+    .replace(/[ \t]{2,}/gu, " ")
+    .replace(new RegExp(`[${QUOTES}]*…(?:[\\s${QUOTES}]*…)*(?:[.,;:!?]*[${QUOTES}]+)?`, "gu"), "…").replace(/\(\s*\)/gu, "").replace(/[ \t]+([.,;:!?])/gu, "$1").replace(/,(?:\s*,)+/gu, ",").replace(/[ \t]{2,}/gu, " ").trim();
+  return /[\p{L}\p{N}]/u.test(cut) ? cut : "";
 }
 
 /** `certain` keeps the parts of an address that may be more than tracking. */
@@ -160,10 +186,8 @@ export function sameVacancy(left: { company: string; title: string }, right: { c
   return company !== "" && title !== "" && company === comparableCompany(right.company) && title === comparableTitle(right.title);
 }
 
-type Place = string | null | undefined;
-
 /** Whether two places name different ones of the searched cities. One that names none of them says nothing. */
-export function inAnotherCity(place: Place, other: Place, searched: readonly string[]) {
+export function inAnotherCity(place: string | null | undefined, other: string | null | undefined, searched: readonly string[]) {
   const cities = [...new Set(searched.map(comparableTitle).filter(Boolean))].sort((left, right) => right.length - left.length);
   const [here, there] = [place, other].map((text) => {
     // The longest name first, and each part of a place read once: New York is not York.
@@ -173,29 +197,19 @@ export function inAnotherCity(place: Place, other: Place, searched: readonly str
   return here.length > 0 && there.length > 0 && !here.some((city) => there.includes(city));
 }
 
-/** Whether two places name the same city, however each is written: "London" and "Greater London, UK". One that names none agrees only with another such. */
-export function sameCity(place: Place, other: Place, searched: readonly string[]) {
-  if (inAnotherCity(place, other, searched)) return false;
-  const [city, otherCity] = [place, other].map((text) => comparableTitle(leadingPlace(text)));
-  if (!city || !otherCity) return city === otherCity;
-  const names = (text: Place, name: string) => { const words = new Set(comparableTitle(text ?? "").split(" ")); return name.split(" ").every((word) => words.has(word)); };
-  return names(other, city) || names(place, otherCity);
-}
-
 /**
- * Whether two saved links lead to one posting of one vacancy. Links that differ
- * only in tracking parts do. One that differs in "ref", "source" or "src" may
- * name another posting, so then the city decides: a vacancy saved twice can be
- * seen, one that was dropped cannot.
+ * Whether two saved links lead to one posting of one vacancy: they differ only
+ * in parts that certainly track. "ref", "source" and "src" may name another
+ * posting, so links that differ in one of them are two: a vacancy saved twice
+ * can be seen, one that was dropped cannot.
  */
-export function samePosting(left: { url: string | null; company: string; title: string; location?: Place }, right: typeof left, searched: readonly string[]) {
-  const [url, other] = [left.url ?? "", right.url ?? ""];
-  return sameVacancy(left, right) && (plainPage(url, true) === plainPage(other, true) || (plainPage(url, false) === plainPage(other, false) && sameCity(left.location, right.location, searched)));
+export function samePosting(left: { url: string | null; company: string; title: string }, right: typeof left) {
+  return sameVacancy(left, right) && plainPage(left.url ?? "", true) === plainPage(right.url ?? "", true);
 }
 
 /** One vacancy's employer, title and city, or null when it does not say enough to be told apart. */
-export function vacancyIdentityHash(company: string, title: string, place?: Place) {
-  const parts = [comparableCompany(company), comparableTitle(title), comparableTitle(leadingPlace(place))];
+export function vacancyIdentityHash(company: string, title: string, place?: string | null) {
+  const parts = [comparableCompany(company), comparableTitle(title), comparableTitle(cityPart(place))];
   return parts[0] && parts[1] ? sha256(`vacancy:${parts.join("::")}`) : null;
 }
 

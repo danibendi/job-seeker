@@ -130,6 +130,13 @@ class WebEventTest(unittest.TestCase):
         log = self._log(_action({"type": "search", "query": "one"}), *(_action({"type": "open_page", "url": url}) for url in (f"{address}1", f"{address}2", "https://a.example/" + "y" * 5_000)))
         self.assertEqual([len(page) for page in log.pages], [3_019, 3_019, 2_000])
 
+    def test_a_report_the_app_would_refuse_for_its_size_is_sent_in_parts(self) -> None:
+        app = _App({"state": "planned", "searches": 12, "searches_left": 12})
+        queries = [f"{n} {'東' * 3_900}" for n in range(12)]
+        codex._WebPlan(app, self._log(*(_search_0_177([query]) for query in queries)), 12, None).finish()  # type: ignore[arg-type]
+        self.assertEqual([search["query"] for search in app.seen("searches")], queries)
+        self.assertLess(max(len(json.dumps(report)) for report in app.reports), 200_000)
+
     def test_a_search_belongs_to_the_plan_it_began_under(self) -> None:
         def running(number: int) -> dict[str, object]:
             return {"type": "item.started", "item": {"id": f"ws_{number}", "type": "web_search", "query": "", "action": {"type": "other"}}}
