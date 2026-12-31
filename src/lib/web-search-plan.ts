@@ -112,10 +112,10 @@ function findSearches(views: ReadonlySet<string>, hashes: Iterable<string>) {
   const found: Span[] = [];
   for (const view of views) {
     const words = [...view.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
-    // The next mark is a quotation mark, past punctuation. A space may come between only beside something hidden.
+    // The next mark is a quotation mark, past punctuation and emphasis. A space may come between only beside something hidden.
     const quoteFrom = (at: number, step: 1 | -1) => {
       let [spaced, beside] = [false, false];
-      for (; /[ .,;:!?\u00a0\u202f]/.test(view[at] ?? ""); at += step) {
+      for (; /[ .,;:!?*_\u00a0\u202f]/.test(view[at] ?? ""); at += step) {
         if (view[at] === " " && raw[at] === " ") spaced = true;
         else if (view[at] === " ") beside = true;
       }
@@ -156,7 +156,7 @@ export function withoutSearches(text: string, hashes: Iterable<string>) {
   const rest = hide(hide(plain, bare), operators, (length) => "…".padEnd(length));
   const cut = hide(rest, findSearches(new Set([raw, unlinked, hide(plain, bare), rest]), hashes), () => "…")
     // Runs of spaces first, as they are long where something was hidden.
-    .replace(/[ \t]{2,}/gu, " ")
+    .replace(/[ \t]{2,}/gu, " ").replace(/([*_]{1,3})…\1/gu, "…")
     .replace(new RegExp(`[${QUOTES}]*…(?:[\\s${QUOTES}]*…)*(?:[.,;:!?]*[${QUOTES}]+)?`, "gu"), "…").replace(/\(\s*\)/gu, "").replace(/[ \t]+([.,;:!?])/gu, "$1").replace(/,(?:\s*,)+/gu, ",").replace(/[ \t]{2,}/gu, " ").trim();
   return /[\p{L}\p{N}]/u.test(cut) ? cut : "";
 }

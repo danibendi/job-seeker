@@ -166,6 +166,7 @@ describe("the assistant's answer", () => {
     // An operator that is part of the search, and a link that is not.
     expect(clean("Searched site:jobs.example design careers.example/jobs lead london.", "site:jobs.example design lead london")).toBe("Searched ….");
     expect(clean("Searched “design lead.” Then stopped.", "design lead")).toBe("Searched … Then stopped.");
+    expect(clean("**Saved** one. Searched “**design lead**” and **ux lead london**.", "design lead", "ux lead london")).toBe("**Saved** one. Searched … and ….");
     expect(clean("Searched “<https://a.example/x> design lead”.", "design lead")).not.toContain("lead");
     expect(clean("Saw “Northstar”, design lead, “Orbit”.", "design lead")).toBe("Saw “Northstar”, design lead, “Orbit”.");
   });

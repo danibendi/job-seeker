@@ -133,7 +133,9 @@ class WebEventTest(unittest.TestCase):
     def test_a_report_the_app_would_refuse_for_its_size_is_sent_in_parts(self) -> None:
         app = _App({"state": "planned", "searches": 12, "searches_left": 12})
         queries = [f"{n} {'東' * 3_900}" for n in range(12)]
-        codex._WebPlan(app, self._log(*(_search_0_177([query]) for query in queries)), 12, None).finish()  # type: ignore[arg-type]
+        log = self._log(_context(1), *(_search_0_177([query]) for query in queries))
+        codex._WebPlan(app, log, 12, None).finish()  # type: ignore[arg-type]
+        self.assertEqual({search["plan"] for search in app.seen("searches")}, {1})
         self.assertEqual([search["query"] for search in app.seen("searches")], queries)
         self.assertLess(max(len(json.dumps(report)) for report in app.reports), 200_000)
 
