@@ -320,6 +320,23 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await later(cover)).toBeNull();
   });
 
+  it("adds up what several later searches checked", async () => {
+    await prefer(["Added Role A", "Added Role B"], { remote: false });
+    const gap = await search();
+    await gap.start();
+    await gap.complete({ stopped: "time_limit" });
+    for (const [found, words] of [[[0], "first"], [[0, 1], "second"]] as const) {
+      const run = await search();
+      await run.start({ max_searches: 1 });
+      const [pair] = (await run.plan()).searches;
+      await run.update({ searches: [{ n: 1, query: words }] });
+      await run.record(pair.search_id, words, [skip(words)]);
+      await run.complete({ stopped: "search_limit" });
+      expect(states(await run.report())?.filter((state) => state === "checked")).toHaveLength(1);
+      expect(await later(gap)).toEqual(found);
+    }
+  });
+
   it("does not count what an older search had checked before as checked later when it is tried again", async () => {
     await prefer(["Retried Later"]);
     const older = await search();
