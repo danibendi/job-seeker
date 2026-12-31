@@ -321,12 +321,13 @@ async function insertDirectoriesAndSettings(tx, data) {
   await tx`insert into notification_preferences (id, high_fit_jobs, interview_reminders, follow_ups_due, automation_failures, daily_summary, weekly_digest, tailoring_ready, request_answered, watchlist_findings, interview_reminder_hours, minimum_fit_score, time_zone, updated_at) values
     ('owner', false, false, false, false, false, false, false, false, false, 24, 85, 'Europe/London', ${at(anchor)})`;
   await tx`insert into search_settings (id, minimum_fit_score, follow_up_days, target_roles, languages, excluded_companies, excluded_keywords, locations, work_modes, remote, schedule, tailor_cv_suggestions, notes_md, updated_at) values
-    ('owner', 70, 10, ${tx.array(["Design Program Manager", "Design Operations Lead", "Principal Service Designer"])}, ${tx.array(["English", "French"])}, ${tx.array(["Example Tobacco Group"])}, ${tx.array(["junior", "pure brand", "production-only"])}, ${tx.json([{ city: "London", country: "GB", radiusKm: 55 }, { city: "Amsterdam", country: "NL", radiusKm: 30 }])}, ${tx.array(["hybrid"])}, ${tx.json({ enabled: true, countries: ["GB", "NL"], searchLocations: [{ city: "London", country: "GB" }, { city: "Amsterdam", country: "NL" }], includeWorldwide: false, includeUnspecified: false })}, ${tx.json({ enabled: false, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })}, true, 'Prioritise roles with portfolio authority, measurable service outcomes, and mature cross-functional partners. Synthetic preferences for the public demo.', ${at(anchor)})`;
+    ('owner', 70, 10, ${tx.array(["Design Program Manager", "Design Operations Lead", "Principal Service Designer"])}, ${tx.array(["English", "French"])}, ${tx.array(["Example Tobacco Group"])}, ${tx.array(["junior", "pure brand", "production-only"])}, ${tx.json([{ city: "London", country: "GB", radiusKm: OFFICE_RADIUS_KM.London }, { city: "Amsterdam", country: "NL", radiusKm: OFFICE_RADIUS_KM.Amsterdam }])}, ${tx.array(["hybrid"])}, ${tx.json({ enabled: true, countries: ["GB", "NL"], searchLocations: [{ city: "London", country: "GB" }, { city: "Amsterdam", country: "NL" }], includeWorldwide: false, includeUnspecified: false })}, ${tx.json({ enabled: false, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })}, true, 'Prioritise roles with portfolio authority, measurable service outcomes, and mature cross-functional partners. Synthetic preferences for the public demo.', ${at(anchor)})`;
   await tx`insert into agent_execution_settings (id, search_executor, evaluation_executor, search_sources, max_pages, max_detail_fetches, max_duration_seconds, updated_at) values
     ('owner', 'unassigned', 'unassigned', ${tx.array(["watchlist"])}, 20, 60, 1200, ${at(anchor)})
     on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = excluded.search_sources, max_pages = excluded.max_pages, max_detail_fetches = excluded.max_detail_fetches, updated_at = excluded.updated_at`;
 }
 
+const OFFICE_RADIUS_KM = { London: 55, Amsterdam: 30 };
 const DEMO_ROLES = ["Design Program Manager", "Design Operations Lead", "Principal Service Designer"];
 
 /** Every demo role in both cities, hybrid and remote: the plan the app makes from the demo's preferences. */
@@ -354,6 +355,8 @@ function demoWebSearches(anchor) {
 }
 
 async function insertWebSearches(tx, anchor) {
+  const plan = demoSearchPairs();
+  const pairIndex = (pair) => plan.findIndex((other) => other.role === pair.role && other.city === pair.city && other.mode === pair.mode);
   for (const { id, started, completed, summary, report } of demoWebSearches(anchor)) {
     const checked = report.pairs.filter((pair) => pair.state === "checked").length;
     const skipped = Object.values(report.vacancies.skipped).reduce((sum, count) => sum + count, 0);
@@ -363,6 +366,12 @@ async function insertWebSearches(tx, anchor) {
     // No real preferences stand behind this plan, so the first real search starts a fresh one.
     await tx`insert into web_search_runs (task_id, policy_hash, attempt, search_limit, posting_limit, deadline_at, previous_run_at, evidence, stop_reason, report, finished_at, created_at, updated_at) values
       (${id}, ${createHash("sha256").update("demo").digest("hex")}, 1, ${report.limit}, 60, ${completed}, ${report.previousRunAt}, ${tx.json({ calls: {}, pages: [], total: {}, opened: {}, listed: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
+    // The pairs behind the report: from them an older report knows what a later search checked.
+    for (const [runOrder, pair] of report.pairs.entries()) {
+      const done = pair.state === "checked";
+      await tx`insert into web_search_pairs (task_id, pair_index, run_order, missed, role, city, country_code, mode, work_modes, radius_km, outcome, attempt, recorded_at, state) values
+        (${id}, ${pairIndex(pair)}, ${runOrder}, ${pair.missed}, ${pair.role}, ${pair.city}, ${pair.countryCode}, ${pair.mode}, ${tx.json(pair.workModes)}, ${pair.mode === "office" ? OFFICE_RADIUS_KM[pair.city] : null}, ${done ? "results" : null}, ${done ? 1 : null}, ${done ? completed : null}, ${pair.state})`;
+    }
   }
 }
 
