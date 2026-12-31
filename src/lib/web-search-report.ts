@@ -224,16 +224,17 @@ export function webSearchLiveCount(report: WebSearchReport) {
 }
 
 /**
- * How many of the vacancies were opened, as a sentence: next to the outcomes the
- * bare number looks like one of them. It gives no reason for the others, which
- * may have been judged from the search result or have a page that did not load.
+ * How many of the vacancies were opened, as a sentence that names their total:
+ * under the outcomes, "14 of them" reads as 14 of the skipped ones. It gives no
+ * reason for the others, which may have been judged from the search result or
+ * have a page that did not load.
  */
 export function webSearchOpened({ vacancies: { distinct, opened, undecided } }: WebSearchReport, assistantLabel: string) {
   // A page opened for an unknown vacancy may have been one of these.
   if (!distinct || (undecided && !opened)) return null;
-  if (!opened) return `${assistantLabel} ${distinct === 1 ? "did not open it" : "opened none of them"}.`;
-  const all = distinct === 1 ? "it" : distinct === 2 ? "both" : `all ${distinct}`;
-  return `${assistantLabel} opened ${opened === distinct ? all : `${opened} of them`}.`;
+  if (distinct === 1) return `${assistantLabel} ${opened ? "opened" : "did not open"} the vacancy.`;
+  if (opened === distinct) return `${assistantLabel} opened ${distinct === 2 ? "both" : `all ${distinct}`} vacancies.`;
+  return `${assistantLabel} opened ${opened || "none"} of the ${distinct} vacancies.`;
 }
 
 /** Pages a search opened, without anything on record about what they showed. */
