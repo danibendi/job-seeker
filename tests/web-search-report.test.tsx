@@ -65,6 +65,8 @@ describe("a search row with a web search report", () => {
     expect(row(both(half, { reason: "stopped_early" }), { status: "failed", result: null }).slice(2)).toEqual(["1 new web match", "1 new Watchlist match"]);
     expect(row(both(half, { known: false }), { status: "failed", result: null }).slice(2)).toEqual(["Web search progress unknown", "1 new Watchlist match"]);
     expect(row(both([], { skipped: "no_roles" }), { result: { watchlist_coverage: { due: 1, saved: 1 } } })).toEqual(["done", "Done", "Web search skipped: no target roles set", "1 new Watchlist match"]);
+    // Saved by an earlier attempt, whose retry found nothing left to search for and read no site.
+    expect(row(both([], { skipped: "no_roles" }))).toEqual(["done", "Done", "Web search skipped: no target roles set", "1 new Watchlist match"]);
   });
 
   it("explains a search that failed, was cancelled or had nothing to search for", () => {

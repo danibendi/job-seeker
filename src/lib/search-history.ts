@@ -110,7 +110,7 @@ function finishedSearch(task: SearchRowTask, evaluations: EvaluationCounts, web:
     return { kind: "partly", tone: "warn", label: continues ? "Partly done · continues next search" : "Partly done", notes: skippedNotes };
   }
   if (lines) return { kind: "done", tone: "good", label: `Done · ${lines.progress}`, notes: [...lines.notes, ...(roles ? [roles] : [])] };
-  if (skipped && !readOtherSources(task.result)) return { kind: "skipped", tone: "warn", label: "Web search skipped", notes: [skipped] };
+  if (skipped && !web?.watchlistNew && !readOtherSources(task.result)) return { kind: "skipped", tone: "warn", label: "Web search skipped", notes: [skipped] };
   return { kind: "done", tone: "good", label: roles ? `Done · ${roles}` : "Done", notes: skippedNotes };
 }
 
