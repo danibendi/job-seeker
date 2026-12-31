@@ -12,6 +12,7 @@ import { toolInputLimit } from "@/lib/mcp-limits";
 import { PublicSourceFetchError, verifyPublicSource } from "@/lib/public-source-fetch";
 import { authorizeTaskClaim, cvTailoringSaveSchema, discoveredJobSchema, finishLinkedinEvaluation, saveCvTailoring, getTaskContext, getTaskContextSection, linkedinEvaluationSchema, publicDiscoveredJobSchema, requireTaskKind, saveDiscoveredJob, storePublicSourceReceipt, taskIdentitySchema, taskSavesPublicVacancies, withTask, type TaskPrincipal } from "@/lib/task-capabilities";
 import { recordAssistantSiteCheck, recordWatchlistDecisions, watchlistDecisionsSchema, watchlistSiteCheckSchema } from "@/lib/watchlist-checks";
+import { recordWebSearch, webSearchRecordSchema } from "@/lib/web-search-store";
 import { linkedinIngestBatchSchema } from "@/lib/linkedin-ingestion";
 import { linkedinScanDetailsSchema, linkedinScanPageSchema, linkedinScanPlanSchema, linkedinScanStopSchema, linkedinSigninFinishSchema } from "@/lib/linkedin-scan-contract";
 import { getOrCreateLinkedinScanState, recordLinkedinScanDetails, recordLinkedinScanPage, recordLinkedinScanStop } from "@/lib/linkedin-scan";
@@ -119,6 +120,10 @@ async function authorized(request: Request) {
         description: "Record what this search decided about Watchlist roles (role_id from watchlist.roles_to_screen or new_roles): saved with the job_id save_job returned, or not_fit with a short reason. Up to 200 per call. A role that is already decided keeps its first decision.",
         inputSchema: watchlistDecisionsSchema.safeExtend(taskIdentitySchema.shape),
       }, async (input) => result(await withTask(input, principal, (task, tx) => recordWatchlistDecisions(task, input, tx))));
+      server.registerTool("record_web_search", {
+        description: "Record one of web_search.searches after running it: search_id, the exact query, and outcome results with what you decided for its first distinct vacancies (at most 5), no_results when it returned none that is new to this run, or blocked when it failed or was refused. saved and already_known name the job_id save_job returned for that same vacancy; skipped names the first rule that failed. Call once per search, before the next one. One live search counts for one search_id: confirmed is false until the worker has seen it run with these words. A confirmed record is not replaced. The reply gives next_search, or stop when the web part is over. Only for a search whose context has a web_search section.",
+        inputSchema: webSearchRecordSchema.safeExtend(taskIdentitySchema.shape),
+      }, async (input) => result(await withTask(input, principal, (task, tx) => recordWebSearch(task, input, tx))));
       server.registerTool("save_cv_tailoring", { description: "Save this CV tailoring attempt's proposal before completing the task. Each change quotes current wording copied exactly from the supplied CV, found once and not overlapping another change; a change that does not match is refused. Send no changes with a reason when nothing is worth changing. Resending the same content is safe.", inputSchema: cvTailoringSaveSchema.safeExtend(taskIdentitySchema.shape) }, async (input) => {
         const saved = await withTask(input, principal, (task, tx) => saveCvTailoring(task, input, tx));
         // The app, not the worker, tells the owner about the proposal.

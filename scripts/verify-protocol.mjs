@@ -273,6 +273,71 @@ try {
  const [{result:searchResult}]=await db`select result from agent_tasks where id=${searchGrant.task.id}`;
  const coverage=searchResult.watchlist_coverage;
  check(coverage?.due===3&&coverage.read_by_assistant===1&&coverage.failed===2&&coverage.not_fit===1&&coverage.saved===1&&coverage.still_to_look_at===1,'the app derives the search\'s Watchlist coverage');
+ // The web search plan: the worker starts it and reports the live searches it saw, the assistant records what each
+ // one returned, and a pair counts only when both name the same search. The search words here are synthetic; nothing is searched.
+ const place={city:'London',country:'GB',radiusKm:40};
+ await db`update search_settings set target_roles='{Synthetic Conductor,Synthetic Archivist}',locations=${db.json([place])},work_modes='{hybrid}',remote=${db.json({enabled:false,countries:[],includeWorldwide:false,includeUnspecified:false})} where id='owner'`;
+ await db`update agent_execution_settings set search_sources='{public}'`;
+ const webTask=(await mcp('request_search',{})).task;
+ check(typeof webTask?.id==='string','the owner request queues a public web search');
+ const claimSearch=async()=>{
+  let claimed={task:null};
+  for(const until=Date.now()+70_000;claimed.task===null&&Date.now()<until;){
+   const response=await http('/api/worker/tasks/claim',worker,{kinds:['search']});
+   assert.equal(response.status,200,'claiming the public web search is accepted');
+   claimed=response.data;
+   if(claimed.task===null)await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  assert.equal(claimed.task?.id,webTask.id,'the public web search is claimed');
+  return claimed;
+ };
+ const webGrant=await claimSearch();
+ const webMcp=(name,args,grant)=>mcp(name,{task_id:webTask.id,attempt:grant.task.attemptCount,...args},grant.claim_token,'/api/worker/mcp');
+ const report=(grant,web_search)=>operation(webTask.id,'web-search',grant.claim_token,{web_search});
+ const unplanned=await webMcp('get_task_context',{},webGrant);
+ check(!unplanned.error&&!('web_search' in unplanned),'a worker that starts no web search plan gets the context it always got');
+ check((await report(webGrant,{event:'progress'})).status===409,'live searches cannot be reported before the plan is started');
+ const limits={event:'start',time_limit_seconds:1200,max_searches:12,max_postings:50};
+ const started=await report(webGrant,limits);
+ check(started.status===200&&started.data.state==='planned'&&started.data.searches===2&&started.data.searches_left===12,'the plan pairs each role with each place');
+ check((await report(old,limits)).status===403,'another attempt cannot start or report on the plan');
+ const plannedContext=await webMcp('get_task_context',{},webGrant),webPlan=plannedContext.web_search;
+ check(started.data.plan===1&&plannedContext.webSearchPlan===1&&started.data.watchlist_waits===false,'the worker and the assistant read the same plan number, and the worker learns that no Watchlist work waits');
+ check(webPlan?.searches?.length===2&&webPlan.searches_left===12&&webPlan.vacancies_per_search===5,'task context lists the searches to run');
+ const [pairA,pairB]=webPlan.searches;
+ const unseen=await webMcp('record_web_search',{search_id:pairA.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant);
+ check(unseen.outcome==='recorded'&&unseen.confirmed===false&&Boolean(unseen.note),'a recorded search the worker has not seen is not confirmed');
+ const proof={event:'progress',searches:[{n:1,query:'synthetic conductor jobs, London',plan:started.data.plan}]};
+ check((await report(webGrant,{event:'progress',searches:[{n:9,query:'synthetic'}]})).status===400,'a live search must say which plan it began under');
+ check((await report(webGrant,proof)).data.searches_left===11&&(await report(webGrant,proof)).data.searches_left===11,'a repeated worker report counts a live search once');
+ check((await webMcp('record_web_search',{search_id:pairA.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).confirmed===true,'the same record is confirmed once the worker has reported the search');
+ check((await webMcp('record_web_search',{search_id:pairB.search_id,query:'Synthetic conductor jobs London',outcome:'no_results'},webGrant)).confirmed===false,'one live search cannot stand for two pairs');
+ check((await webMcp('record_web_search',{search_id:pairB.search_id,query:'Synthetic archivist jobs London',outcome:'results',vacancies:[{link:`https://example.com/jobs/${marker}-web`,company:'Synthetic Example Studio',title:'Synthetic archivist',decision:'saved',job_id:job.job_id}]},webGrant)).error,'a saved vacancy cannot borrow a job this search did not save');
+ // The worker is lost: the next attempt keeps what is proven and has only the rest to do.
+ await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${webTask.id}`;
+ const webRetry=await claimSearch();
+ check((await report(webGrant,proof)).status===403,'a replaced attempt cannot report live searches');
+ const resumedPlan=await report(webRetry,limits);
+ const retryPlan=(await webMcp('get_task_context',{},webRetry)).web_search;
+ check(resumedPlan.data.searches_left===11&&retryPlan?.searches?.length===1&&retryPlan.searches[0].search_id===pairB.search_id,'a retry shares the searches already used and repeats no proven pair');
+ const asked=await report(webRetry,{...limits,time_limit_seconds:59,max_searches:1});
+ check(JSON.stringify(asked.data)===JSON.stringify(resumedPlan.data),'a start sent twice keeps the limits of the first');
+ await db`update agent_tasks set lease_expires_at=now()-interval '1 second' where id=${webTask.id}`;
+ const webLast=await claimSearch();
+ const spent=await report(webLast,{...limits,time_limit_seconds:59});
+ const spentPlan=(await webMcp('get_task_context',{},webLast)).web_search;
+ check(spent.data.stop==='time_limit'&&spentPlan.stop==='time_limit'&&spentPlan.searches.length===0&&spentPlan.waiting_for_the_next_search===1,'no search is handed out once a limit is used up');
+ check((await report(webLast,{event:'stop',stopped:'time_limit'})).status===200,'the worker records the limit that ended the web part');
+ check((await report(webLast,{event:'stop'})).data.words_known===true,'the app says whether it knows the words of every search it was told of');
+ // Searches named only here would come after the answer was cleaned, so only the counts are read.
+ const terminal={result:{summary:'Searched for “Synthetic Conductor jobs London” and passed over https://example.com/jobs/other.',web_search_coverage:{complete:true}},web_search:{event:'stop',total_searches:1,searches:[{n:7,query:'synthetic conductor',plan:1}]}};
+ check((await operation(webTask.id,'complete',webLast.claim_token,terminal)).status===200&&(await operation(webTask.id,'complete',webLast.claim_token,terminal)).status===200,'the web search completes, and its completion can be repeated');
+ const [{result:webResult}]=await db`select result from agent_tasks where id=${webTask.id}`;
+ check(webResult.summary==='Searched for … and passed over.','the answer is kept without the words that were searched and without links');
+ const webCoverage=webResult.web_search_coverage;
+ check(webCoverage?.planned===2&&webCoverage.checked===1&&webCoverage.live_searches===2&&webCoverage.complete===false&&webCoverage.reason==='time_limit','the app derives the web search coverage and ignores the worker\'s own');
+ const [keptReport]=await db`select r.report,r::text run,(select string_agg(p::text,' ') from web_search_pairs p where p.task_id=r.task_id) pairs from web_search_runs r where r.task_id=${webTask.id}`;
+ check(keptReport.report.pairs.map(pair=>pair.state).sort().join()==='checked,unconfirmed'&&!/jobs,? london/i.test(keptReport.run+keptReport.pairs),'the finished report is kept without the words that were searched');
  // LinkedIn: a search with no other source is cancelled at its claim while LinkedIn cannot be read. No worker
  // receives it, and the task keeps why and which sources it asked for, so Activity can say so and a retry starts from them.
  await db`update agent_execution_settings set search_sources='{linkedin}'`;

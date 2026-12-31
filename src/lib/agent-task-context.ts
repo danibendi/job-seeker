@@ -168,6 +168,7 @@ export const TASK_CONTEXT_SECTION_NAMES = [
   "learning",
   "related_jobs",
   "watchlist",
+  "web_search",
 ] as const;
 export type TaskContextSectionName = (typeof TASK_CONTEXT_SECTION_NAMES)[number];
 
@@ -184,6 +185,7 @@ type FullTaskContext = Record<string, unknown> & {
   learning?: unknown;
   relatedJobs?: unknown;
   watchlist?: unknown;
+  web_search?: unknown;
   instructions?: unknown;
 };
 
@@ -239,13 +241,15 @@ function taskContextSections(context: FullTaskContext): Record<TaskContextSectio
     learning: Array.isArray(context.learning) ? context.learning : [],
     related_jobs: Array.isArray(context.relatedJobs) ? context.relatedJobs : [],
     watchlist: context.watchlist ?? null,
+    web_search: context.web_search ?? null,
   };
 }
 
 function describeSections(sections: Record<TaskContextSectionName, unknown>) {
-  // The watchlist section exists only for a search with Watchlist sites, so a
-  // worker that predates it never meets an unknown section on other tasks.
-  return TASK_CONTEXT_SECTION_NAMES.filter((name) => name !== "watchlist" || sections.watchlist !== null).map((name): SectionDescriptor => {
+  // The watchlist section exists only for a search with Watchlist sites, and web_search
+  // only for one whose worker follows a web search plan, so a worker that predates them
+  // never meets an unknown section on other tasks.
+  return TASK_CONTEXT_SECTION_NAMES.filter((name) => (name !== "watchlist" && name !== "web_search") || sections[name] !== null).map((name): SectionDescriptor => {
     const value = sections[name];
     const encoded = json(value);
     return {
@@ -291,6 +295,7 @@ export function presentTaskContext<T extends FullTaskContext>(context: T) {
     // policyHash. They are also available in the versioned core section.
     effectivePolicy: context.effectivePolicy ?? null,
     policyHash: context.policyHash ?? null,
+    ...(context.webSearchPlan ? { webSearchPlan: context.webSearchPlan } : {}),
     settings: context.settings ?? null,
     instructions: context.instructions ?? [],
     sections: descriptors,
@@ -397,6 +402,16 @@ const WATCHLIST_INSTRUCTIONS = [
   "When watchlist.prepared is false, Job Seeker has not finished reading this search's full lists; do not read those sites yourself.",
 ];
 
+const WEB_SEARCH_INSTRUCTIONS = [
+  "The web_search section is this search's plan for the public web: searches lists one role and one place each, in the order to run them. When searches is empty, or web_search.stop is set, a limit is used up or every search has run: do not search the web in this run. Otherwise, after any Watchlist work, take them one at a time: run it, judge what it returned, record it, then go on to next_search from the reply.",
+  "Run exactly one live web search for each, with a single query. That role and place gets no other, so write the query to find employers' own open vacancies rather than job boards: the role's title at the level the CVs and settings point to, one or two other common titles for the same work joined with OR, the place, the way of working, words such as careers and apply, and the current month and year. Never put several queries into one web search call: every query counts towards searches_left, which covers this whole search and its retries. Do not search the web for anything else. Opening pages is not searching and does not use up searches.",
+  "Take the first five distinct vacancies that search returned, in the order shown, or all of them when there are fewer. A vacancy is one job at one employer: count its copies on other sites once. Pass over results that are not a single vacancy, such as lists of jobs, company pages, articles and documents, and vacancies you already judged for an earlier search in this run. Judge each by title, employer and place first, then open the promising ones together in one call, at the employer's own address when the result is a copy and shows it. When a page does not open, try at most one other address for that vacancy and then move on. When the employer's page opens, does not say the job is closed and fits every rule, always call verify_public_source for it: its answer decides whether the vacancy can be confirmed, not your impression of the page. Save every one it confirms with save_job as described below. There is no number to reach: finding nothing that fits is a good result.",
+  "Then call record_web_search for that search_id, before the next web search: the exact query, and for each of those vacancies saved or already_known with the job_id save_job returned (with the company and title you saved, or the page you saved it from as opened_link), or skipped with the first rule it failed (location, work_mode, role, language, excluded, fit, closed, unverified only when no employer page opened for it or verify_public_source refused that page, or other). Use outcome no_results when the search returned no vacancy you had not judged already, and blocked when it failed or was refused. A search without this record does not count, and one you did not run must not be recorded. confirmed: false in the reply means the worker has not matched your words to a live search yet: follow its note.",
+  "Stop searching the web when the reply says stop, or at web_search.stop_searching_at. The searches left over run first next time. Your summary says what you saved and what the owner should know; the app itself shows which searches ran and why vacancies were passed over. So do not list the searches, quote the words you searched for, or name or link vacancies you did not save: neither is kept.",
+];
+
+const WEB_SEARCH_SKIPPED_INSTRUCTION = "This search has no public web part: web_search.skipped says why. Do not search the web for vacancies.";
+
 const FINAL_INSTRUCTIONS = [
   "Do not send messages, apply to jobs, edit CVs or change pipeline status. These capabilities are outside this worker task contract.",
   "Respect task page/detail/time budgets and checkpoint progress. Only the parent worker completes the task or renews its lease.",
@@ -452,7 +467,8 @@ export const SEARCH_REVIEW_SAVED_INSTRUCTIONS = [
   "An earlier attempt already saved this search review phase (request.outputSaved is true). Do not draft again and call no other tool: return succeeded with a one-line summary.",
 ];
 
-export function buildTaskContextInstructions(task: TaskContextInput) {
+/** `webSearch` says whether this search's worker follows a web search plan, and whether there was anything to plan. */
+export function buildTaskContextInstructions(task: TaskContextInput, webSearch: "planned" | "skipped" | null = null) {
   // Questions retain the broader historical contract because they may ask
   // about either source or operational behavior.
   if (task.kind === "question") {
@@ -499,6 +515,8 @@ export function buildTaskContextInstructions(task: TaskContextInput) {
   else if (sources.includes("linkedin")) instructions.push("The LinkedIn stage has already run for this attempt. Do not browse, search, fetch or ingest LinkedIn. Its outcome, including a LinkedIn sign-in the owner must renew, is already recorded and shown to the owner by the app: it is not a reason to return waiting_for_user. Report only the rest of this search.");
   if (!linkedinEnabled) instructions.push(LINKEDIN_INACTIVE_INSTRUCTION);
   if (watchlistEnabled) instructions.push(...WATCHLIST_INSTRUCTIONS);
+  if (publicEnabled && webSearch === "planned") instructions.push(...WEB_SEARCH_INSTRUCTIONS);
+  if (publicEnabled && webSearch === "skipped") instructions.push(WEB_SEARCH_SKIPPED_INSTRUCTION);
   if (publicEnabled || watchlistEnabled) {
     instructions.push(
       "When deferred Job Seeker tool schemas are needed, request every schema you expect to use in one tool_describe call (up to its documented limit), then perform the useful calls; do not spend separate round trips describing tools one by one.",

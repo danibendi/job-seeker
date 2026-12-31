@@ -42,9 +42,9 @@ The interview list brings together dates, companies, stages, and outcomes. Each 
 
 ## See what agents are doing
 
-Activity shows what the assistant is doing in plain words: its status, a timeline, each search with its outcome (such as “Done · 13 roles checked”), and your requests. When the assistant stops at its subscription usage limit, **Resume** on the status row starts it again and reruns the held search, unless retry checks refuse it (for example when LinkedIn browser usage is unconfirmed); that search stays on hold for the operator in **Operator → Tasks**.
+Activity shows what the assistant is doing in plain words: its status, a timeline, each search with its outcome (such as “Done · 13 roles checked”), and your requests. Open **Web search** under a search to see which roles and places it looked for, which it could not finish and why, how many postings it opened, also among those it skipped, and what became of the vacancies it saw: new, already known, or skipped and for what reason. When the same search also saved jobs from Watchlist sites, its row counts those on a line of their own. What was left over goes first next time, and the older search then says so, its report naming the later search that checked it. “Done” means it finished its sample of the web; it can still miss jobs. When the assistant stops at its subscription usage limit, **Resume** on the status row starts it again and reruns the held search, unless retry checks refuse it (for example when LinkedIn browser usage is unconfirmed); that search stays on hold for the operator in **Operator → Tasks**.
 
-![Agent activity: each search with its time and outcome](screenshots/activity.png)
+![Agent activity: each search with its outcome, and one opened to show what its web search covered](screenshots/activity.png)
 
 The person who runs the installation uses **More → Operator**. Its task list exposes status, executor, attempts, worker pauses and relevant errors; available actions depend on the task state. The demo keeps scheduling paused and executors unassigned.
 

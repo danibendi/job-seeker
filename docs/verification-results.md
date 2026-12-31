@@ -169,6 +169,37 @@ Known gaps that no test closes, each counted against the reading: a worker that 
 
 Not tested: any reading against LinkedIn itself, a real check or refusal from LinkedIn, an account whose LinkedIn language is not English (by design it ends in the safe stop), an independent check of the address the provider gives, LinkedIn's real page weight and cost, whether LinkedIn's navigation always carries the six English labels, whether its pages ever answer a background request with 403 for an ordinary member, and whether its session cookie stays unchanged through a reading. The first two of the last three fail towards reading less. The third fails towards asking the owner: if LinkedIn replaces the session cookie during a reading, the reading ends at once and the owner is asked to sign in again although LinkedIn did not sign the account out. The first readings' records show which happened (a reading that ended as `signed_out` on a page that was not a sign-in page).
 
+## Web search plan, 30 December 2026
+
+A search of the public web follows a [plan](worker-protocol.md#web-search-plan) of one live search for each role and place. Checked on a local PostgreSQL 18.4 with the [fictional demo](../examples/demo/README.md); no installation in use was touched.
+
+**What a live search reports.** Codex CLI 0.171.0 and 0.177.3, signed in with a ChatGPT subscription, ran real searches with GPT-6.2 Sol at high effort. Both name every finished search with its exact words. One call can hold several, and `queries` then lists them all. Pages are in the call's `results`: a page that loaded has an address, one that did not has none, and one call can open several. An action called `other` is usually a page opened from an earlier result, not a failure. A search that Codex itself blocks was not seen, so its event is still unknown.
+
+**Does one search per role and place cost matches?** The version before this change and the plan ran on copies of the same demo, minutes apart, each against the live web with Codex 0.171.0. "Four pairs" is two service and operations design roles in London, hybrid and remote. "Twelve pairs" is the demo's own three senior roles in two cities.
+
+| Setting | Version | Roles saved | Searches | Pages opened | Time | Input tokens (cached) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Four pairs | Before | 5 | 8 | 8 | 116 s | 0.68 M (90%) |
+| Four pairs | Before | 4 | 10 | 7 | 120 s | 0.80 M (90%) |
+| Four pairs | Plan, first wording | 1 | 4 | 19 | 206 s | 2.34 M (96%) |
+| Four pairs | Plan, second wording | 4 | 4 | 20 | 185 s | 1.89 M (97%) |
+| Four pairs | Plan, second wording | 4 | 4 | 13 | 164 s | 1.35 M (95%) |
+| Four pairs | Plan, final wording | 6 | 4 | 14 | 147 s | 1.37 M (95%) |
+| Four pairs | Plan, code after a first review | 5 | 4 | 15 | 151 s | 1.35 M (96%) |
+| Four pairs | Plan, code after a second review | 2 | 4 | 18 | 172 s | 2.16 M (96%) |
+| Four pairs | Plan, code after a fourth review | 6 | 4 | 12 | 134 s | 1.23 M (94%) |
+| Twelve pairs | Before | 1 | 20 | 14 | 121 s | 1.39 M (95%) |
+| Twelve pairs | Plan, second wording | 0 | 12 | 33 | 213 s | 3.39 M (97%) |
+| Twelve pairs | Plan, final wording | 2 | 12 | 30 | 286 s | 4.04 M (98%) |
+
+The first wording asked for a plain query and counted the first five results whatever they were, so job-board lists filled the places. The second asks for a query aimed at employers' own vacancies and passes over lists. The final one also makes the app's own check, not the assistant's impression, decide whether an opened vacancy can be confirmed. The last three four-pair runs repeat the final wording with the code as it was after review, a few hours later: the same wording saved six, five, two and six roles, so chance weighs more than the difference between the versions. Twelve runs in one night do not show that the plan finds less, and are too few to say that it finds more. It takes longer and reads on average two to three times as many tokens, nearly all from the cache.
+
+**The rules**, with a [stand-in assistant and a fictional web](../examples/demo/README.md) running the real app, database and worker: a retry kept the proven pairs and shared the searches; a time limit left two of four pairs, which the next search ran first while the earlier report stayed unchanged; one blocked search left only its own pair open; a quiet search ended as done with no new matches; 14 searches in one call ended the run at its limit of 12, kept what was saved, showed 14 and did not count as failed; a Codex version that names no search left every pair unfinished and said so in the worker's log and the operator's task list; a corrected role appeared alone in the next plan; and one job found on a Watchlist site and on the web was saved once and counted once on each side.
+
+**Automated checks.** `tests/web-search-postgres.test.ts` covers the proof in either order, replays, retries, changed preferences, each limit, missing evidence and frozen reports on PostgreSQL, and also proof from another attempt or another plan, a lease that ran out while a write waited, a blocked search tried again, a retry on a worker without a plan, limits already used up, 32 pairs reached by searches of one pair each, a report that never arrived or came after the preferences had changed, also when they were changed back, a limit the assistant only read about, searches that did not say what for, one posting reached through two links, and search words or links in the assistant's answer. `npm run verify:protocol` passed 132 checks on a fresh database, 23 of them new. Migration `0029_web_search_reports.sql` applied to a fresh database and to one in use, and again by itself, with every record kept.
+
+Not tested: medium effort, a search that Codex blocks, Hermes and direct API searches (they follow no plan), and a plan after a real LinkedIn reading in the same search.
+
 ## Boundaries of the evidence
 
 The cloud browser reached the login page, but its post-login automation stopped on a test-selector error; cloud runtime-error logs were not checked. Full authenticated browser flows passed on the local production server. The cloud snapshot preceded the final health metadata/privacy correction and optional derived-credential configuration; final local build, health and credential checks cover those changes.

@@ -15,6 +15,7 @@ import {
   varchar,
 } from "drizzle-orm/pg-core";
 import type { OfficeLocation, RemoteSettings, SearchSchedule } from "../lib/settings";
+import type { WebSearchEvidence, WebSearchReport } from "../lib/web-search-report";
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -321,6 +322,77 @@ export const watchlistRoles = pgTable("watchlist_roles", {
   index("watchlist_roles_pending_idx").on(table.decision, table.watchlistItemId),
   index("watchlist_roles_first_check_idx").on(table.firstCheckId),
 ]);
+
+/**
+ * One search's public web plan and, once the search ends, its frozen report.
+ * A row exists only for a search whose worker follows the plan, so older
+ * searches and other assistants have none. No search words, titles or links
+ * are kept: `evidence` holds hashes of what the worker saw happen.
+ */
+export const webSearchRuns = pgTable("web_search_runs", {
+  taskId: uuid("task_id").primaryKey().references(() => agentTasks.id, { onDelete: "cascade" }),
+  policyHash: varchar("policy_hash", { length: 64 }).notNull(),
+  /** Counts the plans made for this search: a change of preferences makes a new one. */
+  plan: integer("plan").notNull().default(1),
+  /** The last attempt whose worker follows the plan. */
+  attempt: integer("attempt").notNull(),
+  /** Why there was nothing to search for: no_roles or no_locations. */
+  skipped: varchar("skipped", { length: 20 }),
+  searchLimit: integer("search_limit").notNull(),
+  postingLimit: integer("posting_limit"),
+  deadlineAt: timestamp("deadline_at", { withTimezone: true }).notNull(),
+  /** When the search before this one under the same preferences ended. */
+  previousRunAt: timestamp("previous_run_at", { withTimezone: true }),
+  evidence: jsonb("evidence").$type<WebSearchEvidence>().notNull(),
+  stopReason: varchar("stop_reason", { length: 30 }),
+  report: jsonb("report").$type<WebSearchReport>(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  ...timestamps,
+}, (table) => [index("web_search_runs_finished_idx").on(table.finishedAt)]);
+
+// One role and place of a search's web plan, with what the assistant recorded for it.
+export const webSearchPairs = pgTable("web_search_pairs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  taskId: uuid("task_id").notNull().references(() => webSearchRuns.taskId, { onDelete: "cascade" }),
+  /** Its place in the full list for these preferences, the same in every search under them. */
+  pairIndex: integer("pair_index").notNull(),
+  /** Its place in this search. */
+  runOrder: integer("run_order").notNull(),
+  /** The search before left it unfinished. */
+  missed: boolean("missed").notNull().default(false),
+  role: text("role").notNull(),
+  city: text("city").notNull(),
+  countryCode: varchar("country_code", { length: 2 }).notNull(),
+  mode: varchar("mode", { length: 10 }).notNull(),
+  workModes: jsonb("work_modes").$type<string[]>().notNull().default([]),
+  radiusKm: integer("radius_km"),
+  outcome: varchar("outcome", { length: 20 }),
+  queryHash: varchar("query_hash", { length: 64 }),
+  /** The attempt that recorded it: only what the worker saw in that attempt can confirm it. */
+  attempt: integer("attempt"),
+  recordedAt: timestamp("recorded_at", { withTimezone: true }),
+  /** Set when the search ends: checked, blocked, unconfirmed or untried. */
+  state: varchar("state", { length: 20 }),
+}, (table) => [
+  uniqueIndex("web_search_pairs_task_pair_unique").on(table.taskId, table.pairIndex),
+]);
+
+// One vacancy a web search returned and what was decided about it, known only by hashes and a reason.
+export const webSearchVacancies = pgTable("web_search_vacancies", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  pairId: uuid("pair_id").notNull().references(() => webSearchPairs.id, { onDelete: "cascade" }),
+  position: integer("position").notNull(),
+  linkHash: varchar("link_hash", { length: 64 }).notNull(),
+  /** Null when the employer or title does not say enough to be told apart. */
+  identityHash: varchar("identity_hash", { length: 64 }),
+  openedHash: varchar("opened_hash", { length: 64 }),
+  /** True when it is in Jobs: saved by this search or known before. */
+  known: boolean("known").notNull(),
+  /** The app fetched its page itself before it was saved. */
+  verified: boolean("verified").notNull().default(false),
+  jobId: uuid("job_id").references(() => jobs.id, { onDelete: "set null" }),
+  reason: varchar("reason", { length: 20 }),
+}, (table) => [uniqueIndex("web_search_vacancies_pair_position_unique").on(table.pairId, table.position)]);
 
 export const strategySections = pgTable("strategy_sections", {
   id: uuid("id").primaryKey().defaultRandom(),

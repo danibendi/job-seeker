@@ -158,7 +158,7 @@ const requiredTables = [
   "linkedin_ingest_receipts", "agent_tasks", "agent_execution_settings", "agent_schedule_occurrences",
   "linkedin_search_runs", "linkedin_search_lanes", "linkedin_search_pages", "linkedin_search_details",
   "agent_worker_pauses", "agent_worker_contacts", "job_posting_opens", "search_reviews", "watchlist_checks", "watchlist_roles",
-  "push_devices", "push_messages", "linkedin_connection",
+  "push_devices", "push_messages", "linkedin_connection", "web_search_runs", "web_search_pairs", "web_search_vacancies",
 ];
 
 const singletonTables = new Set(["workspaces", "agent_execution_settings"]);
@@ -321,10 +321,58 @@ async function insertDirectoriesAndSettings(tx, data) {
   await tx`insert into notification_preferences (id, high_fit_jobs, interview_reminders, follow_ups_due, automation_failures, daily_summary, weekly_digest, tailoring_ready, request_answered, watchlist_findings, interview_reminder_hours, minimum_fit_score, time_zone, updated_at) values
     ('owner', false, false, false, false, false, false, false, false, false, 24, 85, 'Europe/London', ${at(anchor)})`;
   await tx`insert into search_settings (id, minimum_fit_score, follow_up_days, target_roles, languages, excluded_companies, excluded_keywords, locations, work_modes, remote, schedule, tailor_cv_suggestions, notes_md, updated_at) values
-    ('owner', 70, 10, ${tx.array(["Design Program Manager", "Design Operations Lead", "Principal Service Designer"])}, ${tx.array(["English", "French"])}, ${tx.array(["Example Tobacco Group"])}, ${tx.array(["junior", "pure brand", "production-only"])}, ${tx.json([{ city: "London", country: "GB", radiusKm: 55 }, { city: "Amsterdam", country: "NL", radiusKm: 30 }])}, ${tx.array(["hybrid"])}, ${tx.json({ enabled: true, countries: ["GB", "NL"], searchLocations: [{ city: "London", country: "GB" }, { city: "Amsterdam", country: "NL" }], includeWorldwide: false, includeUnspecified: false })}, ${tx.json({ enabled: false, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })}, true, 'Prioritise roles with portfolio authority, measurable service outcomes, and mature cross-functional partners. Synthetic preferences for the public demo.', ${at(anchor)})`;
+    ('owner', 70, 10, ${tx.array(["Design Program Manager", "Design Operations Lead", "Principal Service Designer"])}, ${tx.array(["English", "French"])}, ${tx.array(["Example Tobacco Group"])}, ${tx.array(["junior", "pure brand", "production-only"])}, ${tx.json([{ city: "London", country: "GB", radiusKm: OFFICE_RADIUS_KM.London }, { city: "Amsterdam", country: "NL", radiusKm: OFFICE_RADIUS_KM.Amsterdam }])}, ${tx.array(["hybrid"])}, ${tx.json({ enabled: true, countries: ["GB", "NL"], searchLocations: [{ city: "London", country: "GB" }, { city: "Amsterdam", country: "NL" }], includeWorldwide: false, includeUnspecified: false })}, ${tx.json({ enabled: false, frequency: "weekdays", time: "09:00", days: [], maxJobs: 15 })}, true, 'Prioritise roles with portfolio authority, measurable service outcomes, and mature cross-functional partners. Synthetic preferences for the public demo.', ${at(anchor)})`;
   await tx`insert into agent_execution_settings (id, search_executor, evaluation_executor, search_sources, max_pages, max_detail_fetches, max_duration_seconds, updated_at) values
-    ('owner', 'unassigned', 'unassigned', ${tx.array(["watchlist"])}, 10, 30, 1200, ${at(anchor)})
-    on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = excluded.search_sources, updated_at = excluded.updated_at`;
+    ('owner', 'unassigned', 'unassigned', ${tx.array(["watchlist"])}, 20, 60, 1200, ${at(anchor)})
+    on conflict (id) do update set search_executor = 'unassigned', evaluation_executor = 'unassigned', search_sources = excluded.search_sources, max_pages = excluded.max_pages, max_detail_fetches = excluded.max_detail_fetches, updated_at = excluded.updated_at`;
+}
+
+const OFFICE_RADIUS_KM = { London: 55, Amsterdam: 30 };
+const DEMO_ROLES = ["Design Program Manager", "Design Operations Lead", "Principal Service Designer"];
+
+/** Every demo role in both cities, hybrid and remote: the plan the app makes from the demo's preferences. */
+function demoSearchPairs() {
+  const places = [["London", "GB", "office"], ["Amsterdam", "NL", "office"], ["London", "GB", "remote"], ["Amsterdam", "NL", "remote"]];
+  return places.flatMap(([city, countryCode, mode]) => DEMO_ROLES.map((role) => ({ role, city, countryCode, mode, workModes: mode === "office" ? ["hybrid"] : [], state: "checked", missed: false })));
+}
+
+/** Two stored web searches: one cut short by its time limit, and the next one, which starts with what was missed. */
+function demoWebSearches(anchor) {
+  const pairs = demoSearchPairs();
+  const missed = pairs.slice(-3).map((pair) => ({ ...pair, missed: true }));
+  const report = (fields) => ({ version: 1, skipped: null, limit: 12, reason: null, known: true, previousRunAt: null, ...fields });
+  const first = at(anchor, { days: -1, hours: -1 });
+  return [
+    {
+      id: uuid(21, 6), started: first, completed: at(anchor, { days: -1, hours: -0.6 }), summary: "Found two hybrid roles in London worth a look. Time ran out before the remote searches in Amsterdam. Synthetic demo result.",
+      report: report({ pairs: [...pairs.slice(0, -3), ...missed.map((pair) => ({ ...pair, state: "untried", missed: false }))], searches: 9, reason: "time_limit", vacancies: { distinct: 21, opened: 12, new: 2, known: 5, skipped: { location: 6, role: 4, closed: 2, unverified: 2 }, openedSkipped: 7 } }),
+    },
+    {
+      id: uuid(21, 7), started: at(anchor, { hours: -1 }), completed: at(anchor, { hours: -0.7 }), summary: "One new remote role in Amsterdam. Everything else was already in your list or did not fit. Synthetic demo result.",
+      report: report({ pairs: [...missed, ...pairs.slice(0, -3)], searches: 12, previousRunAt: first, vacancies: { distinct: 26, opened: 17, new: 1, known: 11, skipped: { location: 7, role: 4, closed: 3 }, openedSkipped: 10 } }),
+    },
+  ];
+}
+
+async function insertWebSearches(tx, anchor) {
+  const plan = demoSearchPairs();
+  const pairIndex = (pair) => plan.findIndex((other) => other.role === pair.role && other.city === pair.city && other.mode === pair.mode);
+  for (const { id, started, completed, summary, report } of demoWebSearches(anchor)) {
+    const checked = report.pairs.filter((pair) => pair.state === "checked").length;
+    const skipped = Object.values(report.vacancies.skipped).reduce((sum, count) => sum + count, 0);
+    const coverage = { planned: report.pairs.length, checked, live_searches: report.searches, complete: checked === report.pairs.length, reason: report.reason, new_matches: report.vacancies.new, already_known: report.vacancies.known, skipped };
+    await tx`insert into agent_tasks (id, kind, executor, status, dedupe_key, payload, checkpoint, result, attempt_count, max_attempts, available_at, started_at, created_at, updated_at, completed_at) values
+      (${id}, 'search', 'codex', 'succeeded', ${`demo:${id}`}, ${tx.json({ candidateId: "demo-alex-morgan", demo: true, synthetic: true, sources: ["public"] })}, ${tx.json({ message: "Synthetic public-demo history." })}, ${tx.json({ summary, demo: true, web_search_coverage: coverage })}, 1, 3, ${started}, ${started}, ${started}, ${completed}, ${completed})`;
+    // No real preferences stand behind this plan, so the first real search starts a fresh one.
+    await tx`insert into web_search_runs (task_id, policy_hash, attempt, search_limit, posting_limit, deadline_at, previous_run_at, evidence, stop_reason, report, finished_at, created_at, updated_at) values
+      (${id}, ${createHash("sha256").update("demo").digest("hex")}, 1, ${report.limit}, 60, ${completed}, ${report.previousRunAt}, ${tx.json({ calls: {}, pages: [], total: {}, opened: {}, listed: {} })}, ${report.reason}, ${tx.json(report)}, ${completed}, ${started}, ${completed})`;
+    // The pairs behind the report: from them an older report knows what a later search checked.
+    for (const [runOrder, pair] of report.pairs.entries()) {
+      const done = pair.state === "checked";
+      await tx`insert into web_search_pairs (task_id, pair_index, run_order, missed, role, city, country_code, mode, work_modes, radius_km, outcome, attempt, recorded_at, state) values
+        (${id}, ${pairIndex(pair)}, ${runOrder}, ${pair.missed}, ${pair.role}, ${pair.city}, ${pair.countryCode}, ${pair.mode}, ${tx.json(pair.workModes)}, ${pair.mode === "office" ? OFFICE_RADIUS_KM[pair.city] : null}, ${done ? "results" : null}, ${done ? 1 : null}, ${done ? completed : null}, ${pair.state})`;
+    }
+  }
 }
 
 async function insertActivity(tx, data) {
@@ -350,6 +398,7 @@ async function insertActivity(tx, data) {
     await tx`insert into agent_tasks (id, request_id, kind, executor, status, dedupe_key, payload, checkpoint, result, attempt_count, max_attempts, available_at, last_error, started_at, created_at, updated_at, completed_at) values
       (${task.id}, ${task.request}, ${task.kind}, ${task.executor}, ${task.status}, ${`demo:${task.id}`}, ${tx.json({ candidateId: "demo-alex-morgan", demo: true, synthetic: true })}, ${tx.json({ message: task.status === "waiting_for_user" ? "Choose an executor when demonstrating task assignment." : "Synthetic public-demo history." })}, ${task.result ? tx.json(task.result) : null}, ${task.attempt}, 3, ${at(anchor, { days: -6 })}, ${task.error}, ${task.started}, ${task.started ?? at(anchor, { days: -3 })}, ${task.completed ?? task.started ?? at(anchor)}, ${task.completed})`;
   }
+  await insertWebSearches(tx, anchor);
   await tx`insert into automation_runs (id, run_key, workflow, status, scheduled_for, started_at, completed_at, jobs_found, jobs_analyzed, summary_md, payload) values
     (${uuid(19, 1)}, 'demo-search-2026-09-14', 'search', 'succeeded', null, ${at(anchor, { days: -4 })}, ${at(anchor, { days: -4, hours: 1 })}, 4, 4, 'Synthetic stored search history for the public demo. Four fictional roles were scored; no live worker or external runtime was invoked by the seed.', ${tx.json({ demo: true, synthetic: true, invokedRuntime: false })}),
     (${uuid(19, 2)}, 'demo-watchlist-2026-09-16', 'watchlist_check', 'skipped', null, ${at(anchor, { days: -2 })}, ${at(anchor, { days: -2 })}, 0, 0, 'Synthetic skipped run showing that automation is paused in this demo.', ${tx.json({ demo: true, synthetic: true, reason: "schedule_disabled" })})`;
@@ -402,7 +451,7 @@ async function main() {
     anchor: anchor.toISOString(),
     candidateId: "demo-alex-morgan",
     automation: "disabled",
-    records: { companies: 10, jobs: 10, cvVariants: 2, interviews: 2, requests: 4, agentTasks: 5 },
+    records: { companies: 10, jobs: 10, cvVariants: 2, interviews: 2, requests: 4, agentTasks: 7 },
     routes: {
       dashboard: "/",
       pipeline: "/pipeline",

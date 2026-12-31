@@ -64,6 +64,7 @@ import {
 } from "@/lib/notifications";
 import { assertSearchReviewTaskDelivered, assertSearchReviewTaskRetryable, reviewWorkerText, searchReviewTaskResult } from "@/lib/search-review-store";
 import { finishWatchlistForTask, freezeDueWatchlistSites, WATCHLIST_SOURCE } from "@/lib/watchlist-checks";
+import { closeWebSearchReport, finishWebSearchForTask, webSearchAnswer, type WebSearchEnd } from "@/lib/web-search-store";
 import { DEFAULT_TIME_ZONE, isValidTimeZone, zonedDateParts } from "@/lib/time";
 import { getWorkspace } from "@/lib/workspace";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -484,6 +485,7 @@ async function expireLeases(tx: AgentTaskTransaction, now: Date) {
     }
     await emitTaskEvent(tx, "system", failed ? "agent_task_failed" : "agent_task_retry_queued", { task_id: task.id, reason: "lease_expired" }, failed ? "An agent task failed after its final lease expired." : "Requeued an agent task after its worker lease expired.");
     if (failed) await finishWatchlistForTask(tx, task, now);
+    if (failed) await finishWebSearchForTask(tx, task, now);
     if (failed && !(await outcomeSaved(tx, task.requestId))) await queueFailedTaskNotification(tx, task, "The worker stopped responding before it finished.");
     await endSigninForTask(tx, task, "failed", now);
   }
@@ -905,22 +907,33 @@ function reviewCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint 
   return typeof checkpoint.message === "string" ? { message: reviewWorkerText(checkpoint.message) } : {};
 }
 
+const RESPONSE_KEYS = ["responseMd", "summaryMd", "response", "summary"] as const;
+
 /** What a finished task answered, in the text its request shows as the answer. */
 export function requestResponse(result: AgentTaskResult) {
-  for (const key of ["responseMd", "summaryMd", "response", "summary"] as const) {
+  for (const key of RESPONSE_KEYS) {
     if (typeof result[key] === "string" && result[key].trim()) return result[key];
   }
   return null;
 }
 
-export function isPartialSearchResult(result: AgentTaskResult | null | undefined) {
-  if (!result) return false;
-  const coverage = result.linkedin_coverage;
-  return result.status === "partial"
-    || Boolean(coverage && typeof coverage === "object" && !Array.isArray(coverage) && (coverage as Record<string, unknown>).complete === false);
+/** A finished search's result as it is kept: its reading in reduced form, its answer without the web searches it made, and no word on what those covered, which the app decides itself. */
+async function storedSearchResult(store: AgentTaskTransaction, task: Pick<typeof agentTasks.$inferSelect, "id" | "attemptCount">, sent: AgentTaskResult, webSearch: WebSearchEnd | undefined): Promise<AgentTaskResult> {
+  const answer = await webSearchAnswer(store, task, webSearch);
+  const result: AgentTaskResult = { ...withStoredPace(sent, task.attemptCount) };
+  delete result.web_search_coverage;
+  for (const key of RESPONSE_KEYS) if (typeof result[key] === "string") result[key] = answer(result[key]);
+  const publicWeb = jsonRecord(result.public_web);
+  if (typeof publicWeb.summary === "string") result.public_web = { ...publicWeb, summary: answer(publicWeb.summary) };
+  return result;
 }
 
-export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, result: AgentTaskResult, now = new Date(), tx?: AgentTaskTransaction) {
+export function isPartialSearchResult(result: AgentTaskResult | null | undefined) {
+  if (!result) return false;
+  return result.status === "partial" || [result.linkedin_coverage, result.web_search_coverage].some((coverage) => jsonRecord(coverage).complete === false);
+}
+
+export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, result: AgentTaskResult, now = new Date(), tx?: AgentTaskTransaction, webSearch?: WebSearchEnd) {
   return inTransaction(tx, async (store) => {
     const grantHash = sha256OpaqueToken(grant.claimToken);
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
@@ -940,12 +953,13 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       const replayResult = existing.kind === "search"
         ? {
             // Stored in its reduced form, so the same reduction is compared.
-            ...withStoredPace(result, existing.attemptCount),
+            ...await storedSearchResult(store, existing, result, webSearch),
             evaluation_pending: existing.result?.evaluation_pending ?? 0,
             evaluation_failed: existing.result?.evaluation_failed ?? 0,
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_continuation") ? { linkedin_continuation: existing.result.linkedin_continuation } : {}),
             ...(existing.result && Object.hasOwn(existing.result, "watchlist_coverage") ? { watchlist_coverage: existing.result.watchlist_coverage } : {}),
+            ...(existing.result && Object.hasOwn(existing.result, "web_search_coverage") ? { web_search_coverage: existing.result.web_search_coverage } : {}),
           }
         : existing.kind === "cv_tailor" ? { ...result, cv_tailoring: existing.result?.cv_tailoring } : result;
       if (existing.resultHash !== stableJsonHash(replayResult)) throw new Error("Task was already completed with a different result");
@@ -954,7 +968,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
 
     // A reading's record is kept only in its reduced form, stamped with this
     // attempt: nothing else a worker wrote into it reaches the task record.
-    if (current.kind === "search") result = withStoredPace(result, current.attemptCount);
+    if (current.kind === "search") result = await storedSearchResult(store, current, result, webSearch);
 
     if (current.kind === "linkedin_evaluate") {
       if (!current.snapshotId) throw new Error("LinkedIn evaluation task has no snapshot");
@@ -1005,7 +1019,10 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       ]);
       // The app, not the worker, says which Watchlist sites this search covered.
       const watchlistCoverage = await finishWatchlistForTask(store, current, now);
-      storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}), ...(watchlistCoverage ? { watchlist_coverage: watchlistCoverage } : {}) };
+      // The same for its public web searches; the assistant's own claims do not count.
+      await closeWebSearchReport(store, current, webSearch, now);
+      const webSearchCoverage = await finishWebSearchForTask(store, current, now, "completed");
+      storedResult = { ...result, evaluation_pending: counts?.pending ?? 0, evaluation_failed: counts?.failed ?? 0, ...(coverage ? { linkedin_coverage: coverage } : {}), ...(watchlistCoverage ? { watchlist_coverage: watchlistCoverage } : {}), ...(webSearchCoverage ? { web_search_coverage: webSearchCoverage } : {}) };
       if (coverage && policy) {
         const continuation = linkedinContinuation({ result, coverage, payload: current.payload, currentPolicyHash: policy.policyHash });
         // What a sitting left unread waits for the next one; no follow-up task is queued.
@@ -1200,7 +1217,7 @@ async function linkedinFailureRecovery(
   };
 }
 
-export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error: string, options: { retryable?: boolean; availableAt?: Date; now?: Date; checkpoint?: AgentTaskCheckpoint } = {}, tx?: AgentTaskTransaction) {
+export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error: string, options: { retryable?: boolean; availableAt?: Date; now?: Date; checkpoint?: AgentTaskCheckpoint; webSearch?: WebSearchEnd } = {}, tx?: AgentTaskTransaction) {
   return inTransaction(tx, async (store) => {
     const now = options.now ?? new Date();
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, now)).limit(1).for("update");
@@ -1209,6 +1226,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       error = reviewWorkerText(error);
       options = { ...options, checkpoint: {} };
     }
+    if (current.kind === "search") error = (await webSearchAnswer(store, current, options.webSearch))(error);
     let retry = options.retryable !== false && current.attemptCount < current.maxAttempts;
     // A reading's record is kept only in its reduced form, stamped with this attempt.
     const sent = current.kind === "search" ? withStoredPace(options.checkpoint ?? {}, current.attemptCount) : options.checkpoint ?? {};
@@ -1251,8 +1269,10 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
-    // A search that stops for good leaves its unchecked Watchlist sites marked as such.
+    await closeWebSearchReport(store, updated, options.webSearch, now);
+    // A search that stops for good leaves its unchecked Watchlist sites and web searches marked as such.
     if (!retry) await finishWatchlistForTask(store, updated, now);
+    if (!retry) await finishWebSearchForTask(store, updated, now);
     if (!retry) await endSigninForTask(store, updated, "failed", now);
     if (updated.requestId) await store.update(requests).set(retry
       ? { status: requestStatusUnlessSaved("open"), errorMd: null, updatedAt: requestUpdatedUnlessSaved(now) }
@@ -1267,11 +1287,13 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       } } : {}),
     }, retry ? `Queued ${updated.kind.replaceAll("_", " ")} task for another attempt.` : `${updated.kind.replaceAll("_", " ")} task failed.`);
     if (!retry && !(await outcomeSaved(store, updated.requestId))) await queueFailedTaskNotification(store, updated, error);
+    // As for a completion: an attempt whose lease ran out while this waited on a lock settles no report.
+    if (current.kind === "search") await assertLeaseStillLive(store, current);
     return publicTask(updated);
   });
 }
 
-export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant, checkpoint: AgentTaskCheckpoint, nowOverride?: Date, tx?: AgentTaskTransaction, options: { pauseWorker?: WorkerPauseReason } = {}) {
+export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant, checkpoint: AgentTaskCheckpoint, nowOverride?: Date, tx?: AgentTaskTransaction, options: { pauseWorker?: WorkerPauseReason; webSearch?: WebSearchEnd } = {}) {
   return inTransaction(tx, async (store) => {
     if (options.pauseWorker) await lockWorkerPauseState(store, grant.workerId);
     const [current] = await store.select().from(agentTasks).where(activeGrantWhere(taskId, grant, nowOverride ?? new Date())).limit(1).for("update");
@@ -1282,7 +1304,10 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     const now = nowOverride ?? new Date();
     if (!current.leaseExpiresAt || current.leaseExpiresAt <= now) throw new Error("Task claim is invalid or expired");
     // A reading's record is kept only in its reduced form, stamped with this attempt.
-    if (current.kind === "search") checkpoint = withStoredPace(checkpoint, current.attemptCount);
+    if (current.kind === "search") {
+      checkpoint = withStoredPace(checkpoint, current.attemptCount);
+      if (typeof checkpoint.message === "string") checkpoint = { ...checkpoint, message: (await webSearchAnswer(store, current, options.webSearch))(checkpoint.message) };
+    }
     const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({
       status: "waiting_for_user",
@@ -1293,6 +1318,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       updatedAt: now,
     }).where(activeGrantWhere(taskId, grant, now)).returning();
     if (!updated) throw new Error("Task claim is invalid or expired");
+    await closeWebSearchReport(store, updated, options.webSearch, now);
     await endSigninForTask(store, updated, "failed", now);
     await endLinkedinReading(store, updated, { checkpoint: mergedCheckpoint, fallbackStop: "not_reported" }, now);
     if (updated.requestId) await store.update(requests).set({ status: requestStatusUnlessSaved("open"), updatedAt: requestUpdatedUnlessSaved(now) }).where(eq(requests.id, updated.requestId));
@@ -1309,6 +1335,8 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
       const { message } = mergedCheckpoint as Record<string, unknown>;
       if (!(await outcomeSaved(store, updated.requestId))) await queueWaitingTaskNotification(store, updated, typeof message === "string" ? message : "", hasAuthenticationStop(mergedCheckpoint));
     }
+    // As for a completion: an attempt whose lease ran out while this waited on a lock settles nothing.
+    if (current.kind === "search") await assertLeaseStillLive(store, current);
     return publicTask(updated);
   });
 }
@@ -1404,6 +1432,7 @@ export async function cancelAgentTask(taskId: string, reason = CANCELLED_BY_ASSI
     const [updated] = await store.update(agentTasks).set({ status: "cancelled", claimedBy: null, claimTokenHash: null, leaseExpiresAt: null, lastError: reason, completedAt: now, updatedAt: now }).where(and(eq(agentTasks.id, taskId), inArray(agentTasks.status, [...ACTIVE_TASK_STATUSES]))).returning();
     if (!updated) throw new Error("Only an active task can be cancelled");
     await finishWatchlistForTask(store, updated, now);
+    await finishWebSearchForTask(store, updated, now);
     await endSigninForTask(store, updated, "cancelled", now);
     if (before) await cancelSigninCleanup(store, before, now);
     // A reading the owner cancels still counted: its worker may have opened pages.

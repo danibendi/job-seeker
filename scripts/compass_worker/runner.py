@@ -18,6 +18,8 @@ _MAX_COMPLETION_SUMMARY_UTF16_UNITS = 100_000
 _LEASE_SAFETY_SECONDS = 5.0
 _MAX_CONFIRMED_LEASE_SECONDS = 120.0
 WORKER_PAUSE_REASONS = frozenset({"usage_limit", "login_required"})
+# Counts and reasons from the web search reports; words and links stay out of the terminal write.
+_WEB_USE_KEYS = ("total_searches", "opened_postings", "unreadable", "stopped")
 
 
 @dataclass
@@ -62,6 +64,8 @@ class TaskControl(Protocol):
         message: str | None = None,
     ) -> bool: ...
 
+    def web_search(self, update: dict[str, Any]) -> dict[str, Any] | None: ...
+
 
 class TaskAdapter(Protocol):
     def run(self, claim: TaskClaim, control: TaskControl) -> AdapterResult: ...
@@ -83,6 +87,8 @@ class LeaseKeeper:
         self._reason: str | None = None
         self._thread: threading.Thread | None = None
         self._state_lock = threading.Lock()
+        # The newest counts of this attempt's web use, repeated with its terminal write.
+        self._web_use: dict[str, Any] = {}
         # Anchor UTC once. Later local wall-clock changes must not lengthen a
         # confirmed lease; all enforcement and renewal waits use monotonic time.
         self._wall_origin = time.time()
@@ -170,6 +176,30 @@ class LeaseKeeper:
             if not error.retryable:
                 self._cancel(f"progress rejected: {error}")
             return False
+
+    def web_search(self, update: dict[str, Any]) -> dict[str, Any] | None:
+        """Report this search's web use to the app; None when it could not be delivered.
+
+        A reply of ``{"state": "unsupported"}`` means an app from before web
+        search plans, which the search then runs without. A refusal means the
+        attempt lost its authority, as for progress.
+        """
+        self._web_use.update({key: update[key] for key in _WEB_USE_KEYS if key in update})
+        if self.cancelled:
+            return None
+        try:
+            return self.client.web_search(self.claim.id, self.claim.claim_token, update)
+        except ApiError as error:
+            if error.status == 404:
+                return {"state": "unsupported"}
+            if error.status in {401, 403, 409, 410}:
+                self._cancel(f"web search report rejected: {error}")
+            return None
+
+    @property
+    def web_use(self) -> dict[str, Any]:
+        """What the terminal write says about web use: counts and the limit reached, never words or links."""
+        return {"web_search": {"event": "stop", **self._web_use}} if self._web_use else {}
 
     def _cancel(self, reason: str) -> None:
         with self._state_lock:
@@ -434,7 +464,7 @@ class WorkerRunner:
                 self._shutdown_outcome = "finalization_failed"
                 self.client.fail(claim.id, claim.claim_token,
                                  error="Worker interrupted by local shutdown after confirmed child cleanup",
-                                 retryable=True, waiting_for_user=False, checkpoint=checkpoint)
+                                 retryable=True, waiting_for_user=False, checkpoint=checkpoint, **keeper.web_use)
                 self._shutdown_outcome = "interruption_finalized"
                 self._unfinalized_shutdown = False
                 return True
@@ -451,7 +481,7 @@ class WorkerRunner:
                         self._shutdown_outcome, self._unfinalized_shutdown = "cleanup_unconfirmed", True
                     LOGGER.warning("Did not finalize task %s because %s", claim.id, keeper.reason)
                     return True
-                self.client.complete(claim.id, claim.claim_token, payload)
+                self.client.complete(claim.id, claim.claim_token, payload, **keeper.web_use)
             else:
                 self.client.fail(
                     claim.id,
@@ -461,6 +491,7 @@ class WorkerRunner:
                     waiting_for_user=result.status == "waiting_for_user",
                     checkpoint=result.checkpoint,
                     **({"pause_worker": result.pause_worker} if result.pause_worker else {}),
+                    **keeper.web_use,
                 )
                 if result.pause_worker:
                     LOGGER.warning(

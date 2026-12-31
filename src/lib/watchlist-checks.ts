@@ -112,7 +112,7 @@ export async function freezeDueWatchlistSites(tx: Tx, now = new Date()): Promise
   return { schemaVersion: 1, frozenAt: now.toISOString(), dueSiteIds: due.slice(0, MAX_WATCHLIST_SITES_PER_SEARCH).map(({ item }) => item.id) };
 }
 
-function activeGrant(taskId: string, grant: AgentTaskGrant, now: Date) {
+export function activeGrant(taskId: string, grant: AgentTaskGrant, now: Date) {
   return and(
     eq(agentTasks.id, taskId),
     eq(agentTasks.status, "running"),
@@ -417,13 +417,12 @@ export const watchlistDecisionsSchema = z.object({
 });
 
 /** Jobs save_job returned to this search, created or already known; a "saved" decision must name one. */
-function searchJobIds(task: Pick<TaskRow, "checkpoint">) {
+export function searchJobIds(task: Pick<TaskRow, "checkpoint">) {
   const ids = asRecord(task.checkpoint._server).searchJobIds;
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
 }
 
 export async function rememberSearchJob(tx: Tx, task: TaskRow, jobId: string) {
-  if (!taskUsesWatchlist(task)) return;
   const known = searchJobIds(task);
   if (known.includes(jobId)) return;
   const server = asRecord(task.checkpoint._server);
@@ -433,7 +432,7 @@ export async function rememberSearchJob(tx: Tx, task: TaskRow, jobId: string) {
 }
 
 /** Waiting on row locks can outlast the lease; never commit for an expired attempt. */
-async function requireLiveLease(tx: Tx, taskId: string) {
+export async function requireLiveLease(tx: Tx, taskId: string) {
   const [lease] = await tx.select({ live: sql<boolean>`${agentTasks.leaseExpiresAt} > clock_timestamp()` }).from(agentTasks).where(eq(agentTasks.id, taskId));
   if (!lease?.live) throw new WorkerHttpError("Task claim is invalid or expired", 403);
 }
@@ -530,6 +529,12 @@ export async function watchlistTaskContext(task: TaskRow, tx: Tx) {
     roles_to_screen: screen.roles,
     roles_waiting_for_later_searches: Math.max(0, screen.total - screen.roles.length),
   };
+}
+
+/** Whether a search has Watchlist sites or roles its assistant still has to look at. */
+export async function watchlistWaits(task: TaskRow, tx: Tx) {
+  const context = await watchlistTaskContext(task, tx);
+  return context !== null && context.sites_to_read.length + context.roles_to_screen.length > 0;
 }
 
 export type WatchlistCoverage = {

@@ -53,20 +53,36 @@ export function slugify(value: string) {
     .slice(0, 220);
 }
 
+/** Company forms that do not tell employers apart, in lower case. */
+export const LEGAL_FORMS = /\b(s\.?r\.?o\.?|a\.?s\.?|ltd\.?|limited|inc\.?|gmbh|corp\.?|company)\b/g;
+
 export function normalizeDedupePart(value?: string | null) {
   return (value ?? "")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/\b(s\.?r\.?o\.?|a\.?s\.?|ltd\.?|limited|inc\.?|gmbh|corp\.?|company)\b/g, "")
+    .replace(LEGAL_FORMS, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .replace(/\s+/g, " ");
 }
 
+const HYBRID_FIRST = /^[^\p{L}\p{N}]*(?:remote[^\p{L}\p{N}]+)?(?:hybrid|on[\s-]?site)(?![\p{L}\p{N}])/iu;
+
+/**
+ * The part of a location that names its city: "London" in "London, UK", but all
+ * of "Hybrid - London", as hybrid or on-site work in two cities is two jobs.
+ */
+export function cityPart(location?: string | null) {
+  const text = location ?? "";
+  return HYBRID_FIRST.test(text) && /[\p{L}\p{N}]/u.test(text.replace(HYBRID_FIRST, "")) ? text : text.split(/[·,–—|-]/)[0];
+}
+
 export function makeDedupeKey(company: string, title: string, location?: string | null) {
-  const city = (location ?? "").split(/[·,–—|-]/)[0];
-  return [normalizeDedupePart(company), normalizeDedupePart(title), normalizeDedupePart(city)].join("::");
+  const city = cityPart(location);
+  // In any script, so that no two cities read after "Hybrid" become one.
+  const place = HYBRID_FIRST.test(city) ? city.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() : normalizeDedupePart(city);
+  return [normalizeDedupePart(company), normalizeDedupePart(title), place].join("::");
 }
 
 export function fitBand(score: number | null | undefined) {

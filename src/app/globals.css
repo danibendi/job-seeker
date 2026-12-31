@@ -37,7 +37,7 @@
 }
 
 * { box-sizing: border-box; }
-html { background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--appbar-measured, var(--appbar-h)) + 12px); }
+html { background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--appbar-measured, var(--appbar-h)) + 12px); scroll-padding-bottom: calc(var(--tabbar-h) + 12px); }
 body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 14.5px; line-height: 1.5; font-feature-settings: "ss01", "cv11"; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -169,7 +169,8 @@ p { margin: 0; }
 .btn-row .btn { width: 100%; }
 
 /* ---------- Segmented / chips ---------- */
-.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0 6px; margin: 0 -16px; padding-inline: 16px; scroll-padding-inline: 16px; scroll-snap-type: x proximity; }
+/* The top padding, and the side padding on wide screens, leave room for a tab's focus outline. */
+.scroller { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 5px 0 6px; margin: -3px -16px 0; padding-inline: 16px; scroll-padding-inline: 16px; scroll-snap-type: x proximity; }
 .scroller::-webkit-scrollbar { display: none; }
 /* On a phone the strip runs to the screen's edges: what scrolls out fades there, so a tab half off screen reads as "more this way", not as cut off.
    Tabs settle a gutter in from the edge (scroll-padding), clear of the fade. */
@@ -510,6 +511,44 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
 :is(.row, .run-row):has(.row-link) :is(a:not(.row-link), button, summary) { position: relative; z-index: 1; }
 .srow .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
 .srow .meta { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+/* A row with a report or an answer to open; the line that says how the search ended leads (DEV-285). */
+.srow { overflow-wrap: anywhere; }
+.srow.with-report, .srow.with-answer { align-items: start; }
+.srow.with-report .meta { color: var(--ink-2); }
+.srow.with-report .meta.outcome { font-weight: 600; }
+/* The date stays in view while its report is read, so two open reports are not mixed up.
+   It leaves with the report's last lines: the margin, taken back by the next line, ends its hold early. */
+.srow.with-report:has(.disclosure[open]) .title { position: sticky; z-index: 2; top: var(--appbar-measured, var(--appbar-h)); margin-block: -6px 74px; padding-block: 6px; background: var(--surface); }
+.srow.with-report:has(.disclosure[open]) .title + .meta { margin-top: -78px; }
+.srow .disclosure { overflow: visible; }
+.srow .disclosure summary { scroll-margin-block: 36px 150px; }
+.srow .disclosure:not([open]) summary { scroll-margin-top: 130px; }
+.srow .disclosure + .disclosure { margin: 0; }
+/* The line in focus is held right below the date, so neither hides the other. The report fades out below it, clear of the outline. */
+.srow.with-report:has(.disclosure[open]):has(summary:focus-visible) .title { padding-bottom: 0; margin-bottom: 80px; }
+.srow .disclosure summary:focus-visible { position: sticky; z-index: 3; top: calc(var(--appbar-measured, var(--appbar-h)) + 24px); margin-inline: -8px; padding-inline: 8px; background: var(--surface); outline-offset: -3px; outline-color: var(--brand); box-shadow: 0 4px 4px var(--surface); }
+.srow .disclosure summary:hover .small { color: var(--brand); }
+.web-report { color: var(--ink-2); max-width: 46ch; gap: 12px; font-size: 13px; }
+.web-report .coverage, .web-report .counts { display: grid; gap: 12px; align-content: start; }
+.web-report .ck-h { color: var(--ink); font-weight: 700; line-height: 1.45; }
+.web-report .pairs, .web-report .outcomes { padding: 0; margin: 3px 0 0; list-style: none; display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.web-report .outcomes > div { display: flex; gap: 0 10px; justify-content: space-between; }
+/* The places keep one edge on the right, however long a role is. */
+.web-report .pairs li { display: grid; grid-template-columns: minmax(45%, 1fr) auto; gap: 0 10px; }
+.web-report .pairs li > :last-child { text-align: right; }
+.web-report .part + .part { margin-top: 8px; }
+.web-report dd { margin: 0; font-weight: 650; color: var(--ink); }
+.web-report .outcomes .why { padding-left: 14px; }
+.web-report .outcomes .why dd { font-weight: 500; }
+.web-report .counts { border-top: 1px solid var(--line); padding-top: 10px; }
+.web-report .note { font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
+.web-report .follow { margin-top: 4px; }
+.web-report .since { color: var(--ink); font-weight: 600; }
+/* On a wide screen the counts stand beside the searches, so two open reports can be compared. */
+@media (min-width: 1100px) {
+  .web-report { max-width: none; grid-template-columns: minmax(0, 46ch) minmax(0, 36ch); gap: 32px; }
+  .web-report .counts { border-top: 0; padding-top: 0; }
+}
 .show-more { margin-top: 12px; }
 #more-searches { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
 /* The card a task link points to (hash-scroll.tsx). */
@@ -554,7 +593,7 @@ select.field.field-sm { width: auto; min-height: 36px; padding: 6px 32px 6px 11p
   .hero { padding: 18px 20px 16px; }
   .hero-stat .value { font-size: 32px; }
   .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .scroller { margin: 0; padding-inline: 0; scroll-padding-inline: 0; -webkit-mask-image: none; mask-image: none; }
+  .scroller { margin-inline: -5px; padding-inline: 5px; scroll-padding-inline: 5px; -webkit-mask-image: none; mask-image: none; }
   .board { margin: 0; padding-inline: 0; }
   .board-col { flex-basis: 256px; }
   .loc-add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px auto; align-items: end; }
