@@ -1,14 +1,10 @@
 import { VACANCIES_PER_SEARCH, webSearchGroups, webSearchLiveCount, webSearchOpened, webSearchOutcomes, webSearchPlace, webSearchUndecided, type WebSearchLater, type WebSearchReport } from "@/lib/web-search-report";
 
-function Counts({ lines }: { lines: Array<{ label: string; count: number; reason?: true }> }) {
-  return <dl className="outcomes">{lines.map(({ label, count, reason }) => <div className={reason && "why"} key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>;
-}
-
-/** What a finished search's web part covered: each role and place, then every vacancy once, first by whether it was opened, then by what came of it. */
+/** What a finished search's web part covered: each role and place, then what came of every vacancy. */
 export function WebSearchReportBody({ report, missedWhen, assistantLabel, later, rowTitle }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; later?: WebSearchLater; rowTitle?: (askedAt: Date) => string }) {
   if (!report.known) return <div className="ck web-report"><p>No report was saved. We can’t tell which searches ran or how many vacancies {assistantLabel} considered.</p></div>;
   const { distinct } = report.vacancies;
-  const opened = webSearchOpened(report);
+  const opened = webSearchOpened(report, assistantLabel);
   const live = webSearchLiveCount(report);
   const undecided = webSearchUndecided(report);
   return <div className="ck web-report">
@@ -22,15 +18,12 @@ export function WebSearchReportBody({ report, missedWhen, assistantLabel, later,
     <div className="counts">
       <div>
         <div className="ck-h">{distinct} distinct {distinct === 1 ? "vacancy" : "vacancies"}</div>
-        {opened.length > 0 && <Counts lines={opened} />}
+        <dl className="outcomes">{webSearchOutcomes(report).map(({ label, count, reason }) => <div className={reason && "why"} key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>
       </div>
-      <div>
-        {opened.length > 0 && <div className="ck-h">What came of {distinct === 1 ? "it" : "them"}</div>}
-        <Counts lines={webSearchOutcomes(report)} />
-      </div>
+      {opened && <p className="note">{opened}</p>}
       {undecided && <p className="note">{undecided}</p>}
       {live && <p className="note">{live}</p>}
-      <p className="note">{assistantLabel} checks the first {VACANCIES_PER_SEARCH} distinct vacancies each search returns and opens only the promising ones. It can still miss openings.</p>
+      <p className="note">{assistantLabel} checks the first {VACANCIES_PER_SEARCH} distinct vacancies each search returns. It can still miss openings.</p>
     </div>
   </div>;
 }

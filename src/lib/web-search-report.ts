@@ -140,24 +140,15 @@ const SKIP_LABELS: Record<SkipReason, string> = {
   other: "Other reasons",
 };
 
-/**
- * How many of the vacancies were opened and how many judged unopened: they add
- * up to all of them, as the outcomes do. A page opened for an unknown vacancy
- * may have been one of the others, so then only the opened ones are counted.
- */
-export function webSearchOpened({ vacancies }: WebSearchReport): Array<{ label: string; count: number }> {
-  const unopened = vacancies.undecided ? 0 : vacancies.distinct - vacancies.opened;
-  return vacancies.distinct ? [{ label: "Opened", count: vacancies.opened }, ...(unopened > 0 ? [{ label: "Not opened", count: unopened }] : [])] : [];
-}
-
-/** One line for each result, then why the skipped ones were. New matches always shows; other lines only when they count something. */
+/** New, known and skipped always show, so that two reports compare line by line and add up to the vacancies; then why the skipped ones were. */
 export function webSearchOutcomes(report: WebSearchReport): Array<{ label: string; count: number; reason?: true }> {
   const { vacancies } = report;
   const reasons = SKIP_REASONS.flatMap((reason) => vacancies.skipped[reason] ? [{ label: SKIP_LABELS[reason], count: vacancies.skipped[reason], reason: true as const }] : []);
   return [
     { label: "New matches", count: vacancies.new },
-    ...(vacancies.known ? [{ label: "Already known", count: vacancies.known }] : []),
-    ...(reasons.length ? [{ label: "Skipped", count: reasons.reduce((sum, { count }) => sum + count, 0) }, ...reasons] : []),
+    { label: "Already known", count: vacancies.known },
+    { label: "Skipped", count: reasons.reduce((sum, { count }) => sum + count, 0) },
+    ...reasons,
   ];
 }
 
@@ -225,8 +216,23 @@ export function webSearchLiveCount(report: WebSearchReport) {
   return `${plural(report.searches, "live search", "live searches")} ran${report.searches > report.limit ? `, over the limit of ${report.limit}` : ""}.`;
 }
 
+/**
+ * How many of the vacancies were opened, as a sentence: next to the outcomes the
+ * bare number looks like one of them. A page opened for an unknown vacancy may
+ * have been one of the others, so then nothing is said about those.
+ */
+export function webSearchOpened({ vacancies: { distinct, opened, undecided } }: WebSearchReport, assistantLabel: string) {
+  if (!distinct || (undecided && !opened)) return null;
+  const rest = distinct - opened;
+  if (rest === 0) return `${assistantLabel} opened ${distinct === 1 ? "it" : `all ${distinct}`}.`;
+  if (undecided) return `${assistantLabel} opened ${opened} of them.`;
+  if (!opened) return `${assistantLabel} ${distinct === 1 ? "did not open it: the search result was enough to judge it" : "opened none of them: the search results were enough to judge them"}.`;
+  return `${assistantLabel} opened ${opened} of them and judged the other ${rest === 1 ? "one" : rest} from the search results.`;
+}
+
 /** Pages a search opened, without anything on record about what they showed. */
-export function webSearchUndecided(report: WebSearchReport) {
-  const count = report.vacancies.undecided ?? 0;
-  return count ? `${plural(count, "more page was", "more pages were")} opened, but what ${count === 1 ? "it" : "they"} showed was not recorded.` : null;
+export function webSearchUndecided({ vacancies: { opened, undecided = 0 } }: WebSearchReport) {
+  if (!undecided) return null;
+  const pages = `${undecided} ${opened ? "more " : ""}${undecided === 1 ? "page was" : "pages were"}`;
+  return `${pages} opened, but what ${undecided === 1 ? "it" : "they"} showed was not recorded.`;
 }

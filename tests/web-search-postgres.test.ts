@@ -136,6 +136,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   /** The gaps of a search checked since, by the search that did, read for that search alone. */
   const later = async (run: { id: string }) => {
     const found = (await web.getWebSearchReports((await import("../src/db")).getDb(), [run.id])).get(run.id)!.later;
+    for (const { taskId, askedAt } of found?.values() ?? []) expect((await sql`select created_at from agent_tasks where id = ${taskId}`)[0].created_at).toEqual(askedAt);
     return found && Object.fromEntries([...found].map(([place, { taskId, older }]) => [place, older ? `older ${taskId}` : taskId]));
   };
   const states = (report: WebSearchReport | null | undefined) => report?.pairs.map((pair) => pair.state);
