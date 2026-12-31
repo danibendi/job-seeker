@@ -72,9 +72,6 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
   const interruptedRequests = new Set(data.interruptedRequestIds);
   const usualMinutes = usualSearchMinutes(data.searches);
   const searches = data.searches.map((search) => ({ ...search, outcome: searchOutcome(search, search.evaluations, search.waitReason, now, usualMinutes, search.webSearch) }));
-  // The last search to end first: an older report says which of its gaps the searches after it checked.
-  const reported = searches.filter(webReport).sort((left, right) => (right.completedAt?.getTime() ?? 0) - (left.completedAt?.getTime() ?? 0));
-  const reportsAfter = (id: string) => reported.slice(0, reported.findIndex((search) => search.id === id)).flatMap((search) => webReport(search) ?? []);
   // Refresh quickly only while work moves. Pending role checks with no worker to
   // take them do not move.
   const moving = data.workMoving;
@@ -126,7 +123,7 @@ export default async function ActivityPage({ searchParams }: { searchParams: Pro
           <span className={`timeline-icon ${search.outcome.tone === "neutral" ? "" : search.outcome.tone}${spin ? " spin" : ""}`}><Icon aria-hidden /></span>
           <div style={{ minWidth: 0 }}><span className="title">{["queued", "running", "waiting_for_user", "cancelled"].includes(search.status) ? <Link className="link row-link" href={`/operator#task-${search.id}`}>{formatSearchWhen(search.createdAt, now, timeZone)}</Link> : formatSearchWhen(search.createdAt, now, timeZone)}</span><span className="meta outcome">{search.outcome.label}</span>{search.outcome.notes.map((note) => <span className="meta" key={note}>{note}</span>)}{linkedinNotes.map((note) => <span className="meta" key={note}><PlaceText text={note} /></span>)}
             {search.failure && <p className="error tiny"><PlaceText text={search.failure} /></p>}
-            {web && <Disclosure quiet reveal title={<span className="small">Web search</span>}><WebSearchReportBody report={web} missedWhen={missedWhen(web.previousRunAt, search.startedAt ?? search.createdAt, now, timeZone)} assistantLabel={assistantStatus.assistantLabel} later={reportsAfter(search.id)} /></Disclosure>}
+            {web && <Disclosure quiet reveal title={<span className="small">Web search</span>}><WebSearchReportBody report={web} missedWhen={missedWhen(web.previousRunAt, search.startedAt ?? search.createdAt, now, timeZone)} assistantLabel={assistantStatus.assistantLabel} later={search.webSearchLater} /></Disclosure>}
             {answer && <Disclosure quiet reveal title={<span className="small">Answer</span>}><Markdown className="reader" content={answer} /></Disclosure>}
           </div>
         </div>;

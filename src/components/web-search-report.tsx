@@ -1,11 +1,11 @@
-import { VACANCIES_PER_SEARCH, webSearchGroups, webSearchLiveCount, webSearchOutcomes, webSearchPlace, webSearchUndecided, type WebSearchReport } from "@/lib/web-search-report";
+import { VACANCIES_PER_SEARCH, webSearchGroups, webSearchLiveCount, webSearchOutcomes, webSearchPlace, webSearchUndecided, type WebSearchLater, type WebSearchReport } from "@/lib/web-search-report";
 
 function vacancies(count: number) {
   return `${count} distinct ${count === 1 ? "vacancy" : "vacancies"}`;
 }
 
-/** What a finished search's web part covered: each role and place, then every vacancy once. `later`: the reports of the searches that ended after it. */
-export function WebSearchReportBody({ report, missedWhen, assistantLabel, later = [] }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; later?: readonly WebSearchReport[] }) {
+/** What a finished search's web part covered: each role and place, then every vacancy once. */
+export function WebSearchReportBody({ report, missedWhen, assistantLabel, later = null }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; later?: WebSearchLater }) {
   if (!report.known) return <div className="ck web-report"><p>No report was saved. We can’t tell which searches ran or how many vacancies {assistantLabel} considered.</p></div>;
   const live = webSearchLiveCount(report);
   const undecided = webSearchUndecided(report);

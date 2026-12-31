@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { WebSearchReportBody } from "../src/components/web-search-report";
 import { NO_EVALUATIONS, missedWhen, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
-import type { WebSearchPairState, WebSearchReport } from "../src/lib/web-search-report";
+import type { WebSearchLater, WebSearchPairState, WebSearchReport } from "../src/lib/web-search-report";
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const now = new Date("2026-11-29T15:00:00Z");
@@ -60,7 +60,7 @@ describe("a search row with a web search report", () => {
 });
 
 describe("the report", () => {
-  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchReport[] = []) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchLater = null) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
@@ -94,13 +94,12 @@ describe("the report", () => {
 
   it("promises what comes first next time only until another search has run, then says what that one checked", () => {
     const gaps = report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 });
-    const none = text(gaps, "yesterday", [report(["checked", "untried", "untried", "blocked"])]);
+    const none = text(gaps, "yesterday", new Set());
     expect(none).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");
     expect(none).not.toContain("next time");
-    // Whichever of the later searches checked them.
-    const later = text(gaps, "yesterday", [report(["checked", "checked", "untried", "untried"]), report(["checked", "untried", "checked", "checked"])]);
+    const later = text(gaps, "yesterday", new Set([1, 2, 3]));
     expect(later).toContain("|Not tried · checked later|Design Ops Lead|London · Remote|Not confirmed · checked later|Service Designer|London · Remote|Blocked · checked later|");
-    expect(text(report(half), "yesterday", [report(["untried", "untried", "untried", "checked"])])).toContain("|Not tried · 1 checked later|");
+    expect(text(report(half), "yesterday", new Set([3]))).toContain("|Not tried · 1 checked later|");
   });
 
   it("puts a blocked search next in line, and admits when nothing is known", () => {

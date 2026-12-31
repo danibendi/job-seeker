@@ -51,7 +51,7 @@ import { APPLY_PROMPT_STATUSES } from "@/lib/review";
 import { getWorkspace } from "@/lib/workspace";
 import { DEFAULT_WORKSPACE, WORKSPACE_ID } from "@/lib/workspace-values";
 import { roleName } from "@/lib/format";
-import type { WebSearchReport } from "@/lib/web-search-report";
+import type { WebSearchLater, WebSearchReport } from "@/lib/web-search-report";
 import { getWebSearchReports } from "@/lib/web-search-store";
 import { workerRegistry } from "@/lib/worker-auth";
 import { supportedExecutor } from "@/lib/executor-options";
@@ -532,6 +532,7 @@ export type SearchHistoryRow = {
   evaluations: { total: number; active: number; succeeded: number };
   /** What its web searches covered, once it ended; null for a search that planned none. */
   webSearch: WebSearchReport | null;
+  webSearchLater: WebSearchLater;
   /** What this search waits for while it is queued, else null. */
   waitReason: string | null;
   /** Why this search did not finish, if it failed. */
@@ -622,7 +623,7 @@ export async function getActivityData(searchLimit: number) {
     /** The unfinished task of each request, where it can be cancelled. */
     requestTaskIds: Object.fromEntries(snapshot.requestTasks.flatMap((task) => task.requestId ? [[task.requestId, task.id]] : [])) as Record<string, string>,
     interruptedRequestIds: interruptedRequestIdsFor(snapshot.requestRows.map((row) => row.request), snapshot.runningTasks, now),
-    searches: snapshot.shown.map(({ lastError, ...row }): SearchHistoryRow => ({ ...row, failure: row.status === "failed" ? lastError : null, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, webSearch: snapshot.webSearches.get(row.id) ?? null, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
+    searches: snapshot.shown.map(({ lastError, ...row }): SearchHistoryRow => ({ ...row, failure: row.status === "failed" ? lastError : null, evaluations: evaluations.get(row.id) ?? { total: 0, active: 0, succeeded: 0 }, webSearch: snapshot.webSearches.get(row.id)?.report ?? null, webSearchLater: snapshot.webSearches.get(row.id)?.later ?? null, waitReason: row.status === "queued" || row.status === "running" ? wait(row).reason : null })),
     hasMoreSearches: snapshot.searchRows.length > searchLimit,
     timeZone,
     assistantStatus: snapshot.assistantStatus,

@@ -39,9 +39,9 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   }
 
   /** Two places' worth of pairs for each role: hybrid and remote in London. Each test uses roles of its own, so its plans share no history. */
-  async function prefer(roles: string[], changes: { locations?: unknown[]; remote?: boolean } = {}) {
+  async function prefer(roles: string[], changes: { locations?: unknown[]; remote?: boolean; workModes?: string[] } = {}) {
     const remote = { enabled: changes.remote ?? true, countries: ["GB"], searchLocations: [LONDON], includeWorldwide: false, includeUnspecified: false };
-    await sql`update search_settings set target_roles = ${roles}, locations = ${sql.json((changes.locations ?? [LONDON]) as postgres.JSONValue)}, work_modes = ${["hybrid"]}, remote = ${sql.json(remote)} where id = 'owner'`;
+    await sql`update search_settings set target_roles = ${roles}, locations = ${sql.json((changes.locations ?? [LONDON]) as postgres.JSONValue)}, work_modes = ${changes.workModes ?? ["hybrid"]}, remote = ${sql.json(remote)} where id = 'owner'`;
   }
 
   beforeAll(async () => {
@@ -133,6 +133,11 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   }
 
   const skip = (name: string, reason: Vacancy["reason"] = "location"): Vacancy => ({ link: `https://careers.web-search-test.example/${name}`, company: `Company ${name}`, title: "Synthetic role", decision: "skipped", reason });
+  /** What a search's report says about its gaps, asked for that search alone. */
+  const later = async (run: { id: string }) => {
+    const found = (await web.getWebSearchReports((await import("../src/db")).getDb(), [run.id])).get(run.id)!.later;
+    return found && [...found].sort();
+  };
   const states = (report: WebSearchReport | null | undefined) => report?.pairs.map((pair) => pair.state);
 
   /** Runs every planned search: the worker sees it, then the assistant records it. */
@@ -285,6 +290,57 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect((await second.report())?.pairs.map((pair) => pair.missed)).toEqual([true, true, false, false]);
     expect((await second.report())?.previousRunAt).not.toBeNull();
     expect(await first.report()).toEqual(stored);
+  });
+
+  it("says which gaps a later search checked, by role, place, work modes and area", async () => {
+    const wide = { ...LONDON, radiusKm: 60 };
+    await prefer(["Later Role"], { remote: false, workModes: ["hybrid"], locations: [LONDON] });
+    const gap = await search();
+    await gap.start();
+    await gap.complete({ stopped: "time_limit" });
+    expect(await later(gap)).toBeNull();
+    // The same role and city, but on-site only, then in a smaller area: neither covers what was missed.
+    for (const changes of [{ workModes: ["onsite"], locations: [LONDON] }, { workModes: ["hybrid"], locations: [{ ...LONDON, radiusKm: 10 }] }]) {
+      await prefer(["Later Role"], { remote: false, ...changes });
+      const other = await search();
+      await other.start();
+      await runAll(other);
+      await other.complete();
+      expect(states(await other.report())).toEqual(["checked"]);
+      expect(await later(gap)).toEqual([]);
+    }
+    await prefer(["later role"], { remote: false, workModes: ["onsite", "hybrid"], locations: [wide] });
+    const cover = await search();
+    await cover.start();
+    await runAll(cover);
+    // Not before that search has ended.
+    expect(await later(gap)).toEqual([]);
+    await cover.complete();
+    expect(await later(gap)).toEqual([0]);
+    expect(await later(cover)).toBeNull();
+  });
+
+  it("does not count what an older search had checked before as checked later when it is tried again", async () => {
+    await prefer(["Retried Later"]);
+    const older = await search();
+    await older.start();
+    const [hybrid, remote] = (await older.plan()).searches;
+    await older.update({ searches: [{ n: 1, query: "one" }] });
+    await older.record(hybrid.search_id, "one", [skip("a")]);
+    await older.fail();
+    const gap = await search();
+    await gap.start();
+    expect((await gap.plan()).searches.map(({ work }) => work)).toEqual(["remote", ["hybrid"]]);
+    await gap.complete({ stopped: "time_limit" });
+    expect([await later(older), await later(gap)]).toEqual([[], null]);
+    await older.again();
+    await older.start();
+    await older.update({ searches: [{ n: 1, query: "two" }] });
+    await older.record(remote.search_id, "two", [skip("b")]);
+    await older.complete();
+    expect(states(await older.report())).toEqual(["checked", "checked"]);
+    // The hybrid search was from before; only the remote one came after.
+    expect([await later(older), await later(gap)]).toEqual([null, [0]]);
   });
 
   it("leaves the pairs beyond its limit for the next search and reports searches past it", async () => {

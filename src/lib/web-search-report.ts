@@ -151,16 +151,18 @@ export function webSearchOutcomes(report: WebSearchReport): Array<{ label: strin
   ];
 }
 
+/** The places in a report's `pairs` of the gaps that searches after it checked. Null while no other search has ended since. */
+export type WebSearchLater = ReadonlySet<number> | null;
+
 export type WebSearchGroup = { heading: string; pairs: WebSearchReportPair[]; note?: string };
 
 /**
  * The report's lists: what was checked (gaps from the search before first),
  * what was blocked and what is left. `missedWhen` says when that search was,
- * for example "yesterday". `later` holds the reports of the searches that ended
- * after this one: without any, it says what comes first next time; with them,
- * what of its gaps they checked.
+ * for example "yesterday". The gaps come first next time, or, once another
+ * search has ended, it says which of them were checked later.
  */
-export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, later: readonly WebSearchReport[] = []): WebSearchGroup[] {
+export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, later: WebSearchLater = null): WebSearchGroup[] {
   const by = (state: WebSearchPairState) => report.pairs.filter((pair) => pair.state === state);
   const checked = by("checked");
   const caughtUp = checked.filter((pair) => pair.missed);
@@ -169,14 +171,11 @@ export function webSearchGroups(report: WebSearchReport, missedWhen: string, ass
   const untried = by("untried");
   // The worker saw more searches than the ones recorded, so a pair without a record may have been searched.
   const loose = report.searches > checked.length + blocked.length;
-  const latest = later.length === 0;
-  const target = (pair: WebSearchReportPair) => [pair.role, pair.mode, pair.city, pair.countryCode].join("\n").toLowerCase();
-  const since = new Set(later.flatMap((other) => other.pairs).filter((pair) => pair.state === "checked").map(target));
   const caught = (pairs: WebSearchReportPair[]) => {
-    const count = pairs.filter((pair) => since.has(target(pair))).length;
+    const count = pairs.filter((pair) => later?.has(report.pairs.indexOf(pair))).length;
     return count ? ` · ${count < pairs.length ? `${count} ` : ""}checked later` : "";
   };
-  const gap = (pairs: WebSearchReportPair[]) => latest ? " · first next time" : caught(pairs);
+  const gap = (pairs: WebSearchReportPair[]) => later ? caught(pairs) : " · first next time";
   const unconfirmed = by("unconfirmed");
   const groups: WebSearchGroup[] = [
     { heading: `Checked first · missed ${missedWhen}`, pairs: caughtUp },
@@ -185,7 +184,7 @@ export function webSearchGroups(report: WebSearchReport, missedWhen: string, ass
     { heading: `Not confirmed${gap(unconfirmed)}`, pairs: unconfirmed },
     {
       heading: `Blocked${caught(blocked)}`, pairs: blocked,
-      note: latest ? `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.` : undefined,
+      note: later ? undefined : `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.`,
     },
   ];
   return groups.filter((group) => group.pairs.length > 0);
