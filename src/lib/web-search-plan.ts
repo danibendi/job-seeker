@@ -84,7 +84,7 @@ const OPERATOR = "(?:site|(?:all)?in(?:url|title|text|anchor)|filetype)";
 /** A Markdown link, which keeps its text. */
 const MARKDOWN_LINK = /(!?\[)([^\]]*)(\]\((?:[^()]|\([^()]*\))*\))/gu;
 /** An address, unless it belongs to a search operator. */
-const ADDRESS = new RegExp(`(?<!\\b${OPERATOR}:"?)<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu");
+const ADDRESS = new RegExp(`(?<!\\b${OPERATOR}:"?(?:[a-z][a-z0-9+.-]{0,30}://)?)<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu");
 /** A search operator, such as site:careers.northstar-loom.example. */
 const SEARCH_OPERATOR = new RegExp(`[-(]*\\b${OPERATOR}:(?:"[^"]*"|\\S+)`, "giu");
 /** An address written without https://, told from a plain name by its path. "Node.js/React" is no address. */

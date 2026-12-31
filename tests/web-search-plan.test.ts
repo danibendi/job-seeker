@@ -163,6 +163,7 @@ describe("the assistant's answer", () => {
     expect(clean("I searched design careers.acme.example/jobs?x=1 lead (www.a.example) london.", "design lead london")).toBe("I searched ….");
     expect(clean("I searched site:https://careers.acme.example design [lead](https://a.example) london.", "site:https://careers.acme.example design lead london")).toBe("I searched ….");
     expect(clean("I looked with site:https://careers.acme.example today.")).toBe("I looked with … today.");
+    expect(clean("Searched site:https://www.careers.example design https://a.example/jobs lead london.", "site:https://www.careers.example design lead london")).toBe("Searched ….");
     // An operator that is part of the search, and a link that is not.
     expect(clean("Searched site:jobs.example design careers.example/jobs lead london.", "site:jobs.example design lead london")).toBe("Searched ….");
     expect(clean("Searched “design lead.” Then stopped.", "design lead")).toBe("Searched … Then stopped.");
