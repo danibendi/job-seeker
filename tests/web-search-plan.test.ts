@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, knowsSearchWords, matchWebCalls, maySharePlace, orderWebSearchPairs, pageLinkHash, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
+  NO_WEB_SEARCH_EVIDENCE, countWebVacancies, knowsSearchWords, matchWebCalls, orderWebSearchPairs, pageLinkHash, sameCity, samePosting, releaseWebCall, sameVacancy, searchWordsHash, settleWebSearch, vacancyIdentityHash,
   webSearchGapReason, webSearchTargets, withoutSearches, type RecordedPair, type RecordedVacancy, type WebSearchPairHistory,
 } from "../src/lib/web-search-plan";
 import type { WebSearchEvidence } from "../src/lib/web-search-report";
@@ -159,6 +159,10 @@ describe("the assistant's answer", () => {
     // A link on some of a search's words does not hide the search.
     expect(clean("Searched design [lead](https://a.example/jobs) london.", "design lead london")).toBe("Searched ….");
     expect(clean("Searched [design lead london](https://a.example/?q=design+lead+london).", "design lead london")).toBe("Searched ….");
+    expect(clean("I searched “design lead <https://jobs.example/> london”.", "design lead london")).toBe("I searched ….");
+    expect(clean("I searched design careers.acme.example/jobs?x=1 lead (www.a.example) london.", "design lead london")).toBe("I searched ….");
+    expect(clean("I searched site:https://careers.acme.example design [lead](https://a.example) london.", "site:https://careers.acme.example design lead london")).toBe("I searched ….");
+    expect(clean("I looked with site:https://careers.acme.example today.")).toBe("I looked with … today.");
   });
 });
 
@@ -238,8 +242,22 @@ describe("counting vacancies", () => {
 
   it("knows a place however it is written, and two cities from each other", () => {
     const searched = ["London", "York", "New York"];
-    for (const [left, right] of [["London", "Greater London, United Kingdom"], ["London, UK", "Hybrid – London"], ["Leeds, UK", "Leeds"], ["London", null], ["", "Leeds"]]) expect(maySharePlace(left, right, searched), `${left} / ${right}`).toBe(true);
-    for (const [left, right] of [["London, UK", "Leeds, UK"], ["York, UK", "New York, US"], ["Hybrid – London", "Hybrid – York"], ["東京", "大阪"]]) expect(maySharePlace(left, right, searched), `${left} / ${right}`).toBe(false);
+    const each = (pairs: Array<[string | null, string | null]>) => pairs.flatMap(([left, right]) => [sameCity(left, right, searched), sameCity(right, left, searched)]);
+    expect(each([["London", "Greater London, United Kingdom"], ["London, UK", "Hybrid – London"], ["London (Hybrid)", "On-site - London"], ["Leeds, UK", "Leeds"], ["Leeds / Bradford", "Bradford / Leeds"], ["Remote", null]])).not.toContain(false);
+    // One that names no city is not known to be the same.
+    expect(each([["London, UK", "Leeds, UK"], ["York, UK", "New York, US"], ["Hybrid – London", "Hybrid – York"], ["Hybrid - Leeds", "Hybrid - Bradford"], ["Hybrid - London", "Leeds (Hybrid)"], ["東京", "大阪"], ["London", null], ["Remote", "Leeds"], ["Hybrid", "Leeds (Hybrid)"]])).not.toContain(true);
+  });
+
+  it("takes two links for one posting when only tracking parts differ, and otherwise only in the same city", () => {
+    const posting = (query: string, location: string | null) => ({ url: `https://careers.northstar-loom.example/job${query}`, company: "Northstar Loom", title: "Design Lead", location });
+    const same = (left: ReturnType<typeof posting>, right: ReturnType<typeof posting>) => samePosting(left, right, ["London"]);
+    expect(same(posting("?id=1&utm_source=board", "London / Leeds"), posting("?gh_src=x&id=1", "Leeds / London"))).toBe(true);
+    expect(same(posting("?utm_source=board", "Munich"), posting("", "München"))).toBe(true);
+    expect(same(posting("?ref=board", "London, UK"), posting("", "Greater London"))).toBe(true);
+    expect(same(posting("?ref=101", "Hybrid - London"), posting("?ref=102", "Hybrid - Leeds"))).toBe(false);
+    expect(same(posting("?ref=101", "Hybrid - London"), posting("?ref=102", "Leeds (Hybrid)"))).toBe(false);
+    expect(same(posting("?id=1", "London"), posting("?id=2", "London"))).toBe(false);
+    expect(same(posting("", "London"), { ...posting("", "London"), title: "UX Lead" })).toBe(false);
   });
 
   it("tells vacancies apart in any script, and never by a name it cannot read", () => {

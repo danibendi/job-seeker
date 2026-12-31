@@ -692,8 +692,8 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     const london = await at("101", "London, UK");
     expect(await at("board", "Hybrid, Greater London")).toEqual({ job_id: london.job_id, outcome: "already_known" });
     // Leeds is none of the places searched, York and New York are two of them.
-    const others = [await at("102", "Leeds, UK"), await at("103", "New York, US"), await at("104", "York, UK")];
-    expect(others.map((saved) => saved.outcome)).toEqual(["created", "created", "created"]);
+    const others = [await at("102", "Leeds, UK"), await at("103", "New York, US"), await at("104", "York, UK"), await at("105", "Hybrid - Bradford"), await at("106", "Hybrid - Reading")];
+    expect(new Set(others.map((saved) => saved.outcome))).toEqual(new Set(["created"]));
     expect(await at("feed", "Leeds")).toEqual({ job_id: others[0].job_id, outcome: "already_known" });
     await run.fail();
   });

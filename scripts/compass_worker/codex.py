@@ -38,8 +38,8 @@ _MAX_STDERR_TAIL_BYTES = 32_000
 _PROCESS_TERMINATE_GRACE_SECONDS = 5.0
 _VERSION_PROBE_SECONDS = 10.0
 # One report to the app: bounded lists of what the CLI said it searched and opened.
-_MAX_QUERY_CHARS = 2_000
-_MAX_PAGE_CHARS = 2_000
+# The app takes texts of 4,000 UTF-16 units, and refuses a whole report for one longer.
+_MAX_REPORT_UNITS = 4_000
 _WEB_REPORT_ITEMS = 40
 _WEB_REPORT_TRIES = 3
 _WEB_REPORT_RETRY_SECONDS = 1.0
@@ -213,6 +213,10 @@ class _WebCall(NamedTuple):
     plan: int | None
 
 
+def _fits_a_report(text: str) -> bool:
+    return len(text.encode("utf-16-le", "surrogatepass")) <= 2 * _MAX_REPORT_UNITS
+
+
 class _EventLog:
     """Incrementally read Codex JSONL events while keeping only bounded facts."""
 
@@ -231,6 +235,8 @@ class _EventLog:
         self.pages: list[str] = []
         # Finished web calls in a form this worker does not know.
         self.unknown_web_calls = 0
+        # A search was too long to tell the app its words.
+        self.unsent_words = False
         # Searches the assistant recorded as done, whatever the CLI said about them.
         self.recorded_searches = 0
         # The web search plan the assistant has read last, and the one each running web call began under.
@@ -341,8 +347,12 @@ class _EventLog:
             queries = action.get("queries")
             if not isinstance(queries, list):
                 queries = [action.get("query")]
-            # One too long to send goes without its words: cut short, the rest of them could stay in the answer.
-            found = [query if len(query) <= _MAX_QUERY_CHARS else "" for query in queries if isinstance(query, str) and query.strip()]
+            found = [query for query in queries if isinstance(query, str) and query.strip()]
+            for index, query in enumerate(found):
+                if not _fits_a_report(query):
+                    # Sent without its words. Cut short, the rest of them could stay in the answer.
+                    found[index] = ""
+                    self.unsent_words = True
             self.web_calls.extend(_WebCall(query, failed, plan) for query in found)
             if not found:
                 # Counted all the same, so that a retry does not get it back.
@@ -358,8 +368,11 @@ class _EventLog:
             self.unknown_web_calls += 1
         for url in views:
             # The Watchlist's pages are opened before the first search.
-            if not failed and self.web_calls and isinstance(url, str) and url.strip() and url[:_MAX_PAGE_CHARS] not in self.pages:
-                self.pages.append(url[:_MAX_PAGE_CHARS])
+            if failed or not self.web_calls or not isinstance(url, str) or not url.strip():
+                continue
+            page = url if _fits_a_report(url) else url[:_MAX_REPORT_UNITS // 2]
+            if page not in self.pages:
+                self.pages.append(page)
 
     @property
     def web_unreadable(self) -> bool:
@@ -1059,7 +1072,7 @@ class CodexAdapter:
         words: an answer is left out when the app may not know them all.
         """
         record = result.result.get("worker_run") or (result.checkpoint or {}).get("worker_run") or {}
-        if not record.get("failure_category") and (not words_known or events.unknown_web_calls or events.web_unreadable):
+        if not record.get("failure_category") and (not words_known or events.unsent_words or events.unknown_web_calls or events.web_unreadable):
             result.summary = "The search finished." if result.status == "succeeded" else "The search stopped before it was finished."
         result.result = {key: value for key, value in result.result.items() if key in {"status", "stopped", "worker_run"}}
         if result.checkpoint is not None:

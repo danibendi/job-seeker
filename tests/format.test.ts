@@ -7,6 +7,13 @@ describe("job normalization", () => {
       .toBe(makeDedupeKey("Example", "Senior  Program Manager", "Prague–Central"));
   });
 
+  it("goes by the city, not by a way of working written before it", () => {
+    const key = (location: string) => makeDedupeKey("Example", "Design Lead", location);
+    expect(new Set(["Hybrid - London", "On-site: London, UK", "Remote/Hybrid – London", "London"].map(key))).toEqual(new Set(["example::design lead::london"]));
+    expect(key("Hybrid - Leeds")).not.toBe(key("Hybrid - London"));
+    expect(["Remote", "UK remote, with visits", "Remoteville"].map(key)).toEqual(["example::design lead::remote", "example::design lead::uk remote", "example::design lead::remoteville"]);
+  });
+
   it("normalizes accents and legal suffixes", () => {
     expect(normalizeDedupePart("Škoda Auto a.s.")).toBe("skoda auto");
     expect(slugify("R&D / Safety — Europe")).toBe("r-and-d-safety-europe");

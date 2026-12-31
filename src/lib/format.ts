@@ -67,9 +67,13 @@ export function normalizeDedupePart(value?: string | null) {
     .replace(/\s+/g, " ");
 }
 
+/** The city a place starts with, as written: "London" in "London, UK" and in "Hybrid - London". Empty when it names only a way of working. */
+export function leadingPlace(location?: string | null) {
+  return (location ?? "").replace(/^(?:[^\p{L}\p{N}]*(?:remote|hybrid|on[\s-]?site)(?![\p{L}\p{N}]))+[^\p{L}\p{N}]*/iu, "").split(/[·,–—|-]/)[0];
+}
+
 export function makeDedupeKey(company: string, title: string, location?: string | null) {
-  const city = (location ?? "").split(/[·,–—|-]/)[0];
-  return [normalizeDedupePart(company), normalizeDedupePart(title), normalizeDedupePart(city)].join("::");
+  return [company, title, leadingPlace(location) || location].map(normalizeDedupePart).join("::");
 }
 
 export function fitBand(score: number | null | undefined) {

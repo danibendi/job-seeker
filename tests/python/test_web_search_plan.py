@@ -120,8 +120,15 @@ class WebEventTest(unittest.TestCase):
         self.assertEqual((_words(log), log.web_unreadable), ([("", False), ("", False)], True))
 
     def test_a_search_too_long_to_send_goes_without_its_words(self) -> None:
-        log = self._log(_action({"type": "search", "queries": ["a" * 2_000, "b" * 2_001]}))
-        self.assertEqual(_words(log), [("a" * 2_000, False), ("", False)])
+        # A face counts as two for the app.
+        log = self._log(_action({"type": "search", "queries": ["a" * 4_000, "b" * 4_001, "🙂" * 2_000, "🙂" * 2_001]}))
+        self.assertEqual(_words(log), [("a" * 4_000, False), ("", False), ("🙂" * 2_000, False), ("", False)])
+        self.assertTrue(log.unsent_words)
+
+    def test_a_long_address_is_reported_in_full_as_far_as_the_app_takes_it(self) -> None:
+        address = "https://a.example/" + "x" * 3_000
+        log = self._log(_action({"type": "search", "query": "one"}), *(_action({"type": "open_page", "url": url}) for url in (f"{address}1", f"{address}2", "https://a.example/" + "y" * 5_000)))
+        self.assertEqual([len(page) for page in log.pages], [3_019, 3_019, 2_000])
 
     def test_a_search_belongs_to_the_plan_it_began_under(self) -> None:
         def running(number: int) -> dict[str, object]:
@@ -238,7 +245,9 @@ class WebPlanTest(unittest.TestCase):
             ("undelivered", _App(planned, lose=10**9), [_search_0_177(["private words"])]),
             ("unreadable", _App(planned), [unknown]),
             ("partly readable", _App(planned), [_search_0_177(["one"]), unknown]),
-            ("a search too long to report", _App(planned, words_known=False), [_search_0_177([f"{'long ' * 500}private words"])]),
+            # Also when the app believes it knows the words, because the assistant recorded the search as blocked.
+            ("a search too long to report", _App(planned), [_search_0_177([f"{'long ' * 1_000}private words"])]),
+            ("a blocked search too long to report", _App(planned), [_search_0_177(["one"]), _action({"type": "search", "query": f"{'long ' * 1_000}private words"}, status="failed")]),
             ("a search without words", _App(planned), [_search_0_177(["one"]), _action({"type": "search"})]),
             ("beside a failure", _App(planned), [_action({"type": "other"}), _recorded("results")]),
             ("not known to the app", _App(planned, words_known=False), [_action({"type": "other"})]),

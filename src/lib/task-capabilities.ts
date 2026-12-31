@@ -15,7 +15,7 @@ import { trustedPublicSourceReceiptSchema, type TrustedPublicSourceReceipt } fro
 import { publicSourceVerificationIssue, publicSourceVerificationSchema, trustedPublicSourceReceiptIssue } from "@/lib/public-source-verification";
 import { searchReviewTaskContext } from "@/lib/search-review-store";
 import { linkSavedWatchlistRoles, rememberSearchJob, WATCHLIST_SOURCE, watchlistTaskContext } from "@/lib/watchlist-checks";
-import { maySharePlace, pageLinkHash, sameVacancy, searchedCities } from "@/lib/web-search-plan";
+import { samePosting, searchedCities } from "@/lib/web-search-plan";
 import { jobsNearAddress, webSearchTaskContext } from "@/lib/web-search-store";
 import { WorkerHttpError } from "@/lib/worker-auth";
 import { WORKSPACE_ID } from "@/lib/workspace-values";
@@ -479,9 +479,9 @@ export async function saveDiscoveredJob(task: TaskRow, input: z.infer<typeof dis
   const dedupeKey = makeDedupeKey(input.company, input.title, input.location);
   let [existing]: Array<{ id: string }> = await tx.select({ id: jobs.id }).from(jobs).where(or(eq(jobs.dedupeKey, dedupeKey), eq(jobs.url, input.url))).limit(1);
   if (!existing && !snapshot) {
-    // One posting reached by two searches can come with other tracking parts and its place written differently. Its employer, title and city must agree, as not every "ref" is a tracking part.
+    // One posting reached by two searches can come with other tracking parts and its place written differently.
     const near = await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, location: jobs.location, company: companies.name }).from(jobs).innerJoin(companies, eq(companies.id, jobs.companyId)).where(jobsNearAddress([input.url]));
-    existing = near.filter((job) => pageLinkHash(job.url ?? "") === pageLinkHash(input.url) && sameVacancy(job, input) && maySharePlace(job.location, input.location, searchedCities(effectivePolicy)))[0];
+    existing = near.filter((job) => samePosting(job, input, searchedCities(effectivePolicy)))[0];
   }
   if (existing) {
     if (!snapshot) {

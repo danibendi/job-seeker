@@ -263,13 +263,17 @@ export function titleOnlyRoleId(title: string, location: string | null) {
   return `title:${comparableTitle(title)}|${places.join(",")}`.slice(0, 1_000);
 }
 
-/** A role link the assistant reports without its fragment and tracking parameters, in full. */
-export function plainRoleLink(raw: string) {
+/**
+ * A role link the assistant reports without its fragment and tracking parameters,
+ * in full. "ref", "source" and "src" mostly track too, but can be a role's own
+ * number: `certain` keeps them.
+ */
+export function plainRoleLink(raw: string, certain = false) {
   const link = httpsUrl(raw);
   if (!link) return null;
   const url = new URL(link);
   for (const key of [...url.searchParams.keys()]) {
-    if (/^(utm_|gh_src$|source$|ref$|src$|lever-source|lever-origin)/i.test(key)) url.searchParams.delete(key);
+    if (/^(utm_|gh_src$|lever-source|lever-origin)/i.test(key) || (!certain && /^(source|ref|src)$/i.test(key))) url.searchParams.delete(key);
   }
   url.pathname = url.pathname.replace(/\/+$/, "") || "/";
   return url.href;

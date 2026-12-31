@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { LEGAL_FORMS } from "./format";
+import { LEGAL_FORMS, leadingPlace } from "./format";
 import type { EffectiveSearchPolicy } from "./settings";
 import { comparableTitle, plainRoleLink } from "./watchlist-sources";
 import type { SkipReason, WebSearchEvidence, WebSearchGapReason, WebSearchPairState, WebSearchReport, WebSearchSkip } from "./web-search-report";
@@ -80,28 +80,23 @@ export function searchWordsHash(query: string) {
 const MAX_ANSWER_CHARS = 20_000;
 const QUOTES = "\"'`“”„‘’‚«»";
 const ADDRESS_END = "[^\\s.,;:!?)\\]\"'”’»>]";
-/** A Markdown link, which keeps its text. */
-const MARKDOWN_LINK = /!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu;
-const LINKS: ReadonlyArray<readonly [RegExp, string]> = [
+const OPERATOR = "(?:site|(?:all)?in(?:url|title|text|anchor)|filetype)";
+/** What is taken out of an answer beside the searches themselves, in this order. */
+const CLEAN_UP: ReadonlyArray<readonly [RegExp, string]> = [
+  // A Markdown link keeps its text.
+  [/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu, "$1"],
+  // An address, unless it belongs to a search operator.
+  [new RegExp(`(?<!\\b${OPERATOR}:"?)<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu"), ""],
   // Search operators, such as site:careers.northstar-loom.example.
-  [/[-(]*\b(?:site|(?:all)?in(?:url|title|text|anchor)|filetype):(?:"[^"]*"|\S+)/giu, "…"],
-  [new RegExp(`<?(?:\\b[a-z][a-z0-9+.-]*://|\\bwww\\.)\\S*${ADDRESS_END}>?`, "giu"), ""],
+  [new RegExp(`[-(]*\\b${OPERATOR}:(?:"[^"]*"|\\S+)`, "giu"), "…"],
   // An address written without https://, told from a plain name by its path. "Node.js/React" is no address.
   [new RegExp(`(?<![\\p{L}\\p{N}.-])(?:[\\p{L}\\p{N}-]+\\.)+(?!js\\b)\\p{L}{2,}(?::\\d+)?[/?#](?:\\S*${ADDRESS_END})?`, "giu"), ""],
 ];
 
-/**
- * What an assistant wrote about its search, without the words it searched for
- * (known only by their hashes), search operators or links. One or two words are
- * taken out only between quotation marks: anywhere else they are ordinary text.
- */
-export function withoutSearches(text: string, hashes: Iterable<string>) {
-  const known = new Set(hashes);
-  const sizes = [...new Set([...known].map((hash) => Number(hash.split("-")[0])))].sort((left, right) => right - left);
-  // Links in the text first: an address stands between the words of a search it is put on.
-  let rest = text.slice(0, MAX_ANSWER_CHARS).replace(MARKDOWN_LINK, "$1");
-  const words = [...rest.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
-  const quoted = (start: number, end: number) => start > 0 && end < rest.length && QUOTES.includes(rest[start - 1]) && QUOTES.includes(rest[end]);
+/** Replaces every run of words that is one of the searches known by their hashes with "…". */
+function cutSearches(text: string, known: ReadonlySet<string>, sizes: readonly number[]) {
+  const words = [...text.matchAll(/[\p{L}\p{N}\p{M}#+]+/gu)].flatMap((match) => comparableTitle(match[0]).split(" ").filter(Boolean).map((word) => ({ word, start: match.index, end: match.index + match[0].length })));
+  const quoted = (start: number, end: number) => start > 0 && end < text.length && QUOTES.includes(text[start - 1]) && QUOTES.includes(text[end]);
   const cuts: Array<{ start: number; end: number }> = [];
   for (const size of sizes) {
     for (let from = 0; from + size <= words.length; from += 1) {
@@ -117,10 +112,33 @@ export function withoutSearches(text: string, hashes: Iterable<string>) {
     if (open && cut.start < open.end) open.end = Math.max(open.end, cut.end);
     else merged.push(open = { ...cut });
   }
+  let rest = text;
   for (const { start, end } of merged.reverse()) rest = `${rest.slice(0, start)}…${rest.slice(end)}`;
-  for (const [pattern, replacement] of LINKS) rest = rest.replace(pattern, replacement);
+  return rest;
+}
+
+/**
+ * What an assistant wrote about its search, without the words it searched for
+ * (known only by their hashes), search operators or links. One or two words are
+ * taken out only between quotation marks: anywhere else they are ordinary text.
+ */
+export function withoutSearches(text: string, hashes: Iterable<string>) {
+  const known = new Set(hashes);
+  const sizes = [...new Set([...known].map((hash) => Number(hash.split("-")[0])))].sort((left, right) => right - left);
+  let rest = cutSearches(text.slice(0, MAX_ANSWER_CHARS), known, sizes);
+  for (const [pattern, replacement] of CLEAN_UP) {
+    const next = rest.replace(pattern, replacement);
+    // What was taken out may have stood between the words of a search.
+    if (next !== rest) rest = cutSearches(next, known, sizes);
+  }
   rest = rest.replace(new RegExp(`[${QUOTES}]*…(?:[\\s${QUOTES}]*…)*[${QUOTES}]*`, "gu"), "…").replace(/\(\s*\)/gu, "").replace(/[ \t]+([.,;:!?])/gu, "$1").replace(/,(?:\s*,)+/gu, ",").replace(/[ \t]{2,}/gu, " ").trim();
   return /[\p{L}\p{N}]/u.test(rest) ? rest : "";
+}
+
+/** `certain` keeps the parts of an address that may be more than tracking. */
+function plainPage(link: string, certain: boolean) {
+  const [, route = ""] = link.trim().match(/#(?!:~:)(.*(?:[/=]|\d{3}).*)$/) ?? [];
+  return `${plainRoleLink(link.trim(), certain) ?? link.trim()}${route && `#${route}`}`;
 }
 
 /**
@@ -129,8 +147,7 @@ export function withoutSearches(text: string, hashes: Iterable<string>) {
  * as in "#/vacancy/100"; "#apply" is a place on the page.
  */
 export function pageLinkHash(link: string) {
-  const [, route = ""] = link.trim().match(/#(?!:~:)(.*(?:[/=]|\d{3}).*)$/) ?? [];
-  return sha256(`page:${plainRoleLink(link.trim()) ?? link.trim()}${route && `#${route}`}`);
+  return sha256(`page:${plainPage(link, false)}`);
 }
 
 function comparableCompany(company: string) {
@@ -143,13 +160,10 @@ export function sameVacancy(left: { company: string; title: string }, right: { c
   return company !== "" && title !== "" && company === comparableCompany(right.company) && title === comparableTitle(right.title);
 }
 
-/** The city a place starts with: "london" in "London, UK". */
-function leadingCity(place: string | null | undefined) {
-  return comparableTitle((place ?? "").split(/[·,–—|-]/)[0]);
-}
+type Place = string | null | undefined;
 
 /** Whether two places name different ones of the searched cities. One that names none of them says nothing. */
-export function inAnotherCity(place: string | null | undefined, other: string | null | undefined, searched: readonly string[]) {
+export function inAnotherCity(place: Place, other: Place, searched: readonly string[]) {
   const cities = [...new Set(searched.map(comparableTitle).filter(Boolean))].sort((left, right) => right.length - left.length);
   const [here, there] = [place, other].map((text) => {
     // The longest name first, and each part of a place read once: New York is not York.
@@ -159,17 +173,29 @@ export function inAnotherCity(place: string | null | undefined, other: string | 
   return here.length > 0 && there.length > 0 && !here.some((city) => there.includes(city));
 }
 
-/** Whether two places can be one, however each is written: "London" and "Greater London, UK", but not Leeds. */
-export function maySharePlace(place: string | null | undefined, other: string | null | undefined, searched: readonly string[]) {
+/** Whether two places name the same city, however each is written: "London" and "Greater London, UK". One that names none agrees only with another such. */
+export function sameCity(place: Place, other: Place, searched: readonly string[]) {
   if (inAnotherCity(place, other, searched)) return false;
-  const [city, otherCity] = [leadingCity(place), leadingCity(other)];
-  const names = (text: string | null | undefined, name: string) => ` ${comparableTitle(text ?? "")} `.includes(` ${name} `);
-  return !city || !otherCity || names(other, city) || names(place, otherCity);
+  const [city, otherCity] = [place, other].map((text) => comparableTitle(leadingPlace(text)));
+  if (!city || !otherCity) return city === otherCity;
+  const names = (text: Place, name: string) => { const words = new Set(comparableTitle(text ?? "").split(" ")); return name.split(" ").every((word) => words.has(word)); };
+  return names(other, city) || names(place, otherCity);
+}
+
+/**
+ * Whether two saved links lead to one posting of one vacancy. Links that differ
+ * only in tracking parts do. One that differs in "ref", "source" or "src" may
+ * name another posting, so then the city decides: a vacancy saved twice can be
+ * seen, one that was dropped cannot.
+ */
+export function samePosting(left: { url: string | null; company: string; title: string; location?: Place }, right: typeof left, searched: readonly string[]) {
+  const [url, other] = [left.url ?? "", right.url ?? ""];
+  return sameVacancy(left, right) && (plainPage(url, true) === plainPage(other, true) || (plainPage(url, false) === plainPage(other, false) && sameCity(left.location, right.location, searched)));
 }
 
 /** One vacancy's employer, title and city, or null when it does not say enough to be told apart. */
-export function vacancyIdentityHash(company: string, title: string, place?: string | null) {
-  const parts = [comparableCompany(company), comparableTitle(title), leadingCity(place)];
+export function vacancyIdentityHash(company: string, title: string, place?: Place) {
+  const parts = [comparableCompany(company), comparableTitle(title), comparableTitle(leadingPlace(place))];
   return parts[0] && parts[1] ? sha256(`vacancy:${parts.join("::")}`) : null;
 }
 
