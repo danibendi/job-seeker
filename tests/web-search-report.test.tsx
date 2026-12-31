@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { WebSearchReportBody } from "../src/components/web-search-report";
-import { NO_EVALUATIONS, missedWhen, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
+import { NO_EVALUATIONS, formatSearchWhen, missedWhen, searchOutcome, type SearchRowTask } from "../src/lib/search-history";
 import type { WebSearchLater, WebSearchPairState, WebSearchReport } from "../src/lib/web-search-report";
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -60,7 +60,7 @@ describe("a search row with a web search report", () => {
 });
 
 describe("the report", () => {
-  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchLater<string> = null) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  const text = (web: WebSearchReport, when = "yesterday", later: WebSearchLater = null) => renderToStaticMarkup(<WebSearchReportBody report={web} missedWhen={when} assistantLabel="Orbit" later={later} rowTitle={(askedAt) => formatSearchWhen(askedAt, now, "Europe/London")} />).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
@@ -91,22 +91,28 @@ describe("the report", () => {
     const cut = (undecided: number) => text(report(half, { searches: 3, vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: {}, undecided } }));
     expect(cut(2)).toContain("|2 more pages were opened, but what they showed was not recorded.|");
     expect(cut(1)).toContain("|1 more page was opened, but what it showed was not recorded.|");
+    // That page may have been one of the two not known to be opened.
+    expect(cut(1)).toContain("|9 distinct vacancies|Opened|7|What came of them|");
     expect(text(report(half))).not.toContain("more page");
   });
 
   it("promises what comes first next time only until another search has run, then says which one checked it", () => {
     const gaps = report(["checked", "blocked", "untried", "unconfirmed"], { reason: "time_limit", searches: 2 });
     const none = text(gaps, "yesterday", new Map());
-    expect(none).toContain("|Not tried|Design Ops Lead|London · Remote|Not confirmed|Service Designer|London · Remote|Blocked|Service Designer|London · Hybrid|");
+    expect(none).toContain("|Checked|Design Ops Lead|London · Hybrid|Not tried|Design Ops Lead|London · Remote|Not checked since.|Not confirmed|Service Designer|London · Remote|Not checked since.|Blocked|Service Designer|London · Hybrid|Not checked since.|");
     expect(none).not.toContain("next time");
-    const later = text(gaps, "yesterday", new Map([[1, "Wed 25 Nov 09:00"], [2, "Today 08:00"], [3, null]]));
-    expect(later).toContain("|Not tried|Design Ops Lead|London · Remote|Checked in a later search: today 08:00.|Not confirmed|Service Designer|London · Remote|Checked later, when an older search was tried again.|Blocked|Service Designer|London · Hybrid|Checked in a later search: Wed 25 Nov 09:00.|");
+    const by = (taskId: string, askedAt: string, older = false) => ({ taskId, askedAt: new Date(askedAt), older });
+    const [today, yesterday] = [by("today", "2026-11-29T08:00:00Z"), by("yesterday", "2026-11-28T08:00:00Z")];
+    const later = text(gaps, "yesterday", new Map([[1, by("before", "2026-11-25T09:00:00Z")], [2, today], [3, by("older", "2026-11-28T09:00:00Z", true)]]));
+    expect(later).toContain("|Not tried|Design Ops Lead|London · Remote|Checked in a later search: today 08:00.|Not confirmed|Service Designer|London · Remote|Checked later, when the search of yesterday 09:00 ran.|Blocked|Service Designer|London · Hybrid|Checked in a later search: Wed 25 Nov 09:00.|");
     // The pairs one search checked are named together, apart from the others.
-    const gap = (...checked: Array<string | undefined>) => text(report(["checked", ...checked.map(() => "untried" as const)]), "yesterday", new Map(checked.flatMap((when, index) => when ? [[index + 1, when] as const] : [])));
-    expect(gap("Today 08:00", "Today 08:00")).toContain("|Both checked in a later search: today 08:00.|");
-    expect(gap("Yesterday 08:00", "Yesterday 08:00", "Yesterday 08:00")).toContain("|All 3 checked in a later search: yesterday 08:00.|");
-    expect(gap("Today 08:00", "Today 08:00", undefined)).toContain("|Not tried|Service Designer|London · Hybrid|Design Ops Lead|London · Remote|These 2 were checked in a later search: today 08:00.|Service Designer|London · Remote|Not checked since.|");
-    expect(gap("Yesterday 08:00", "Today 08:00")).toContain("|This one was checked in a later search: yesterday 08:00.|Design Ops Lead|London · Remote|This one was checked in a later search: today 08:00.|");
+    const gap = (...checked: Array<typeof today | undefined>) => text(report(["checked", ...checked.map(() => "untried" as const)]), "yesterday", new Map(checked.flatMap((search, index) => search ? [[index + 1, search] as const] : [])));
+    expect(gap(today, today)).toContain("|Both checked in a later search: today 08:00.|");
+    expect(gap(yesterday, yesterday, yesterday)).toContain("|All 3 checked in a later search: yesterday 08:00.|");
+    expect(gap(today, today, undefined)).toContain("|Not tried|Service Designer|London · Hybrid|Design Ops Lead|London · Remote|These 2 were checked in a later search: today 08:00.|Service Designer|London · Remote|Not checked since.|");
+    expect(gap(yesterday, today)).toContain("|This one was checked in a later search: yesterday 08:00.|Design Ops Lead|London · Remote|This one was checked in a later search: today 08:00.|");
+    // Two searches stay apart, also when their rows say the same.
+    expect(gap(today, { ...today, taskId: "same minute" })).toContain("|This one was checked in a later search: today 08:00.|Design Ops Lead|London · Remote|This one was checked in a later search: today 08:00.|");
   });
 
   it("puts a blocked search next in line, and admits when nothing is known", () => {

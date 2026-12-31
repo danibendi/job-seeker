@@ -16,7 +16,7 @@ import {
 } from "@/lib/web-search-plan";
 import {
   SKIP_REASONS, VACANCIES_PER_SEARCH, WEB_SEARCH_LIMIT, checkedPairs, webSearchComplete, webSearchSkipLabel,
-  type WebSearchEvidence, type WebSearchGapReason, type WebSearchPairState, type WebSearchReport, type WebSearchSkip,
+  type WebSearchCatchUp, type WebSearchEvidence, type WebSearchGapReason, type WebSearchPairState, type WebSearchReport, type WebSearchSkip,
 } from "@/lib/web-search-report";
 import { WorkerHttpError } from "@/lib/worker-auth";
 
@@ -506,7 +506,7 @@ export async function finishWebSearchForTask(tx: Tx, task: TaskRow, now = new Da
  * search, also from those the screen does not list.
  */
 export async function getWebSearchReports(store: Tx | Database, taskIds: readonly string[]) {
-  const reports = new Map<string, { report: WebSearchReport; later: Map<number, Date | null> | null }>();
+  const reports = new Map<string, { report: WebSearchReport; later: Map<number, WebSearchCatchUp> | null }>();
   if (!taskIds.length) return reports;
   const listed = and(inArray(webSearchRuns.taskId, [...taskIds]), isNotNull(webSearchRuns.report));
   const rows = await store.select({ taskId: webSearchRuns.taskId, report: webSearchRuns.report }).from(webSearchRuns).where(listed);
@@ -516,7 +516,7 @@ export async function getWebSearchReports(store: Tx | Database, taskIds: readonl
   // When it was checked decides, not when its search ended: an old search can be tried again.
   const other = alias(webSearchPairs, "other_pairs");
   const [own, since] = [alias(agentTasks, "own_task"), alias(agentTasks, "later_task")];
-  const gaps = await store.selectDistinctOn([webSearchPairs.taskId, webSearchPairs.runOrder], { taskId: webSearchPairs.taskId, runOrder: webSearchPairs.runOrder, askedAt: own.createdAt, laterAskedAt: since.createdAt }).from(webSearchPairs)
+  const gaps = await store.selectDistinctOn([webSearchPairs.taskId, webSearchPairs.runOrder], { taskId: webSearchPairs.taskId, runOrder: webSearchPairs.runOrder, askedAt: own.createdAt, by: { taskId: since.id, askedAt: since.createdAt } }).from(webSearchPairs)
     .innerJoin(webSearchRuns, eq(webSearchRuns.taskId, webSearchPairs.taskId))
     .innerJoin(other, and(
       eq(other.state, "checked"), sql`${other.recordedAt} > ${webSearchRuns.finishedAt}`,
@@ -527,6 +527,6 @@ export async function getWebSearchReports(store: Tx | Database, taskIds: readonl
     .innerJoin(own, eq(own.id, webSearchPairs.taskId)).innerJoin(since, eq(since.id, other.taskId))
     .where(and(listed, ne(webSearchPairs.state, "checked")))
     .orderBy(asc(webSearchPairs.taskId), asc(webSearchPairs.runOrder), asc(other.recordedAt));
-  for (const gap of gaps) reports.get(gap.taskId)?.later?.set(gap.runOrder, gap.laterAskedAt > gap.askedAt ? gap.laterAskedAt : null);
+  for (const { taskId, runOrder, askedAt, by } of gaps) reports.get(taskId)?.later?.set(runOrder, { ...by, older: by.askedAt < askedAt });
   return reports;
 }

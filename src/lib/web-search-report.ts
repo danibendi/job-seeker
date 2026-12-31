@@ -140,10 +140,14 @@ const SKIP_LABELS: Record<SkipReason, string> = {
   other: "Other reasons",
 };
 
-/** How many of the vacancies were opened and how many judged unopened: they add up to all of them, as the outcomes do. */
+/**
+ * How many of the vacancies were opened and how many judged unopened: they add
+ * up to all of them, as the outcomes do. A page opened for an unknown vacancy
+ * may have been one of the others, so then only the opened ones are counted.
+ */
 export function webSearchOpened({ vacancies }: WebSearchReport): Array<{ label: string; count: number }> {
-  const closed = vacancies.distinct - vacancies.opened;
-  return vacancies.distinct ? [{ label: "Opened", count: vacancies.opened }, ...(closed > 0 ? [{ label: "Not opened", count: closed }] : [])] : [];
+  const unopened = vacancies.undecided ? 0 : vacancies.distinct - vacancies.opened;
+  return vacancies.distinct ? [{ label: "Opened", count: vacancies.opened }, ...(unopened > 0 ? [{ label: "Not opened", count: unopened }] : [])] : [];
 }
 
 /** One line for each result, then why the skipped ones were. New matches always shows; other lines only when they count something. */
@@ -157,13 +161,11 @@ export function webSearchOutcomes(report: WebSearchReport): Array<{ label: strin
   ];
 }
 
-/**
- * The gaps of a report that were checked since, by their place in its `pairs`,
- * each with when the search that did was asked for: a date, or the words of its
- * row. Null instead when that was an older search tried again. No map at all
- * while no other search has ended since.
- */
-export type WebSearchLater<When = Date> = ReadonlyMap<number, When | null> | null;
+/** The search that checked a gap later. `older` when it was asked for before the search that left the gap, and ran after it. */
+export type WebSearchCatchUp = { taskId: string; askedAt: Date; older: boolean };
+
+/** The gaps of a report that were checked since, by their place in its `pairs`. Null while no other search has ended since. */
+export type WebSearchLater = ReadonlyMap<number, WebSearchCatchUp> | null;
 
 /** One heading's pairs, split only where the note under them differs. */
 export type WebSearchGroup = { heading: string; parts: Array<{ pairs: WebSearchReportPair[]; note?: string; since?: true }> };
@@ -172,9 +174,10 @@ export type WebSearchGroup = { heading: string; parts: Array<{ pairs: WebSearchR
  * The report's lists: what was checked (gaps from the search before first),
  * what was blocked and what is left. `missedWhen` says when that search was,
  * for example "yesterday". The gaps come first next time, or, once another
- * search has ended, a note says which search checked them.
+ * search has ended, a note says which search checked them; `rowTitle` gives the
+ * words of that search's own row.
  */
-export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, later: WebSearchLater<string> = null): WebSearchGroup[] {
+export function webSearchGroups(report: WebSearchReport, missedWhen: string, assistantLabel: string, later: WebSearchLater = null, rowTitle: (askedAt: Date) => string = String): WebSearchGroup[] {
   const by = (state: WebSearchPairState) => report.pairs.filter((pair) => pair.state === state);
   const checked = by("checked");
   const caughtUp = checked.filter((pair) => pair.missed);
@@ -185,32 +188,30 @@ export function webSearchGroups(report: WebSearchReport, missedWhen: string, ass
   const loose = report.searches > checked.length + blocked.length;
   const next = later ? "" : " · first next time";
   const unconfirmed = by("unconfirmed");
-  const groups: Array<{ heading: string; pairs: WebSearchReportPair[]; note?: string }> = [
-    { heading: `Checked first · missed ${missedWhen}`, pairs: caughtUp },
-    { heading: caughtUp.length ? "Checked next" : "Checked", pairs: rest },
-    { heading: `${loose ? "Not finished" : "Not tried"}${next}`, pairs: untried },
-    { heading: `Not confirmed${next}`, pairs: unconfirmed },
-    {
-      heading: "Blocked", pairs: blocked,
-      note: later ? undefined : `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.`,
-    },
+  const gap = (pairs: WebSearchReportPair[], note?: string) => later ? checkedSince(report, pairs, later, rowTitle) : [{ pairs, note }];
+  const groups: WebSearchGroup[] = [
+    { heading: `Checked first · missed ${missedWhen}`, parts: [{ pairs: caughtUp }] },
+    { heading: caughtUp.length ? "Checked next" : "Checked", parts: [{ pairs: rest }] },
+    { heading: `${loose ? "Not finished" : "Not tried"}${next}`, parts: gap(untried) },
+    { heading: `Not confirmed${next}`, parts: gap(unconfirmed) },
+    { heading: "Blocked", parts: gap(blocked, `${assistantLabel} will retry ${blocked.length === 1 ? "this one" : "these"} ${untried.length ? "next time" : "first next time"}.`) },
   ];
-  return groups.filter((group) => group.pairs.length > 0).map(({ heading, pairs, note }) => ({ heading, parts: later ? checkedSince(report, pairs, later) : [{ pairs, note }] }));
+  return groups.filter((group) => group.parts.some((part) => part.pairs.length > 0));
 }
 
-/** An older report's pairs by the search that checked them since. */
-function checkedSince(report: WebSearchReport, pairs: WebSearchReportPair[], later: ReadonlyMap<number, string | null>): WebSearchGroup["parts"] {
-  const parts = new Map<string | null | undefined, WebSearchReportPair[]>();
-  for (const pair of pairs) {
-    const when = later.get(report.pairs.indexOf(pair));
-    parts.set(when, [...(parts.get(when) ?? []), pair]);
+/** An older report's gaps by the search that checked them since. */
+function checkedSince(report: WebSearchReport, gaps: WebSearchReportPair[], later: NonNullable<WebSearchLater>, rowTitle: (askedAt: Date) => string): WebSearchGroup["parts"] {
+  const parts = new Map<string | undefined, { pairs: WebSearchReportPair[]; by?: WebSearchCatchUp }>();
+  for (const pair of gaps) {
+    const by = later.get(report.pairs.indexOf(pair));
+    parts.set(by?.taskId, { pairs: [...(parts.get(by?.taskId)?.pairs ?? []), pair], by });
   }
-  return [...parts].map(([when, some]) => {
-    if (when === undefined) return { pairs: some, ...(parts.size > 1 ? { note: "Not checked since.", since: true as const } : {}) };
-    const count = some.length;
-    const subject = parts.size > 1 ? (count === 1 ? "This one was checked" : `These ${count} were checked`)
-      : count === 1 ? "Checked" : count === 2 ? "Both checked" : `All ${count} checked`;
-    return { pairs: some, since: true as const, note: `${subject} ${when === null ? "later, when an older search was tried again" : `in a later search: ${when.replace(/^(Today|Yesterday)/, (day) => day.toLowerCase())}`}.` };
+  return [...parts.values()].map(({ pairs, by }) => {
+    if (!by) return { pairs, since: true, note: "Not checked since." };
+    const subject = parts.size > 1 ? (pairs.length === 1 ? "This one was checked" : `These ${pairs.length} were checked`)
+      : pairs.length === 1 ? "Checked" : pairs.length === 2 ? "Both checked" : `All ${pairs.length} checked`;
+    const row = rowTitle(by.askedAt).replace(/^(Today|Yesterday)/, (day) => day.toLowerCase());
+    return { pairs, since: true, note: `${subject} ${by.older ? `later, when the search of ${row} ran` : `in a later search: ${row}`}.` };
   });
 }
 

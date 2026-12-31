@@ -133,11 +133,10 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
   }
 
   const skip = (name: string, reason: Vacancy["reason"] = "location"): Vacancy => ({ link: `https://careers.web-search-test.example/${name}`, company: `Company ${name}`, title: "Synthetic role", decision: "skipped", reason });
-  /** The gaps of a search checked since, by the search that did, asked for that search alone. "older" stands for a search asked for before it. */
+  /** The gaps of a search checked since, by the search that did, read for that search alone. */
   const later = async (run: { id: string }) => {
     const found = (await web.getWebSearchReports((await import("../src/db")).getDb(), [run.id])).get(run.id)!.later;
-    const tasks = await sql`select id, created_at from agent_tasks where id::text like ${`${TASK}%`}`;
-    return found && Object.fromEntries([...found].map(([place, askedAt]) => [place, askedAt ? tasks.find((task) => task.created_at.getTime() === askedAt.getTime())?.id : "older"]));
+    return found && Object.fromEntries([...found].map(([place, { taskId, older }]) => [place, older ? `older ${taskId}` : taskId]));
   };
   const states = (report: WebSearchReport | null | undefined) => report?.pairs.map((pair) => pair.state);
 
@@ -366,7 +365,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     await older.complete();
     expect(states(await older.report())).toEqual(["checked", "checked"]);
     // The hybrid search was from before; only the remote one came after.
-    expect([await later(older), await later(gap)]).toEqual([null, { 0: "older" }]);
+    expect([await later(older), await later(gap)]).toEqual([null, { 0: `older ${older.id}` }]);
   });
 
   it("leaves the pairs beyond its limit for the next search and reports searches past it", async () => {

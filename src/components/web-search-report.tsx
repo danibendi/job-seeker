@@ -5,20 +5,17 @@ function Counts({ lines }: { lines: Array<{ label: string; count: number; reason
 }
 
 /** What a finished search's web part covered: each role and place, then every vacancy once, first by whether it was opened, then by what came of it. */
-export function WebSearchReportBody({ report, missedWhen, assistantLabel, later = null }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; later?: WebSearchLater<string> }) {
+export function WebSearchReportBody({ report, missedWhen, assistantLabel, later, rowTitle }: { report: WebSearchReport; missedWhen: string; assistantLabel: string; later?: WebSearchLater; rowTitle?: (askedAt: Date) => string }) {
   if (!report.known) return <div className="ck web-report"><p>No report was saved. We can’t tell which searches ran or how many vacancies {assistantLabel} considered.</p></div>;
   const { distinct } = report.vacancies;
   const opened = webSearchOpened(report);
   const live = webSearchLiveCount(report);
   const undecided = webSearchUndecided(report);
   return <div className="ck web-report">
-    <div className="coverage">{webSearchGroups(report, missedWhen, assistantLabel, later).map((group) => <div key={group.heading}>
+    <div className="coverage">{webSearchGroups(report, missedWhen, assistantLabel, later, rowTitle).map((group) => <div key={group.heading}>
       <div className="ck-h">{group.heading}</div>
-      {group.parts.map(({ pairs, note, since }) => <div className="part" key={note ?? ""}>
-        <ul className="pairs">{pairs.map((pair) => {
-          const place = webSearchPlace(pair, report.pairs);
-          return <li key={`${pair.role} ${place}`}><span>{pair.role}</span><span>{place}</span></li>;
-        })}</ul>
+      {group.parts.map(({ pairs, note, since }) => <div className="part" key={report.pairs.indexOf(pairs[0])}>
+        <ul className="pairs">{pairs.map((pair) => <li key={report.pairs.indexOf(pair)}><span>{pair.role}</span><span>{webSearchPlace(pair, report.pairs)}</span></li>)}</ul>
         {note && <p className={since ? "note follow since" : "note follow"}>{note}</p>}
       </div>)}
     </div>)}</div>
