@@ -325,8 +325,9 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
 
   const saved = new Map(context.saved.map((job) => [job.jobId, job]));
   const isNew = (jobId: string) => saved.get(jobId)?.watchlist === false;
-  const counts: WebSearchReport["vacancies"] = { distinct: 0, opened: 0, new: 0, known: 0, skipped: {}, openedSkipped: 0 };
+  const counts: WebSearchReport["vacancies"] = { distinct: 0, opened: 0, new: 0, known: 0, skipped: {} };
   let unnamed = 0;
+  let openedSkipped = 0;
   for (const group of groups.values()) {
     const found = group.filter((node) => node.record);
     // Two jobs that look alike are still two jobs.
@@ -349,12 +350,14 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
     else {
       const reason = (found[0].reason ?? "other") as SkipReason;
       counts.skipped[reason] = (counts.skipped[reason] ?? 0) + 1;
-      if (read) counts.openedSkipped += 1;
+      if (read) openedSkipped += 1;
     }
   }
   const accounted = new Set(nodes.flatMap((node) => [node.linkHash, node.openedHash]));
   const undecided = Math.max(0, (context.unlisted ?? 0) - unnamed) + (context.unfinished ? [...context.pages].filter((page) => !accounted.has(page)).length : 0);
   if (undecided) counts.undecided = undecided;
+  // A page known only by its number may have been a skipped one's.
+  if (openedSkipped && !context.unlisted) counts.openedSkipped = openedSkipped;
   return counts;
 }
 

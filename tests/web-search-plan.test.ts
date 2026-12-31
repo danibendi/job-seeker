@@ -205,15 +205,15 @@ describe("counting vacancies", () => {
   });
 
   it("goes by what was saved: a job no record mentions counts, and one saved after it was skipped is no longer skipped", () => {
-    expect(countWebVacancies([], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
+    expect(countWebVacancies([], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
     for (const mark of [{ linkHash: "page-new" }, { identityHash: "identity-new" }]) {
-      expect(countWebVacancies([vacancy("a", { reason: "unverified", ...mark })], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
+      expect(countWebVacancies([vacancy("a", { reason: "unverified", ...mark })], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
     }
   });
 
   it("knows a vacancy by the page opened to judge it, unless that page is a list", () => {
     const opened = vacancy("copy", { identityHash: null, openedHash: "page-new", reason: "unverified" });
-    expect(countWebVacancies([opened], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
+    expect(countWebVacancies([opened], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
     expect(countWebVacancies([vacancy("copy", { openedHash: "opened" }), vacancy("unread")], { ...context, saved: [] })).toMatchObject({ distinct: 2, opened: 1, skipped: { location: 2 }, openedSkipped: 1 });
     expect(countWebVacancies([opened, vacancy("other", { openedHash: "page-new" })], context)).toMatchObject({ distinct: 3, new: 1, skipped: { unverified: 1, location: 1 } });
     // Two copies judged on the same page may be two vacancies.
@@ -228,8 +228,13 @@ describe("counting vacancies", () => {
     expect(countWebVacancies([vacancy("a")], { ...context, pages, unlisted: 3 }).undecided).toBe(3);
     expect(countWebVacancies([vacancy("a")], { ...context, pages, unfinished: true, unlisted: 3 }).undecided).toBe(6);
     // A job saved from a page that was not named may have been one of them.
-    expect(countWebVacancies([], { ...context, unlisted: 1 })).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
+    expect(countWebVacancies([], { ...context, unlisted: 1 })).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
     expect(countWebVacancies([], { ...context, unlisted: 3 }).undecided).toBe(2);
+    // One of those may also have been a skipped vacancy's, so how many of these were opened is left open.
+    const skipped = [vacancy("a"), vacancy("b")];
+    expect(countWebVacancies(skipped, { ...context, pages })).toMatchObject({ distinct: 3, opened: 2, openedSkipped: 1 });
+    expect(countWebVacancies(skipped, { ...context, pages, unlisted: 1 })).not.toHaveProperty("openedSkipped");
+    expect(countWebVacancies(skipped, context)).not.toHaveProperty("openedSkipped");
   });
 
   it("keeps two saved jobs apart, however alike their vacancies look", () => {

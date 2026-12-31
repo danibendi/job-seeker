@@ -68,8 +68,8 @@ export type WebSearchReport = {
     new: number;
     known: number;
     skipped: Partial<Record<SkipReason, number>>;
-    /** How many of the skipped ones were opened. */
-    openedSkipped: number;
+    /** How many of the skipped ones were opened; left out when that is none, or not certain. */
+    openedSkipped?: number;
     /** Pages opened that could not be matched to a vacancy: their search was not finished, or the report naming them never arrived. */
     undecided?: number;
   };
@@ -246,10 +246,9 @@ export function webSearchOpened(report: WebSearchReport, assistantLabel: string)
 }
 
 function openedOfSkipped(report: WebSearchReport) {
-  const { distinct, opened, openedSkipped, undecided } = report.vacancies;
+  const { distinct, openedSkipped } = report.vacancies;
   const total = skippedTotal(report);
-  if (!opened || !total || total === distinct || (undecided && !openedSkipped)) return "";
-  if (!openedSkipped) return `, but ${total === 1 ? "not the one" : `none of the ${total}`} it skipped`;
+  if (!openedSkipped || total === distinct) return "";
   if (openedSkipped < total) return `, including ${openedSkipped} of the ${total} it skipped`;
   return `, including ${total === 1 ? "the one" : total === 2 ? "both" : `all ${total}`} it skipped`;
 }
