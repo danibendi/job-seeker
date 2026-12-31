@@ -345,11 +345,11 @@ function demoWebSearches(anchor) {
   return [
     {
       id: uuid(21, 6), started: first, completed: at(anchor, { days: -1, hours: -0.6 }), summary: "Found two hybrid roles in London worth a look. Time ran out before the remote searches in Amsterdam. Synthetic demo result.",
-      report: report({ pairs: [...pairs.slice(0, -3), ...missed.map((pair) => ({ ...pair, state: "untried", missed: false }))], searches: 9, reason: "time_limit", vacancies: { distinct: 21, opened: 14, new: 2, known: 5, skipped: { location: 6, role: 4, closed: 2, unverified: 2 } } }),
+      report: report({ pairs: [...pairs.slice(0, -3), ...missed.map((pair) => ({ ...pair, state: "untried", missed: false }))], searches: 9, reason: "time_limit", vacancies: { distinct: 21, opened: 14, new: 2, known: 5, skipped: { location: 6, role: 4, closed: 2, unverified: 2 }, openedSkipped: 9 } }),
     },
     {
       id: uuid(21, 7), started: at(anchor, { hours: -1 }), completed: at(anchor, { hours: -0.7 }), summary: "One new remote role in Amsterdam. Everything else was already in your list or did not fit. Synthetic demo result.",
-      report: report({ pairs: [...missed, ...pairs.slice(0, -3)], searches: 12, previousRunAt: first, vacancies: { distinct: 26, opened: 17, new: 1, known: 11, skipped: { location: 7, role: 4, closed: 3 } } }),
+      report: report({ pairs: [...missed, ...pairs.slice(0, -3)], searches: 12, previousRunAt: first, vacancies: { distinct: 26, opened: 17, new: 1, known: 11, skipped: { location: 7, role: 4, closed: 3 }, openedSkipped: 10 } }),
     },
   ];
 }

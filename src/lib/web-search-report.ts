@@ -68,6 +68,8 @@ export type WebSearchReport = {
     new: number;
     known: number;
     skipped: Partial<Record<SkipReason, number>>;
+    /** How many of the skipped ones were opened. */
+    openedSkipped: number;
     /** Pages opened that could not be matched to a vacancy: their search was not finished, or the report naming them never arrived. */
     undecided?: number;
   };
@@ -140,6 +142,10 @@ const SKIP_LABELS: Record<SkipReason, string> = {
   other: "Other reasons",
 };
 
+function skippedTotal(report: WebSearchReport) {
+  return Object.values(report.vacancies.skipped).reduce((sum, count) => sum + count, 0);
+}
+
 /** New, known and skipped always show, so that two reports compare line by line and add up to the vacancies; then why the skipped ones were. */
 export function webSearchOutcomes(report: WebSearchReport): Array<{ label: string; count: number; reason?: true }> {
   const { vacancies } = report;
@@ -147,7 +153,7 @@ export function webSearchOutcomes(report: WebSearchReport): Array<{ label: strin
   return [
     { label: "New matches", count: vacancies.new },
     { label: "Already known", count: vacancies.known },
-    { label: "Skipped", count: reasons.reduce((sum, { count }) => sum + count, 0) },
+    { label: "Skipped", count: skippedTotal(report) },
     ...reasons,
   ];
 }
@@ -225,16 +231,27 @@ export function webSearchLiveCount(report: WebSearchReport) {
 
 /**
  * How many of the vacancies were opened, as a sentence that names their total:
- * under the outcomes, "14 of them" reads as 14 of the skipped ones. It gives no
- * reason for the others, which may have been judged from the search result or
- * have a page that did not load.
+ * under the outcomes, "14 of them" reads as 14 of the skipped ones. How many of
+ * the skipped ones were opened comes with it. It gives no reason for the others,
+ * which may have been judged from the search result or have a page that did not
+ * load.
  */
-export function webSearchOpened({ vacancies: { distinct, opened, undecided } }: WebSearchReport, assistantLabel: string) {
+export function webSearchOpened(report: WebSearchReport, assistantLabel: string) {
+  const { distinct, opened, undecided } = report.vacancies;
   // A page opened for an unknown vacancy may have been one of these.
   if (!distinct || (undecided && !opened)) return null;
   if (distinct === 1) return `${assistantLabel} ${opened ? "opened" : "did not open"} the vacancy.`;
   if (opened === distinct) return `${assistantLabel} opened ${distinct === 2 ? "both" : `all ${distinct}`} vacancies.`;
-  return `${assistantLabel} opened ${opened || "none"} of the ${distinct} vacancies.`;
+  return `${assistantLabel} opened ${opened || "none"} of the ${distinct} vacancies${openedOfSkipped(report)}.`;
+}
+
+function openedOfSkipped(report: WebSearchReport) {
+  const { distinct, opened, openedSkipped, undecided } = report.vacancies;
+  const total = skippedTotal(report);
+  if (!opened || !total || total === distinct || (undecided && !openedSkipped)) return "";
+  if (!openedSkipped) return `, but ${total === 1 ? "not the one" : `none of the ${total}`} it skipped`;
+  if (openedSkipped < total) return `, including ${openedSkipped} of the ${total} it skipped`;
+  return `, including ${total === 1 ? "the one" : total === 2 ? "both" : `all ${total}`} it skipped`;
 }
 
 /** Pages a search opened, without anything on record about what they showed. */

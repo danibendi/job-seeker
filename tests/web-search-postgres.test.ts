@@ -169,7 +169,7 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await run.record(searches[3].search_id, "query 4")).toMatchObject({ next_search: null, stop: "plan_finished" });
     const { task } = await run.complete();
     expect(task.result?.web_search_coverage).toEqual({ planned: 4, checked: 4, live_searches: 4, complete: true, reason: null, new_matches: 1, already_known: 0, skipped: 2 });
-    expect(await run.report()).toMatchObject({ known: true, searches: 4, reason: null, vacancies: { distinct: 3, opened: 2, new: 1, known: 0, skipped: { closed: 1, location: 1 } } });
+    expect(await run.report()).toMatchObject({ known: true, searches: 4, reason: null, vacancies: { distinct: 3, opened: 2, new: 1, known: 0, skipped: { closed: 1, location: 1 }, openedSkipped: 1 } });
     // Neither words nor links are kept, only hashes and counts.
     const [stored] = await sql`select (select jsonb_agg(to_jsonb(p)) from web_search_pairs p where task_id = ${run.id})::text || (select to_jsonb(r) from web_search_runs r where task_id = ${run.id})::text || (select jsonb_agg(to_jsonb(v)) from web_search_vacancies v join web_search_pairs p on p.id = v.pair_id where p.task_id = ${run.id})::text as text`;
     expect(stored.text).not.toMatch(/web-search-test\.example|query \d|Northwind/);

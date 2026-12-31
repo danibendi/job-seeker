@@ -156,7 +156,7 @@ export function withoutSearches(text: string, hashes: Iterable<string>) {
   const rest = hide(hide(plain, bare), operators, (length) => "…".padEnd(length));
   const cut = hide(rest, findSearches(new Set([raw, unlinked, hide(plain, bare), rest]), hashes), () => "…")
     // Runs of spaces first, as they are long where something was hidden.
-    .replace(/[ \t]{2,}/gu, " ").replace(/([*_]{1,3})…\1/gu, "…")
+    .replace(/[ \t]{2,}/gu, " ").replace(/(?<![*_])([*_]{1,3})…\1(?![*_])/gu, "…")
     .replace(new RegExp(`[${QUOTES}]*…(?:[\\s${QUOTES}]*…)*(?:[.,;:!?]*[${QUOTES}]+)?`, "gu"), "…").replace(/\(\s*\)/gu, "").replace(/[ \t]+([.,;:!?])/gu, "$1").replace(/,(?:\s*,)+/gu, ",").replace(/[ \t]{2,}/gu, " ").trim();
   return /[\p{L}\p{N}]/u.test(cut) ? cut : "";
 }
@@ -325,7 +325,7 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
 
   const saved = new Map(context.saved.map((job) => [job.jobId, job]));
   const isNew = (jobId: string) => saved.get(jobId)?.watchlist === false;
-  const counts: WebSearchReport["vacancies"] = { distinct: 0, opened: 0, new: 0, known: 0, skipped: {} };
+  const counts: WebSearchReport["vacancies"] = { distinct: 0, opened: 0, new: 0, known: 0, skipped: {}, openedSkipped: 0 };
   let unnamed = 0;
   for (const group of groups.values()) {
     const found = group.filter((node) => node.record);
@@ -349,6 +349,7 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
     else {
       const reason = (found[0].reason ?? "other") as SkipReason;
       counts.skipped[reason] = (counts.skipped[reason] ?? 0) + 1;
+      if (read) counts.openedSkipped += 1;
     }
   }
   const accounted = new Set(nodes.flatMap((node) => [node.linkHash, node.openedHash]));

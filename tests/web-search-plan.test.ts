@@ -167,6 +167,8 @@ describe("the assistant's answer", () => {
     expect(clean("Searched site:jobs.example design careers.example/jobs lead london.", "site:jobs.example design lead london")).toBe("Searched ….");
     expect(clean("Searched “design lead.” Then stopped.", "design lead")).toBe("Searched … Then stopped.");
     expect(clean("**Saved** one. Searched “**design lead**” and **ux lead london**.", "design lead", "ux lead london")).toBe("**Saved** one. Searched … and ….");
+    // The marks of two emphasised passages on either side of a search are not a pair.
+    expect(clean("**One match**design lead london*already saved*", "design lead london")).toBe("**One match**…*already saved*");
     expect(clean("Searched “<https://a.example/x> design lead”.", "design lead")).not.toContain("lead");
     expect(clean("Saw “Northstar”, design lead, “Orbit”.", "design lead")).toBe("Saw “Northstar”, design lead, “Orbit”.");
   });
@@ -199,19 +201,20 @@ describe("counting vacancies", () => {
       vacancy("opened", { reason: "closed" }), vacancy("opened"),
       // One posting on two sites: the same employer, title and place.
       vacancy("e", { identityHash: "same" }), vacancy("f", { identityHash: "same", reason: "fit" }),
-    ], context)).toEqual({ distinct: 5, opened: 4, new: 1, known: 2, skipped: { closed: 1, location: 1 } });
+    ], context)).toEqual({ distinct: 5, opened: 4, new: 1, known: 2, skipped: { closed: 1, location: 1 }, openedSkipped: 1 });
   });
 
   it("goes by what was saved: a job no record mentions counts, and one saved after it was skipped is no longer skipped", () => {
-    expect(countWebVacancies([], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
+    expect(countWebVacancies([], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
     for (const mark of [{ linkHash: "page-new" }, { identityHash: "identity-new" }]) {
-      expect(countWebVacancies([vacancy("a", { reason: "unverified", ...mark })], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
+      expect(countWebVacancies([vacancy("a", { reason: "unverified", ...mark })], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
     }
   });
 
   it("knows a vacancy by the page opened to judge it, unless that page is a list", () => {
     const opened = vacancy("copy", { identityHash: null, openedHash: "page-new", reason: "unverified" });
-    expect(countWebVacancies([opened], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
+    expect(countWebVacancies([opened], context)).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
+    expect(countWebVacancies([vacancy("copy", { openedHash: "opened" }), vacancy("unread")], { ...context, saved: [] })).toMatchObject({ distinct: 2, opened: 1, skipped: { location: 2 }, openedSkipped: 1 });
     expect(countWebVacancies([opened, vacancy("other", { openedHash: "page-new" })], context)).toMatchObject({ distinct: 3, new: 1, skipped: { unverified: 1, location: 1 } });
     // Two copies judged on the same page may be two vacancies.
     expect(countWebVacancies([vacancy("a", { openedHash: "list" }), vacancy("b", { openedHash: "list" })], { saved: [], pages: new Set() }).distinct).toBe(2);
@@ -225,7 +228,7 @@ describe("counting vacancies", () => {
     expect(countWebVacancies([vacancy("a")], { ...context, pages, unlisted: 3 }).undecided).toBe(3);
     expect(countWebVacancies([vacancy("a")], { ...context, pages, unfinished: true, unlisted: 3 }).undecided).toBe(6);
     // A job saved from a page that was not named may have been one of them.
-    expect(countWebVacancies([], { ...context, unlisted: 1 })).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
+    expect(countWebVacancies([], { ...context, unlisted: 1 })).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {}, openedSkipped: 0 });
     expect(countWebVacancies([], { ...context, unlisted: 3 }).undecided).toBe(2);
   });
 

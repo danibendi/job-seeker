@@ -14,7 +14,7 @@ const PAIRS = [["Design Ops Lead", "office"], ["Service Designer", "office"], ["
 const report = (states: WebSearchPairState[], overrides: Partial<WebSearchReport> = {}): WebSearchReport => ({
   version: 1, skipped: null, limit: 12, searches: states.filter((state) => state !== "untried").length, reason: null, known: true, previousRunAt: null,
   pairs: states.map((state, index) => ({ role: PAIRS[index % 4][0], city: "London", countryCode: "GB", mode: PAIRS[index % 4][1], workModes: PAIRS[index % 4][1] === "office" ? ["hybrid"] : [], state, missed: false })),
-  vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: { location: 3, closed: 1, unverified: 1 } }, ...overrides,
+  vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: { location: 3, closed: 1, unverified: 1 }, openedSkipped: 3 }, ...overrides,
 });
 const all: WebSearchPairState[] = ["checked", "checked", "checked", "checked"];
 const half: WebSearchPairState[] = ["checked", "checked", "untried", "untried"];
@@ -78,25 +78,34 @@ describe("the report", () => {
   it("lists each pair under what happened to it, then every vacancy once", () => {
     const html = text(report(half, { reason: "time_limit" }));
     expect(html).toContain("|Checked|Design Ops Lead|London · Hybrid|Service Designer|London · Hybrid|Not tried · first next time|Design Ops Lead|London · Remote|");
-    expect(html).toContain("|9 distinct vacancies|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit opened 7 of the 9 vacancies.|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
+    expect(html).toContain("|9 distinct vacancies|New matches|1|Already known|3|Skipped|5|Outside your area|3|Closed|1|Couldn’t verify|1|Orbit opened 7 of the 9 vacancies, including 3 of the 5 it skipped.|Orbit checks the first 5 distinct vacancies each search returns. It can still miss openings.|");
   });
 
   it("shows the three totals also at zero, but no empty reason, and what went first after a gap", () => {
-    const web = report(all, { vacancies: { distinct: 1, opened: 0, new: 0, known: 0, skipped: { role: 1 } } });
+    const web = report(all, { vacancies: { distinct: 1, opened: 0, new: 0, known: 0, skipped: { role: 1 }, openedSkipped: 0 } });
     web.pairs[2].missed = true;
     const html = text(web);
     expect(html).toContain("|Checked first · missed yesterday|Design Ops Lead|London · Remote|Checked next|");
     expect(html).toContain("|1 distinct vacancy|New matches|0|Already known|0|Skipped|1|Different kind of role|1|Orbit did not open the vacancy.|Orbit checks");
-    expect(text(report(all, { vacancies: { distinct: 2, opened: 2, new: 2, known: 0, skipped: {} } }))).toContain("|2 distinct vacancies|New matches|2|Already known|0|Skipped|0|Orbit opened both vacancies.|Orbit checks");
-    expect(text(report(all, { vacancies: { distinct: 0, opened: 0, new: 0, known: 0, skipped: {} } }))).toContain("|0 distinct vacancies|New matches|0|Already known|0|Skipped|0|Orbit checks");
+    expect(text(report(all, { vacancies: { distinct: 2, opened: 2, new: 2, known: 0, skipped: {}, openedSkipped: 0 } }))).toContain("|2 distinct vacancies|New matches|2|Already known|0|Skipped|0|Orbit opened both vacancies.|Orbit checks");
+    expect(text(report(all, { vacancies: { distinct: 0, opened: 0, new: 0, known: 0, skipped: {}, openedSkipped: 0 } }))).toContain("|0 distinct vacancies|New matches|0|Already known|0|Skipped|0|Orbit checks");
   });
 
   it("says how many vacancies were opened, and gives no reason for the others", () => {
-    const opened = (distinct: number, count: number, skipped: WebSearchReport["vacancies"]["skipped"] = { role: distinct }) => /\|Orbit (?:opened|did not open)[^|]*/.exec(text(report(all, { vacancies: { distinct, opened: count, new: 0, known: 0, skipped } })))?.[0];
+    const opened = (distinct: number, count: number, skipped: WebSearchReport["vacancies"]["skipped"] = { role: distinct }) => /\|Orbit (?:opened|did not open)[^|]*/.exec(text(report(all, { vacancies: { distinct, opened: count, new: 0, known: 0, skipped, openedSkipped: count } })))?.[0];
     expect([opened(1, 1), opened(2, 2), opened(3, 3)]).toEqual(["|Orbit opened the vacancy.", "|Orbit opened both vacancies.", "|Orbit opened all 3 vacancies."]);
     expect([opened(3, 1), opened(3, 0), opened(1, 0)]).toEqual(["|Orbit opened 1 of the 3 vacancies.", "|Orbit opened none of the 3 vacancies.", "|Orbit did not open the vacancy."]);
     // An employer's page that did not load leaves a vacancy unopened and unverified: its search result was not enough.
     expect([opened(1, 0, { unverified: 1 }), opened(4, 2, { role: 3, unverified: 1 })]).toEqual(["|Orbit did not open the vacancy.", "|Orbit opened 2 of the 4 vacancies."]);
+  });
+
+  it("says how many of the skipped vacancies were opened, unless every vacancy was skipped or opened", () => {
+    const opened = (count: number, skipped: number, openedSkipped: number, undecided?: number) => /\|Orbit opened[^|]*/.exec(text(report(all, { vacancies: { distinct: 9, opened: count, new: 9 - skipped, known: 0, skipped: skipped ? { location: skipped } : {}, openedSkipped, undecided } })))?.[0].replace("|Orbit opened ", "");
+    expect([opened(7, 5, 3), opened(7, 3, 3), opened(7, 2, 2), opened(7, 1, 1)]).toEqual(["7 of the 9 vacancies, including 3 of the 5 it skipped.", "7 of the 9 vacancies, including all 3 it skipped.", "7 of the 9 vacancies, including both it skipped.", "7 of the 9 vacancies, including the one it skipped."]);
+    expect([opened(4, 5, 0), opened(8, 1, 0)]).toEqual(["4 of the 9 vacancies, but none of the 5 it skipped.", "8 of the 9 vacancies, but not the one it skipped."]);
+    expect([opened(5, 0, 0), opened(9, 5, 5), opened(3, 9, 3), opened(0, 5, 0)]).toEqual(["5 of the 9 vacancies.", "all 9 vacancies.", "3 of the 9 vacancies.", "none of the 9 vacancies."]);
+    // A page without a recorded result may have been one of the skipped ones.
+    expect([opened(4, 5, 0, 1), opened(6, 5, 2, 1)]).toEqual(["4 of the 9 vacancies.", "6 of the 9 vacancies, including 2 of the 5 it skipped."]);
   });
 
   it("says how many live searches ran when that is not one for each pair", () => {
@@ -109,12 +118,12 @@ describe("the report", () => {
   });
 
   it("says when a search that was cut short opened more pages", () => {
-    const cut = (undecided: number) => text(report(half, { searches: 3, vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: {}, undecided } }));
+    const cut = (undecided: number) => text(report(half, { searches: 3, vacancies: { distinct: 9, opened: 7, new: 1, known: 3, skipped: {}, openedSkipped: 0, undecided } }));
     expect(cut(2)).toContain("|2 more pages were opened, but what they showed was not recorded.|");
     expect(cut(1)).toContain("|1 more page was opened, but what it showed was not recorded.|");
     // That page may have been one of the two not known to be opened.
     expect(cut(1)).toContain("|Orbit opened 7 of the 9 vacancies.|1 more page");
-    expect(text(report(half, { searches: 3, vacancies: { distinct: 2, opened: 0, new: 0, known: 0, skipped: { role: 2 }, undecided: 1 } }))).toContain("|Different kind of role|2|1 page was opened, but what it showed was not recorded.|");
+    expect(text(report(half, { searches: 3, vacancies: { distinct: 2, opened: 0, new: 0, known: 0, skipped: { role: 2 }, openedSkipped: 0, undecided: 1 } }))).toContain("|Different kind of role|2|1 page was opened, but what it showed was not recorded.|");
     expect(text(report(half))).not.toContain("more page");
   });
 
