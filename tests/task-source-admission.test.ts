@@ -35,7 +35,8 @@ function database({ known = false, cvExists = true, assistant = "" } = {}) {
         : table === companies ? [{ id: "company", name: "Synthetic Employer" }]
         : table === activityLog ? [{ total: 0 }]
         : table === workspaces && assistant ? [{ assistantLabel: assistant }] : [];
-      return { where: () => ({ limit: async () => rows, then: (resolve: (value: unknown) => unknown) => Promise.resolve(rows).then(resolve) }) };
+      const chain = { innerJoin: () => chain, where: () => ({ limit: async () => rows, then: (resolve: (value: unknown) => unknown) => Promise.resolve(rows).then(resolve) }) };
+      return chain;
     } }),
     insert: (table: unknown) => ({ values: (value: Record<string, unknown>) => {
       writes.push({ table, value });

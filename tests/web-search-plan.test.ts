@@ -211,11 +211,20 @@ describe("counting vacancies", () => {
     // Pages the worker could only count.
     expect(countWebVacancies([vacancy("a")], { ...context, pages, unlisted: 3 }).undecided).toBe(3);
     expect(countWebVacancies([vacancy("a")], { ...context, pages, unfinished: true, unlisted: 3 }).undecided).toBe(6);
+    // A job saved from a page that was not named may have been one of them.
+    expect(countWebVacancies([], { ...context, unlisted: 1 })).toEqual({ distinct: 1, opened: 1, new: 1, known: 0, skipped: {} });
+    expect(countWebVacancies([], { ...context, unlisted: 3 }).undecided).toBe(2);
   });
 
   it("keeps two saved jobs apart, however alike their vacancies look", () => {
     const job = { known: true, verified: true, reason: null, identityHash: "same" };
     expect(countWebVacancies([vacancy("a", { ...job, jobId: "one" }), vacancy("a", { ...job, jobId: "two" })], { saved: [saved("one"), saved("two")], pages: new Set() })).toMatchObject({ distinct: 2, new: 2, opened: 2 });
+  });
+
+  it("tells vacancies apart by the part of a link after #, unless that is a place on the page", () => {
+    const link = "https://careers.northstar-loom.example/jobs";
+    expect(new Set([link, `${link}#/vacancy/100`, `${link}#/vacancy/101`, `${link}#job=7`, `${link}#4521`].map(pageLinkHash)).size).toBe(5);
+    for (const same of [`${link}#apply`, `${link}/#how-to-apply`, `${link}?utm_source=board#:~:text=Design/Lead`]) expect(pageLinkHash(same)).toBe(pageLinkHash(link));
   });
 
   it("tells vacancies apart in any script, and never by a name it cannot read", () => {

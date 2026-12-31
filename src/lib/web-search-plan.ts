@@ -117,9 +117,14 @@ export function withoutSearches(text: string, hashes: Iterable<string>) {
   return /[\p{L}\p{N}]/u.test(rest) ? rest : "";
 }
 
-/** A page's address without tracking parts, so the two reports of one page give the same hash. */
+/**
+ * A page's address without tracking parts, so the two reports of one page give
+ * the same hash. A part after "#" stays when it can name a vacancy of its own,
+ * as in "#/vacancy/100"; "#apply" is a place on the page.
+ */
 export function pageLinkHash(link: string) {
-  return sha256(`page:${assistantRoleId(link.trim()) ?? link.trim()}`);
+  const [, route = ""] = link.trim().match(/#(?!:~:)(.*(?:[/=]|\d{3}).*)$/) ?? [];
+  return sha256(`page:${assistantRoleId(link.trim()) ?? link.trim()}${route && `#${route}`}`);
 }
 
 function comparableCompany(company: string) {
@@ -219,7 +224,8 @@ export type SavedVacancy = { jobId: string; linkHash: string | null; identityHas
  * job saved after its vacancy was recorded as skipped is new, and one that no
  * record mentions still counts. `unfinished` says that a search ran whose
  * vacancies are not among the records, so other pages it opened are named too.
- * `unlisted` pages are known only by their number.
+ * `unlisted` pages are known only by their number, so a saved job whose own page
+ * was not named may be one of them.
  */
 export function countWebVacancies(records: readonly RecordedVacancy[], context: { saved: readonly SavedVacancy[]; pages: ReadonlySet<string>; unfinished?: boolean; unlisted?: number }): WebSearchReport["vacancies"] {
   const nodes = [
@@ -250,6 +256,7 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
   const saved = new Map(context.saved.map((job) => [job.jobId, job]));
   const isNew = (jobId: string) => saved.get(jobId)?.watchlist === false;
   const counts: WebSearchReport["vacancies"] = { distinct: 0, opened: 0, new: 0, known: 0, skipped: {} };
+  let unnamed = 0;
   for (const group of groups.values()) {
     const found = group.filter((node) => node.record);
     // Two jobs that look alike are still two jobs.
@@ -259,7 +266,11 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
       counts.distinct += 1;
       if (isNew(jobId)) counts.new += 1;
       else counts.known += 1;
-      if (read || group.some((node) => node.jobId === jobId && node.verified)) counts.opened += 1;
+      if (read) counts.opened += 1;
+      else if (group.some((node) => node.jobId === jobId && node.verified)) {
+        counts.opened += 1;
+        unnamed += 1;
+      }
     }
     if (jobs.length || !found.length) continue;
     counts.distinct += 1;
@@ -271,7 +282,7 @@ export function countWebVacancies(records: readonly RecordedVacancy[], context: 
     }
   }
   const accounted = new Set(nodes.flatMap((node) => [node.linkHash, node.openedHash]));
-  const undecided = (context.unlisted ?? 0) + (context.unfinished ? [...context.pages].filter((page) => !accounted.has(page)).length : 0);
+  const undecided = Math.max(0, (context.unlisted ?? 0) - unnamed) + (context.unfinished ? [...context.pages].filter((page) => !accounted.has(page)).length : 0);
   if (undecided) counts.undecided = undecided;
   return counts;
 }

@@ -58,8 +58,8 @@ export const webSearchUpdateSchema = z.object({
 });
 export type WebSearchUpdate = z.infer<typeof webSearchUpdateSchema>;
 
-/** What the write that ends an attempt repeats: counts and reasons, never words or links. */
-export type WebSearchEnd = Pick<WebSearchUpdate, "total_searches" | "opened_postings" | "unreadable" | "stopped">;
+/** What the write that ends an attempt repeats: counts and reasons. Words that a worker names only there are taken out of the answer and prove nothing. */
+export type WebSearchEnd = Pick<WebSearchUpdate, "total_searches" | "opened_postings" | "unreadable" | "stopped"> & Partial<Pick<WebSearchUpdate, "searches">>;
 
 async function loadRun(tx: Tx, taskId: string) {
   const [run] = await tx.select().from(webSearchRuns).where(eq(webSearchRuns.taskId, taskId)).limit(1).for("update");
@@ -177,7 +177,7 @@ async function reportWebSearch(tx: Tx, task: Pick<TaskRow, "id" | "attemptCount"
 /**
  * The worker's last word on its web use, sent with the write that ends an
  * attempt, so none of it depends on an earlier report arriving. Any searches or
- * pages in it are not read: its answer is cleaned with the words known before.
+ * pages in it prove nothing; webSearchAnswer takes their words out of the answer.
  */
 export async function closeWebSearchReport(tx: Tx, task: TaskRow, input: WebSearchEnd | undefined, now: Date) {
   if (!input || !searchesTheWeb(task)) return;
@@ -314,6 +314,12 @@ export const webSearchRecordSchema = z.object({
   })).max(VACANCIES_PER_SEARCH).default([]),
 });
 
+/** Jobs whose address is one of these but for its query and fragment, which may hold tracking parts. Compare the pages themselves with pageLinkHash. */
+export function jobsNearAddress(links: readonly string[]) {
+  const addresses = links.flatMap((link) => [link, assistantRoleId(link) ?? link]).map((link) => link.split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase());
+  return inArray(sql`lower(rtrim(regexp_replace(${jobs.url}, '[?#].*$', ''), '/'))`, addresses);
+}
+
 /** Checks what the assistant says about each vacancy against what the app knows. */
 async function vacancyRows(tx: Tx, task: TaskRow, vacancies: z.infer<typeof webSearchRecordSchema>["vacancies"], pairs: readonly PairRow[]) {
   if (!vacancies.length) return [];
@@ -329,13 +335,11 @@ async function vacancyRows(tx: Tx, task: TaskRow, vacancies: z.infer<typeof webS
     return here.length > 0 && there.length > 0 && !here.some((city) => there.includes(city));
   };
   const returned = new Set(searchJobIds(task));
-  // By address without its query, which may hold tracking parts: the pages themselves are compared below.
-  const addresses = vacancies.flatMap((vacancy) => [vacancy.link, vacancy.opened_link ?? ""]).flatMap((link) => [link, assistantRoleId(link) ?? ""]).filter(Boolean).map((link) => link.split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase());
-  const address = sql`lower(rtrim(regexp_replace(${jobs.url}, '[?#].*$', ''), '/'))`;
+  const links = vacancies.flatMap((vacancy) => [vacancy.link, vacancy.opened_link ?? ""]).filter(Boolean);
   const keys = vacancies.map((vacancy) => makeDedupeKey(vacancy.company, vacancy.title, vacancy.place));
   const named = vacancies.flatMap((vacancy) => vacancy.job_id ? [vacancy.job_id] : []);
   const inJobs = await tx.select({ id: jobs.id, url: jobs.url, title: jobs.title, location: jobs.location, dedupeKey: jobs.dedupeKey, company: companies.name }).from(jobs).innerJoin(companies, eq(companies.id, jobs.companyId))
-    .where(or(inArray(address, addresses), inArray(jobs.dedupeKey, keys), ...(named.length ? [inArray(jobs.id, named)] : [])));
+    .where(or(jobsNearAddress(links), inArray(jobs.dedupeKey, keys), ...(named.length ? [inArray(jobs.id, named)] : [])));
   return vacancies.map((vacancy, index) => {
     const label = `Vacancy ${index + 1}`;
     const pages = [vacancy.link, ...(vacancy.opened_link ? [vacancy.opened_link] : [])].map(pageLinkHash);
@@ -414,10 +418,10 @@ export async function recordWebSearch(task: TaskRow, input: z.infer<typeof webSe
  * it, as its report holds targets and counts only. An attempt that follows no
  * plan keeps its text as it is.
  */
-export async function webSearchAnswer(tx: Tx, task: Pick<TaskRow, "id" | "attemptCount">): Promise<(text: string) => string> {
+export async function webSearchAnswer(tx: Tx, task: Pick<TaskRow, "id" | "attemptCount">, last?: WebSearchEnd): Promise<(text: string) => string> {
   const run = await readRun(tx, task.id);
   if (!run || !followsPlan(run, task)) return (text) => text;
-  const hashes = [...Object.values(run.evidence.calls).map((call) => call.words), ...(await loadPairs(tx, task.id)).map((pair) => pair.queryHash ?? "")].filter(Boolean);
+  const hashes = [...Object.values(run.evidence.calls).map((call) => call.words), ...(await loadPairs(tx, task.id)).map((pair) => pair.queryHash ?? ""), ...(last?.searches ?? []).map((search) => searchWordsHash(search.query) ?? "")].filter(Boolean);
   return (text) => withoutSearches(text, hashes) || "The search ended.";
 }
 

@@ -8,6 +8,7 @@
  * jobs of its own (fictional names, .example addresses), and puts everything back before and
  * after it runs. Never point it at real data.
  */
+import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { WebSearchReport } from "../src/lib/web-search-report";
@@ -111,6 +112,18 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
         await sql`insert into activity_log (actor, type, job_id, message, payload) values ('assistant', 'job_discovered', ${jobId}, 'Synthetic job.', ${sql.json({ task_id: id, search_task_id: id })})`;
         await inTask(async (task, tx) => (await import("../src/lib/watchlist-checks")).rememberSearchJob(tx, task, jobId));
         return { link, company, title, decision: "saved" as const, job_id: jobId as string };
+      },
+      /** Saves a vacancy as save_job does, once the server has read its page. */
+      discover: async (link: string, company: string, title: string, location: string) => {
+        const now = new Date().toISOString();
+        const receipt = { receipt_id: randomUUID(), authority: "server_direct_fetch", task_id: id, attempt, initial_url: link, final_url: link, checked_at: now, http_status: 200, content_type: "text/html", body_sha256: "b".repeat(64), body_bytes: 10_000, expected_title: title, expected_company: company, static_html_vacancy_shaped: true, soft_closed: false, title_matched: true, company_matched: true, apply_signal: true, vacancy_section_signal_count: 3 };
+        await inTask((task, tx) => capabilities.storePublicSourceReceipt(task, receipt as Parameters<typeof capabilities.storePublicSourceReceipt>[1], tx));
+        return inTask(async (task, tx) => capabilities.saveDiscoveredJob(task, capabilities.publicDiscoveredJobSchema.parse({
+          company, title, url: link, source: "Employer website", location, work_mode: "remote", description_md: "Complete synthetic vacancy", fit_score: 95, fit_analysis_md: "Synthetic fit rationale",
+          policy_hash: (await settings.loadEffectiveSearchPolicy(tx)).policyHash,
+          policy_evidence: { location_eligible: true, language_eligible: true, role_eligible: true, exclusions_clear: true, explanation: "Synthetic policy eligibility explanation" },
+          source_verification: { server_receipt_id: receipt.receipt_id, retrieval_method: "direct_live_fetch", checked_at: now, direct_employer_url: link, http_status: 200, direct_employer: true, full_vacancy_page: true, vacancy_open: true, closing_date: null, evidence_summary: "Full employer vacancy remains open for applications" },
+        }), tx));
       },
       complete: (result: Record<string, unknown> = {}, last?: Record<string, unknown>) => tasks.completeAgentTask(id, grant, { summary: "Synthetic search finished.", ...result }, undefined, undefined, last && web.webSearchUpdateSchema.parse({ event: "stop", ...last })),
       fail: (retryable = false, last?: Record<string, unknown>, error = "Synthetic failure.") => tasks.failAgentTask(id, grant, error, { retryable, webSearch: last && web.webSearchUpdateSchema.parse({ event: "stop", ...last }) }),
@@ -566,6 +579,37 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(await run.report()).toMatchObject({ vacancies: { distinct: 3, known: 2, skipped: { location: 1 } } });
   });
 
+  it("saves one posting once, whatever tracking parts its link has and however its place is written", async () => {
+    await prefer(["Posted Role"]);
+    const run = await search();
+    await run.start();
+    const link = "https://careers.web-search-test.example/posted/100";
+    const company = "Web Search Test Fourth Coffee";
+    const first = await run.discover(link, company, "Posted Role", "London");
+    expect(first.outcome).toBe("created");
+    expect(await run.discover(`${link}/?utm_source=board#apply`, `${company} Ltd`, "Posted role", "Greater London, United Kingdom")).toEqual({ job_id: first.job_id, outcome: "already_known" });
+    // Another title, or a page of its own at the same address, is another job.
+    const others = [
+      await run.discover(`${link}?ref=2`, company, "Other Posted Role", "London"),
+      await run.discover(`${link}?posting=2`, company, "Posted Role", "Leeds"),
+      await run.discover(`${link}#/vacancy/3`, company, "Posted Role", "York"),
+    ];
+    expect(others.map((saved) => saved.outcome)).toEqual(["created", "created", "created"]);
+    expect(new Set([first, ...others].map((saved) => saved.job_id)).size).toBe(4);
+    await run.fail();
+  });
+
+  it("does not give a search without words back to a retry", async () => {
+    await prefer(["Wordless Role"]);
+    const run = await search();
+    await run.start();
+    await run.update({ searches: Array.from({ length: 7 }, (_, index) => ({ n: index + 1, query: "" })), total_searches: 7, unreadable: true });
+    await run.fail(true);
+    await run.again();
+    expect(await run.start()).toMatchObject({ searches_left: 5 });
+    await run.fail();
+  });
+
   it("says which limit cut the plan short when the assistant only read about it, or saw it coming", async () => {
     await prefer(["Out Of Time Role"]);
     const read = await search();
@@ -650,10 +694,11 @@ describe.skipIf(!enabled)("Web search reports on PostgreSQL", () => {
     expect(JSON.stringify(task.result)).not.toMatch(/acme/i);
     expect((await done.complete(result)).replayed).toBe(true);
     await expect(done.complete({ ...result, summary: "Another answer." })).rejects.toThrow(/different result/);
-    // Words that only the last write names are not taken in, so the answer and its replay are cleaned alike.
+    // Words that only the last write names are taken out of the answer, also when it is repeated, and prove nothing.
     const named = await searched();
     const last = { total_searches: 1, searches: [{ n: 2, query: "quoted at the end", plan: 1 }], pages: ["https://careers.acme.example/9"] };
     for (const replayed of [false, true]) expect((await named.complete({ summary: "Looked for quoted at the end." }, last)).replayed).toBe(replayed);
+    expect((await sql`select result->>'summary' as summary from agent_tasks where id = ${named.id}`)[0].summary).toBe("Looked for ….");
     expect((await sql`select evidence::text as text from web_search_runs where task_id = ${named.id}`)[0].text).not.toContain("1:2");
     const failed = await searched();
     await failed.fail(false, undefined, said);

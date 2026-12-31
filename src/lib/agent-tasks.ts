@@ -918,8 +918,8 @@ export function requestResponse(result: AgentTaskResult) {
 }
 
 /** A finished search's result as it is kept: its reading in reduced form, its answer without the web searches it made, and no word on what those covered, which the app decides itself. */
-async function storedSearchResult(store: AgentTaskTransaction, task: Pick<typeof agentTasks.$inferSelect, "id" | "attemptCount">, sent: AgentTaskResult): Promise<AgentTaskResult> {
-  const answer = await webSearchAnswer(store, task);
+async function storedSearchResult(store: AgentTaskTransaction, task: Pick<typeof agentTasks.$inferSelect, "id" | "attemptCount">, sent: AgentTaskResult, webSearch: WebSearchEnd | undefined): Promise<AgentTaskResult> {
+  const answer = await webSearchAnswer(store, task, webSearch);
   const result: AgentTaskResult = { ...withStoredPace(sent, task.attemptCount) };
   delete result.web_search_coverage;
   for (const key of RESPONSE_KEYS) if (typeof result[key] === "string") result[key] = answer(result[key]);
@@ -953,7 +953,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
       const replayResult = existing.kind === "search"
         ? {
             // Stored in its reduced form, so the same reduction is compared.
-            ...await storedSearchResult(store, existing, result),
+            ...await storedSearchResult(store, existing, result, webSearch),
             evaluation_pending: existing.result?.evaluation_pending ?? 0,
             evaluation_failed: existing.result?.evaluation_failed ?? 0,
             ...(existing.result && Object.hasOwn(existing.result, "linkedin_coverage") ? { linkedin_coverage: existing.result.linkedin_coverage } : {}),
@@ -968,7 +968,7 @@ export async function completeAgentTask(taskId: string, grant: AgentTaskGrant, r
 
     // A reading's record is kept only in its reduced form, stamped with this
     // attempt: nothing else a worker wrote into it reaches the task record.
-    if (current.kind === "search") result = await storedSearchResult(store, current, result);
+    if (current.kind === "search") result = await storedSearchResult(store, current, result, webSearch);
 
     if (current.kind === "linkedin_evaluate") {
       if (!current.snapshotId) throw new Error("LinkedIn evaluation task has no snapshot");
@@ -1226,7 +1226,7 @@ export async function failAgentTask(taskId: string, grant: AgentTaskGrant, error
       error = reviewWorkerText(error);
       options = { ...options, checkpoint: {} };
     }
-    if (current.kind === "search") error = (await webSearchAnswer(store, current))(error);
+    if (current.kind === "search") error = (await webSearchAnswer(store, current, options.webSearch))(error);
     let retry = options.retryable !== false && current.attemptCount < current.maxAttempts;
     // A reading's record is kept only in its reduced form, stamped with this attempt.
     const sent = current.kind === "search" ? withStoredPace(options.checkpoint ?? {}, current.attemptCount) : options.checkpoint ?? {};
@@ -1306,7 +1306,7 @@ export async function waitAgentTaskForUser(taskId: string, grant: AgentTaskGrant
     // A reading's record is kept only in its reduced form, stamped with this attempt.
     if (current.kind === "search") {
       checkpoint = withStoredPace(checkpoint, current.attemptCount);
-      if (typeof checkpoint.message === "string") checkpoint = { ...checkpoint, message: (await webSearchAnswer(store, current))(checkpoint.message) };
+      if (typeof checkpoint.message === "string") checkpoint = { ...checkpoint, message: (await webSearchAnswer(store, current, options.webSearch))(checkpoint.message) };
     }
     const mergedCheckpoint = mergeWorkerCheckpoint(current.checkpoint, current.kind === "search_review" ? reviewCheckpoint(checkpoint) : checkpoint);
     const [updated] = await store.update(agentTasks).set({

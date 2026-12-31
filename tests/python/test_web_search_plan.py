@@ -115,6 +115,10 @@ class WebEventTest(unittest.TestCase):
         )
         self.assertEqual((_words(log), log.pages), ([("one", True), ("", True)], []))
 
+    def test_a_search_that_does_not_say_what_for_is_used_all_the_same(self) -> None:
+        log = self._log(_action({"type": "search"}), _action({"type": "search", "queries": [" "]}))
+        self.assertEqual((_words(log), log.web_unreadable), ([("", False), ("", False)], True))
+
     def test_a_search_belongs_to_the_plan_it_began_under(self) -> None:
         def running(number: int) -> dict[str, object]:
             return {"type": "item.started", "item": {"id": f"ws_{number}", "type": "web_search", "query": "", "action": {"type": "other"}}}
@@ -230,6 +234,7 @@ class WebPlanTest(unittest.TestCase):
             ("undelivered", _App(planned, lose=10**9), [_search_0_177(["private words"])]),
             ("unreadable", _App(planned), [unknown]),
             ("partly readable", _App(planned), [_search_0_177(["one"]), unknown]),
+            ("a search without words", _App(planned), [_search_0_177(["one"]), _action({"type": "search"})]),
             ("beside a failure", _App(planned), [_action({"type": "other"}), _recorded("results")]),
             ("not known to the app", _App(planned, words_known=False), [_action({"type": "other"})]),
             ("nothing planned", _App({"state": "skipped", "reason": "no_roles"}), [_search_0_177(["private words"])]),

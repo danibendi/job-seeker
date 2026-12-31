@@ -205,7 +205,7 @@ def classify_codex_failure(messages: list[str], diagnostics: str = "") -> str | 
 
 
 class _WebCall(NamedTuple):
-    """One live search. One that failed without saying what for has no query."""
+    """One live search. Its query is empty when the CLI did not say what it was."""
 
     query: str
     failed: bool
@@ -343,10 +343,10 @@ class _EventLog:
                 queries = [action.get("query")]
             found = [query[:_MAX_QUERY_CHARS] for query in queries if isinstance(query, str) and query.strip()]
             self.web_calls.extend(_WebCall(query, failed, plan) for query in found)
-            if not found and failed:
-                self.web_calls.append(_WebCall("", True, plan))
-            elif not found:
-                self.unknown_web_calls += 1
+            if not found:
+                # Counted all the same, so that a retry does not get it back.
+                self.web_calls.append(_WebCall("", failed, plan))
+                self.unknown_web_calls += not failed
         elif kind == "open_page":
             if not views:
                 views = [action.get("url")]
